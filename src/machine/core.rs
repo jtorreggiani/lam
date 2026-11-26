@@ -47,7 +47,12 @@ pub struct Machine {
 
 impl Machine {
     /// Creates a new machine with the specified number of registers and program code.
+    ///
+    /// The register file is automatically enlarged to cover every register
+    /// referenced by the program, so `num_registers` is a lower bound.
     pub fn new(num_registers: usize, code: Vec<Instruction>) -> Self {
+        let needed = Self::max_register_used(&code).map_or(0, |r| r + 1);
+        let num_registers = num_registers.max(needed);
         let mut machine = Self {
             registers: vec![None; num_registers],
             code,
@@ -72,6 +77,38 @@ impl Machine {
         // Register the equality built-in for unification.
         machine.builtins.insert("=".to_string(), Machine::builtin_eq);
         machine
+    }
+
+    /// Returns the highest register index referenced anywhere in `code`, if any.
+    pub fn max_register_used(code: &[Instruction]) -> Option<usize> {
+        let mut max: Option<usize> = None;
+        let mut note = |r: usize| {
+            max = Some(max.map_or(r, |m: usize| m.max(r)));
+        };
+        for instr in code {
+            match instr {
+                Instruction::PutConst { register, .. }
+                | Instruction::PutVar { register, .. }
+                | Instruction::GetConst { register, .. }
+                | Instruction::GetVar { register, .. }
+                | Instruction::GetStructure { register, .. }
+                | Instruction::PutStr { register, .. }
+                | Instruction::GetStr { register, .. }
+                | Instruction::GetLocal { register, .. } => note(*register),
+                Instruction::ArithmeticIs { target, .. } => note(*target),
+                Instruction::IndexedCall { index_register, .. } => note(*index_register),
+                Instruction::MultiIndexedCall { index_registers, .. } => {
+                    for r in index_registers { note(*r); }
+                },
+                Instruction::BuildCompound { target, arg_registers, .. } => {
+                    note(*target);
+                    for r in arg_registers { note(*r); }
+                },
+                Instruction::Move { src, dst } => { note(*src); note(*dst); },
+                _ => {},
+            }
+        }
+        max
     }
 
     /// Logs the execution of an instruction if verbose mode is enabled.
@@ -188,13 +225,23 @@ impl Machine {
         Ok(())
     }
 
-    /// Built–in predicate: prints the current substitution.
+    /// Built–in predicate: prints the current substitution (the union–find
+    /// bindings, falling back to the legacy substitution map).
     pub fn builtin_print_subst(&mut self) -> Result<(), MachineError> {
         println!("--- Current Substitution ---");
-        if self.substitution.is_empty() {
+        let mut bindings: Vec<(usize, Term)> = self.uf.bindings.iter()
+            .map(|(k, v)| (*k, v.clone()))
+            .collect();
+        for (k, v) in &self.substitution {
+            if !self.uf.bindings.contains_key(k) {
+                bindings.push((*k, v.clone()));
+            }
+        }
+        bindings.sort_by_key(|(k, _)| *k);
+        if bindings.is_empty() {
             println!("(no bindings)");
         } else {
-            for (var_id, term) in &self.substitution {
+            for (var_id, term) in &bindings {
                 let var_name = self.variable_names.get(var_id).cloned().unwrap_or_default();
                 println!("Variable {} (id {}) = {:?}", 
                     if var_name.is_empty() { format!("_{}", var_id) } else { var_name },
@@ -256,9 +303,10 @@ impl Machine {
     }
 
     /// Runs the machine until a Halt instruction or the end of the code.
-    /// 
-    /// **Changed:** If a unification failure occurs and there is no choice point available,
-    /// return the unification failure error directly rather than trying to backtrack.
+    ///
+    /// Any *logical failure* (see `MachineError::is_failure`) triggers
+    /// backtracking via the choice stack; if no choice point is available the
+    /// failure is returned to the caller. Hard errors are returned immediately.
     pub fn run(&mut self) -> Result<(), MachineError> {
         while self.pc < self.code.len() {
             if let Some(Instruction::Halt) = self.code.get(self.pc) {
@@ -267,9 +315,9 @@ impl Machine {
             }
             match self.step() {
                 Ok(()) => {},
-                Err(MachineError::UnificationFailed(msg)) => {
+                Err(e) if e.is_failure() => {
                     if self.choice_stack.is_empty() {
-                        return Err(MachineError::UnificationFailed(msg));
+                        return Err(e);
                     } else {
                         self.execute_fail()?;
                     }
@@ -279,6 +327,12 @@ impl Machine {
         }
         Ok(())
     }
+}
+
+/// Returns true if `name` is one of the machine's built-in predicates.
+/// Keep in sync with the registrations in `Machine::new`.
+pub fn is_builtin_name(name: &str) -> bool {
+    matches!(name, "print" | "print_subst" | "write" | "nl" | "halt" | "=")
 }
 
 /// Simple ping function.

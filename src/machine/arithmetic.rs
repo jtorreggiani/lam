@@ -1,6 +1,8 @@
 // src/machine/arithmetic.rs
 //! Arithmetic evaluation and expression parsing for the LAM.
 
+use std::fmt;
+
 use crate::term::Term;
 use crate::error_handling::MachineError;
 
@@ -39,10 +41,26 @@ pub fn evaluate(expr: &Expression, registers: &[Option<Term>]) -> Result<i32, Ma
         Expression::Div(e1, e2) => {
             let denominator = evaluate(e2, registers)?;
             if denominator == 0 {
-                return Err(MachineError::UnificationFailed("Division by zero".to_string()));
+                return Err(MachineError::ArithmeticError("Division by zero".to_string()));
             }
             Ok(evaluate(e1, registers)? / denominator)
         },
+    }
+}
+
+impl fmt::Display for Expression {
+    /// Renders the expression in the infix syntax accepted by `parse_expression`.
+    /// Sub-expressions are parenthesized conservatively so precedence survives
+    /// a round-trip.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Expression::Const(n) => write!(f, "{}", n),
+            Expression::Var(idx) => write!(f, "R{}", idx),
+            Expression::Add(a, b) => write!(f, "({} + {})", a, b),
+            Expression::Sub(a, b) => write!(f, "({} - {})", a, b),
+            Expression::Mul(a, b) => write!(f, "({} * {})", a, b),
+            Expression::Div(a, b) => write!(f, "({} / {})", a, b),
+        }
     }
 }
 
@@ -65,6 +83,7 @@ pub fn parse_expression(input: &str) -> Result<Expression, String> {
 #[derive(Debug, PartialEq)]
 enum Token {
     Number(i32),
+    Register(usize),
     Plus,
     Minus,
     Mul,
@@ -98,6 +117,23 @@ fn tokenize(input: &str) -> Result<Vec<Token>, String> {
                 }
                 let num = num_str.parse::<i32>().map_err(|e| format!("Invalid number: {}", e))?;
                 tokens.push(Token::Number(num));
+            },
+            'R' | 'r' => {
+                chars.next();
+                let mut num_str = String::new();
+                while let Some(&c) = chars.peek() {
+                    if c.is_digit(10) {
+                        num_str.push(c);
+                        chars.next();
+                    } else {
+                        break;
+                    }
+                }
+                if num_str.is_empty() {
+                    return Err("Register reference must be followed by a number (e.g. R0)".to_string());
+                }
+                let reg = num_str.parse::<usize>().map_err(|e| format!("Invalid register: {}", e))?;
+                tokens.push(Token::Register(reg));
             },
             _ => return Err(format!("Unexpected character: {}", ch)),
         }
@@ -158,6 +194,7 @@ fn parse_factor(tokens: &[Token], pos: usize) -> Result<(Expression, usize), Str
     }
     match tokens[pos] {
         Token::Number(n) => Ok((Expression::Const(n), pos + 1)),
+        Token::Register(r) => Ok((Expression::Var(r), pos + 1)),
         Token::LParen => {
             let (expr, new_pos) = parse_expr(tokens, pos + 1)?;
             if new_pos >= tokens.len() || tokens[new_pos] != Token::RParen {

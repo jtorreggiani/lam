@@ -42,14 +42,14 @@ fn main() -> Result<(), Box<dyn Error>> {
             // For Prolog (.pl) files, compile them to LAM instructions.
             let program = fs::read_to_string(filename)
                 .unwrap_or_else(|e| panic!("Failed to read file '{}': {}", filename, e));
-            let (instructions, pred_table) = compile_prolog(&program)
+            let (instructions, _pred_table) = compile_prolog(&program)
                 .unwrap_or_else(|e| panic!("Failed to compile Prolog program: {}", e));
 
             if execute_flag {
                 // If the execute flag is provided, execute the compiled LAM program.
+                // Machine::new sizes the register file to fit the program; the
+                // compiled preamble registers the predicate table itself.
                 let mut machine = Machine::new(10, instructions);
-                // *** FIX: Inject the compiled predicate table into the machine ***
-                machine.predicate_table = pred_table;
                 machine.run().unwrap_or_else(|e| {
                     eprintln!("Machine execution error: {:?}", e);
                     std::process::exit(1);

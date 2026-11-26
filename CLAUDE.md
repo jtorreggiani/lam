@@ -41,7 +41,8 @@ Two layers, with a one-way dependency: `src/prolog/` (surface language) compiles
 - **`instruction.rs`** — the `Instruction` enum and its `Display` impl (the textual `.lam` form). `Instruction::execute` is a pure dispatch table onto `Machine::execute_*` methods.
 - **`execution.rs`** — all `execute_*` methods as an `impl Machine` block. Adding an instruction means touching four places: the enum variant, its `Display` arm, the `execute` dispatch arm, the `execute_*` body, plus a mnemonic arm in `instruction_parser.rs` and a section in `SPECIFICATION.md`.
 - **`unification.rs`** — `UnionFind` with path compression and a `trail` of `TrailEntry { var, old_binding }`. `resolve` takes `&mut self` because compression mutates bindings and pushes trail entries. Backtracking restores state with `undo_trail(target_len)`.
-- **`choice_point.rs`** — a `ChoicePoint` snapshots pc, registers, substitution, control stack, remaining `alternative_clauses`, the `uf_trail_len` to roll back to, and `call_level` (control-stack depth). `Cut` is implemented as `choice_stack.retain(|cp| cp.call_level < control_stack.len())`.
+- **`choice_point.rs`** — a `ChoicePoint` snapshots pc, registers, substitution, control stack, environment stack, remaining `alternative_clauses` (tried in source order), the `uf_trail_len` to roll back to, and `call_level` (control-stack depth). `Call` only creates a choice point when a predicate has more than one clause. `Cut` is implemented as `choice_stack.retain(|cp| cp.call_level < control_stack.len())`.
+- **`error_handling.rs`** — `MachineError::is_failure()` partitions errors into logical failures (which `run()` turns into backtracking when a choice point exists) and hard errors (which abort).
 - **`instruction_parser.rs`** — hand-written line-oriented parser for `.lam` files: one instruction per line, `;` and `#` comments, `R<n>` register syntax.
 - **`arithmetic.rs`** — `Expression` tree plus its own recursive-descent tokenizer/parser (`parse_expression`) with standard precedence; `Expression::Var(idx)` refers to a *register index*, not a variable id.
 - **`lambda.rs`** — `free_vars`, capture-avoiding `substitute`, single-step `beta_reduce` over `Term`. Standalone utilities; no instruction currently drives them.
@@ -51,13 +52,16 @@ Two layers, with a one-way dependency: `src/prolog/` (surface language) compiles
 
 `parser.rs` is a hand-rolled parser (no pest grammar file exists despite the `pest` dependency): strips `%`, `//`, and `?-` lines, joins the rest, requires a trailing period, then splits on clause/goal/infix boundaries while tracking paren depth and single quotes. It produces `ast.rs` types (`Term`, `Clause::Fact`/`Clause::Rule`, `Query`).
 
-`compiler.rs` (`compile_prolog`) emits one flat instruction block per clause and returns `(Vec<Instruction>, predicate_table)`. It is deliberately minimal and has hardcoded special cases worth knowing about:
+`compiler.rs` (`compile_prolog`) emits one instruction block per clause and returns `(Vec<Instruction>, predicate_table)`. The compilation model (documented in the module header):
 
-- Arguments go into registers by positional index, with `var_id` set equal to the register index — so distinct variables in different goals can collide.
-- `X = Y` compiles to PUTs into R0/R1 plus `Call { "=" }`.
-- `write(Var)` compiles to `Move { src: 1, dst: 0 }` on the assumption the value was left in R1 by the preceding goal.
+- Arguments pass positionally in registers: call sites PUT (`PutStr`/`PutConst`/`PutVar`), clause heads GET (`GetStr`/`GetConst`/`GetVar`), so calls genuinely unify with heads.
+- Variables get program-unique ids from a `VarAllocator`, scoped per clause; `_` is always fresh.
+- User predicates are keyed `name/arity` in the predicate table; builtin names (`core::is_builtin_name`) stay unmangled. `X = Y` is just a compound goal feeding the `=` builtin via R0/R1; `write/1` feeds R0.
+- `true` compiles to nothing, `fail`/`false` to `Fail`, `!` to `Cut`.
+- The emitted program is self-contained: a preamble of `AssertClause` instructions registers the predicate table at runtime, then `Call "main/0"` (if defined) and `Halt`. A compiled `.lam` file therefore runs on a fresh machine, and `main.rs` does not need to inject the table.
+- Nested compound arguments (in heads or goals) are not supported yet and error out.
 
-Execution of a compiled `.pl` file starts at pc 0 and falls through the emitted blocks in source order, so a program's entry point is effectively its first clause; `main.rs` injects the returned `predicate_table` into the machine and allocates a fixed 10 registers.
+`Machine::new` sizes the register file to cover every register the program references (`max_register_used`), so the base count passed in is only a floor.
 
 ### Tests
 

@@ -85,7 +85,7 @@ Below is the specification of each instruction in the LAM instruction set.
       - Invokes the corresponding built-in function.
   - If the predicate is user-defined:
       1. Pushes a control frame onto the control stack (saving the current PC as the return address).
-      2. Saves a choice point capturing the current registers, substitution, control stack, union-find trail length, and call level.
+      2. If the predicate has more than one clause, saves a choice point capturing the current registers, substitution, control stack, environment stack, union-find trail length, and call level, together with the remaining clause addresses (in source order). Single-clause predicates create no choice point.
       3. Sets the PC to the first clause address for predicate.
 
 ---
@@ -166,8 +166,8 @@ Below is the specification of each instruction in the LAM instruction set.
   - There exists at least one choice point in the choice stack.
 - Effect:
   - Triggers backtracking by popping the most recent choice point.
-  - Restores registers, substitution, control stack, and union-find trail (using undo_trail) to the saved state.
-  - If alternative clause addresses are available in the choice point, selects one (and may push an updated choice point if alternatives remain) and sets the PC accordingly.
+  - Restores registers, substitution, control stack, environment stack, and union-find trail (using undo_trail) to the saved state.
+  - If alternative clause addresses are available in the choice point, selects the next one in source order (and pushes an updated choice point if further alternatives remain) and sets the PC accordingly.
   - If no choice point is available, returns a failure error.
 
 ---
@@ -177,7 +177,8 @@ Below is the specification of each instruction in the LAM instruction set.
   - register < R and Registers[register] is initialized.
   - The term in the register is expected to be a compound term.
 - Effect:
-  - Checks if the term in Registers[register] is a compound term with functor equal to functor and exactly arity arguments.
+  - Resolves the term in Registers[register] through the union-find (so a variable bound to a compound term is seen as that compound term).
+  - Checks if the resolved term is a compound term with functor equal to functor and exactly arity arguments.
   - Succeeds if the check passes; otherwise, it fails (triggering backtracking).
   - No change is made to the state on success.
 
@@ -208,11 +209,10 @@ Below is the specification of each instruction in the LAM instruction set.
 
 ### 17. TailCall { predicate }
 - Precondition:
-  - The environment stack is non-empty (i.e., there is an environment frame).
   - predicate must exist as a built-in or in the predicate table.
 - Effect:
   - Environment Deallocation:
-      - Pops the current environment frame, deallocating it.
+      - Pops the current environment frame if one exists (a tail call from a clause that never allocated an environment is legal).
   - Control Flow:
       - If predicate is built-in, invokes its function.
       - If predicate is user-defined and alternative clauses exist, saves a choice point; then sets the PC to the first clause address for predicate.
@@ -307,7 +307,8 @@ Below is the specification of each instruction in the LAM instruction set.
 
 - **Register Bound Invariant:**  
   Every instruction that accesses a register must satisfy:  
-  register < R.
+  register < R.  
+  The machine constructor sizes the register file to cover every register referenced by the loaded program, so this invariant holds by construction for static code.
 
 - **Unification Invariant:**  
   For any two terms t1 and t2, if unification succeeds then there exists a substitution sigma such that:
@@ -317,10 +318,13 @@ Below is the specification of each instruction in the LAM instruction set.
   The union-find mechanism (with trailing and rollback via undo_trail) guarantees this invariant.
 
 - **Backtracking Invariant:**  
-  When a Fail instruction triggers backtracking, the machine’s state (registers, substitution, control stack, union-find trail) is restored to the state saved in the most recent choice point.
+  When a Fail instruction triggers backtracking, the machine’s state (registers, substitution, control stack, environment stack, union-find trail) is restored to the state saved in the most recent choice point. Alternative clauses are retried in source order.
+
+- **Failure vs. Error:**  
+  Errors are partitioned into *logical failures* (unification failure, structure mismatch, missing matching clause, arithmetic failure) and *hard errors* (register out of bounds, uninitialized register, unknown predicate). During `run`, logical failures trigger backtracking when a choice point exists; hard errors abort execution immediately.
 
 - **Tail-Call Invariant:**  
-  Executing a tail call deallocates the current environment frame. That is, if epsilon is the current environment frame, then after a tail call epsilon is removed and the tail-called predicate reuses the caller’s control frame.
+  Executing a tail call deallocates the current environment frame, if any. That is, if epsilon is the current environment frame, then after a tail call epsilon is removed and the tail-called predicate reuses the caller’s control frame.
 
 - **Dynamic Clause Management:**  
   Every clause asserted dynamically appears in the predicate table and, if applicable, in the index table. When a clause is retracted, it is removed from both.

@@ -6,9 +6,11 @@ mod tests {
 
     #[test]
     fn test_register_out_of_bounds_error() {
-        let code = vec![Instruction::PutConst { register: 5, value: 10 }];
-        let mut machine = Machine::new(3, code);
-        let result = machine.run();
+        // Machine::new sizes the register file to fit the program, so an
+        // out-of-bounds access can only be provoked by calling an execute
+        // method directly with a register the machine does not have.
+        let mut machine = Machine::new(3, vec![]);
+        let result = machine.execute_move(0, 5);
         match result {
             Err(MachineError::RegisterOutOfBounds(n)) => assert_eq!(n, 5),
             _ => panic!("Expected RegisterOutOfBounds error with register 5"),

@@ -364,10 +364,27 @@ pub fn parse_instructions(input: &str) -> Result<Vec<Instruction>, String> {
     Ok(instructions)
 }
 
-/// Splits a line by commas and trims whitespace.
+/// Splits a line by commas (ignoring commas inside double-quoted strings) and
+/// trims whitespace.
 /// If any token (after splitting) is empty (e.g. due to a trailing comma), returns an error.
 fn split_tokens(line: &str) -> Result<Vec<&str>, String> {
-    let tokens: Vec<&str> = line.split(',').map(|token| token.trim()).collect();
+    let mut tokens: Vec<&str> = Vec::new();
+    let mut start = 0;
+    let mut in_quote = false;
+    for (i, c) in line.char_indices() {
+        match c {
+            '"' => in_quote = !in_quote,
+            ',' if !in_quote => {
+                tokens.push(line[start..i].trim());
+                start = i + 1;
+            },
+            _ => {},
+        }
+    }
+    if in_quote {
+        return Err("Unterminated string literal".to_string());
+    }
+    tokens.push(line[start..].trim());
     // If the trimmed line is not empty and any token is empty, report an error.
     if !line.trim().is_empty() && tokens.iter().any(|token| token.is_empty()) {
         return Err("Empty token detected: possible trailing comma or missing parameter".to_string());

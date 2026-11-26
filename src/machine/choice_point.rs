@@ -18,6 +18,8 @@ pub struct ChoicePoint {
     pub saved_substitution: HashMap<usize, Term>,
     /// Saved control stack.
     pub saved_control_stack: Vec<Frame>,
+    /// Saved environment stack.
+    pub saved_environment_stack: Vec<Vec<Option<Term>>>,
     /// Alternative clause addresses for backtracking.
     pub alternative_clauses: Option<Vec<usize>>,
     /// The union–find trail length at the time of choice point creation.

@@ -1,6 +1,10 @@
+ASSERT_CLAUSE "main/0", 3
+CALL      "main/0"
+HALT
 PUT_VAR   R0, 0, "X"
 PUT_STR   R1, "Hello world"
 CALL      "="
+PUT_VAR   R0, 0, "X"
 CALL      "write"
 CALL      "nl"
 CALL      "halt"

@@ -70,17 +70,21 @@ impl Machine {
             self.control_stack.push(Frame { return_pc: self.pc });
             let mut alternatives = clauses.clone();
             let jump_to = alternatives.remove(0);
-            let alternative_clauses = if alternatives.is_empty() { None } else { Some(alternatives) };
-            let cp = ChoicePoint {
-                saved_pc: self.pc,
-                saved_registers: self.registers.clone(),
-                saved_substitution: self.substitution.clone(),
-                saved_control_stack: self.control_stack.clone(),
-                alternative_clauses,
-                uf_trail_len: self.uf.trail.len(),
-                call_level: self.control_stack.len(),
-            };
-            self.choice_stack.push(Box::new(cp));
+            // Only create a choice point when there are actual alternatives to
+            // retry; a choice point without alternatives is dead weight.
+            if !alternatives.is_empty() {
+                let cp = ChoicePoint {
+                    saved_pc: self.pc,
+                    saved_registers: self.registers.clone(),
+                    saved_substitution: self.substitution.clone(),
+                    saved_control_stack: self.control_stack.clone(),
+                    saved_environment_stack: self.environment_stack.clone(),
+                    alternative_clauses: Some(alternatives),
+                    uf_trail_len: self.uf.trail.len(),
+                    call_level: self.control_stack.len(),
+                };
+                self.choice_stack.push(Box::new(cp));
+            }
             self.pc = jump_to;
             Ok(())
         } else {
@@ -101,6 +105,7 @@ impl Machine {
             saved_registers: self.registers.clone(),
             saved_substitution: self.substitution.clone(),
             saved_control_stack: self.control_stack.clone(),
+            saved_environment_stack: self.environment_stack.clone(),
             alternative_clauses: Some(vec![alternative]),
             uf_trail_len: self.uf.trail.len(),
             call_level: self.control_stack.len(),
@@ -123,7 +128,13 @@ impl Machine {
     }
 
     pub fn execute_arithmetic_is(&mut self, target: usize, expression: arithmetic::Expression) -> Result<(), MachineError> {
-        let result = arithmetic::evaluate(&expression, &self.registers)?;
+        // Resolve register contents through the union-find so that registers
+        // holding bound variables evaluate to their bound constants.
+        let resolved: Vec<Option<Term>> = self.registers.clone()
+            .into_iter()
+            .map(|slot| slot.map(|t| self.uf.resolve(&t)))
+            .collect();
+        let result = arithmetic::evaluate(&expression, &resolved)?;
         if let Some(slot) = self.registers.get_mut(target) {
             *slot = Some(Term::Const(result));
             Ok(())
@@ -171,16 +182,20 @@ impl Machine {
             self.registers = cp.saved_registers;
             self.substitution = cp.saved_substitution;
             self.control_stack = cp.saved_control_stack;
+            self.environment_stack = cp.saved_environment_stack;
             // Roll back union–find bindings to the saved trail length.
             self.uf.undo_trail(cp.uf_trail_len);
             if let Some(mut alternatives) = cp.alternative_clauses {
-                if let Some(next_addr) = alternatives.pop() {
+                if !alternatives.is_empty() {
+                    // Try alternatives in their original (source) order.
+                    let next_addr = alternatives.remove(0);
                     if !alternatives.is_empty() {
                         let new_cp = ChoicePoint {
                             saved_pc: cp.saved_pc,
                             saved_registers: self.registers.clone(),
                             saved_substitution: self.substitution.clone(),
                             saved_control_stack: self.control_stack.clone(),
+                            saved_environment_stack: self.environment_stack.clone(),
                             alternative_clauses: Some(alternatives),
                             uf_trail_len: self.uf.trail.len(),
                             call_level: cp.call_level,
@@ -196,7 +211,12 @@ impl Machine {
     }
 
     pub fn execute_get_structure(&mut self, register: usize, functor: String, arity: usize) -> Result<(), MachineError> {
-        match self.registers.get(register).and_then(|t| t.clone()) {
+        let term = match self.registers.get(register) {
+            Some(Some(t)) => Some(self.uf.resolve(&t.clone())),
+            Some(None) => None,
+            None => return Err(MachineError::RegisterOutOfBounds(register)),
+        };
+        match term {
             Some(Term::Compound(ref f, ref args)) => {
                 if f == &functor && args.len() == arity {
                     Ok(())
@@ -231,6 +251,7 @@ impl Machine {
                         saved_registers: self.registers.clone(),
                         saved_substitution: self.substitution.clone(),
                         saved_control_stack: self.control_stack.clone(),
+                        saved_environment_stack: self.environment_stack.clone(),
                         alternative_clauses,
                         uf_trail_len: self.uf.trail.len(),
                         call_level: self.control_stack.len(),
@@ -294,6 +315,7 @@ impl Machine {
                         saved_registers: self.registers.clone(),
                         saved_substitution: self.substitution.clone(),
                         saved_control_stack: self.control_stack.clone(),
+                        saved_environment_stack: self.environment_stack.clone(),
                         alternative_clauses,
                         uf_trail_len: self.uf.trail.len(),
                         call_level: self.control_stack.len(),
@@ -313,11 +335,9 @@ impl Machine {
     }
 
     pub fn execute_tail_call(&mut self, predicate: String) -> Result<(), MachineError> {
-        // For a tail call, the current environment frame is no longer needed.
-        // Ensure there is an environment frame to pop.
-        if self.environment_stack.is_empty() {
-            return Err(MachineError::EnvironmentMissing);
-        }
+        // For a tail call, the current environment frame (if any) is no longer
+        // needed; discard it. Tail calls from a clause that never allocated an
+        // environment are legal.
         self.environment_stack.pop();
 
         // Tail call does not push a new control frame.
@@ -337,6 +357,7 @@ impl Machine {
                     saved_registers: self.registers.clone(),
                     saved_substitution: self.substitution.clone(),
                     saved_control_stack: self.control_stack.clone(),
+                    saved_environment_stack: self.environment_stack.clone(),
                     alternative_clauses: Some(alternatives),
                     uf_trail_len: self.uf.trail.len(),
                     call_level: self.control_stack.len(),

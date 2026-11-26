@@ -39,4 +39,24 @@ pub enum MachineError {
     PredicateNotInIndex(String),
     #[error("No more instructions.")]
     NoMoreInstructions,
+    #[error("Arithmetic error: {0}")]
+    ArithmeticError(String),
+}
+
+impl MachineError {
+    /// Returns true if this error represents a *logical failure* (a goal that
+    /// did not succeed) rather than a programming/machine error. Logical
+    /// failures trigger backtracking when a choice point is available.
+    pub fn is_failure(&self) -> bool {
+        matches!(
+            self,
+            MachineError::UnificationFailed(_)
+                | MachineError::StructureMismatch { .. }
+                | MachineError::NotACompoundTerm(_)
+                | MachineError::NoIndexedClause(_, _)
+                | MachineError::NoIndexEntry(_, _)
+                | MachineError::PredicateClauseNotFound(_)
+                | MachineError::ArithmeticError(_)
+        )
+    }
 }

@@ -1,9 +1,14 @@
-PUT_STR   R0, "john"
-PUT_STR   R1, "mary"
+ASSERT_CLAUSE "parent/2", 4
+ASSERT_CLAUSE "main/0", 7
+CALL      "main/0"
+HALT
+GET_STR   R0, "john"
+GET_STR   R1, "mary"
 PROCEED
 PUT_STR   R0, "john"
-PUT_VAR   R1, 1, "X"
-CALL      "parent"
+PUT_VAR   R1, 0, "X"
+CALL      "parent/2"
+PUT_VAR   R0, 0, "X"
 CALL      "write"
 CALL      "nl"
 CALL      "halt"

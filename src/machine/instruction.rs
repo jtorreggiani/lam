@@ -70,6 +70,18 @@ impl Instruction {
     }
 }
 
+/// Renders a term in the literal syntax accepted by the instruction parser's
+/// `parse_term_literal` (SET_LOCAL): integers, quoted strings, and `R<n>` for
+/// variables. Other term types have no textual form and fall back to Debug.
+fn display_term_literal(term: &Term) -> String {
+    match term {
+        Term::Const(n) => format!("{}", n),
+        Term::Str(s) => format!("\"{}\"", s),
+        Term::Var(id) => format!("R{}", id),
+        other => format!("{:?}", other),
+    }
+}
+
 impl fmt::Display for Instruction {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -92,19 +104,24 @@ impl fmt::Display for Instruction {
             Instruction::Deallocate =>
                 write!(f, "DEALLOCATE"),
             Instruction::ArithmeticIs { target, expression } =>
-                write!(f, "ARITHMETIC_IS R{}, {:?}", target, expression),
+                write!(f, "ARITHMETIC_IS R{}, {}", target, expression),
             Instruction::SetLocal { index, value } =>
-                write!(f, "SET_LOCAL {} <- {:?}", index, value),
+                write!(f, "SET_LOCAL {}, {}", index, display_term_literal(value)),
             Instruction::GetLocal { index, register } =>
-                write!(f, "GET_LOCAL {} -> R{}", index, register),
+                write!(f, "GET_LOCAL {}, R{}", index, register),
             Instruction::Fail =>
                 write!(f, "FAIL"),
             Instruction::GetStructure { register, functor, arity } =>
-                write!(f, "GET_STRUCTURE R{}, {} / {}", register, functor, arity),
+                write!(f, "GET_STRUCTURE R{}, \"{}\", {}", register, functor, arity),
             Instruction::IndexedCall { predicate, index_register } =>
                 write!(f, "INDEXED_CALL \"{}\", R{}", predicate, index_register),
-            Instruction::MultiIndexedCall { predicate, index_registers } =>
-                write!(f, "MULTI_INDEXED_CALL \"{}\", {:?}", predicate, index_registers),
+            Instruction::MultiIndexedCall { predicate, index_registers } => {
+                write!(f, "MULTI_INDEXED_CALL \"{}\"", predicate)?;
+                for reg in index_registers {
+                    write!(f, ", R{}", reg)?;
+                }
+                Ok(())
+            },
             Instruction::TailCall { predicate } =>
                 write!(f, "TAIL_CALL \"{}\"", predicate),
             Instruction::AssertClause { predicate, address } =>
@@ -113,14 +130,19 @@ impl fmt::Display for Instruction {
                 write!(f, "RETRACT_CLAUSE \"{}\", {}", predicate, address),
             Instruction::Cut =>
                 write!(f, "CUT"),
-            Instruction::BuildCompound { target, functor, arg_registers } =>
-                write!(f, "BUILD_COMPOUND R{}, {} {:?}", target, functor, arg_registers),
+            Instruction::BuildCompound { target, functor, arg_registers } => {
+                write!(f, "BUILD_COMPOUND R{}, \"{}\"", target, functor)?;
+                for reg in arg_registers {
+                    write!(f, ", R{}", reg)?;
+                }
+                Ok(())
+            },
             Instruction::PutStr { register, value } =>
                 write!(f, "PUT_STR   R{}, \"{}\"", register, value),
             Instruction::GetStr { register, value } =>
                 write!(f, "GET_STR   R{}, \"{}\"", register, value),
             Instruction::Move { src, dst } =>
-                write!(f, "MOVE      R{} -> R{}", src, dst),
+                write!(f, "MOVE      R{}, R{}", src, dst),
             Instruction::Halt =>
                 write!(f, "HALT"),
         }

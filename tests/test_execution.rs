@@ -133,9 +133,10 @@ mod tests {
         let mut machine = Machine::new(1, vec![Instruction::Proceed]);
         machine.register_predicate("dummy".to_string(), 0);
         machine.execute_call("dummy".to_string()).unwrap();
-        // A control frame and a choice point should have been pushed.
+        // A control frame should have been pushed; with only one clause there
+        // are no alternatives, so no choice point is created.
         assert_eq!(machine.control_stack.len(), 1);
-        assert_eq!(machine.choice_stack.len(), 1);
+        assert_eq!(machine.choice_stack.len(), 0);
         // PC should be set to clause address (0).
         assert_eq!(machine.pc, 0);
     }
@@ -316,6 +317,7 @@ mod tests {
             saved_registers: vec![Some(Term::Const(5))],
             saved_substitution: HashMap::new(),
             saved_control_stack: vec![Frame { return_pc: 20 }],
+            saved_environment_stack: vec![],
             alternative_clauses: Some(vec![30]),
             uf_trail_len: machine.uf.trail.len(),
             call_level: 0,
@@ -532,14 +534,16 @@ mod tests {
     }
 
     #[test]
-    fn test_execute_tail_call_error_no_env() {
+    fn test_execute_tail_call_without_env_is_allowed() {
+        // A tail call from a clause that never allocated an environment is
+        // legal; the error here comes from the unknown predicate instead.
         let mut machine = Machine::new(1, vec![
             Instruction::TailCall { predicate: "dummy".to_string() },
         ]);
         let err = machine.execute_tail_call("dummy".to_string()).unwrap_err();
         match err {
-            MachineError::EnvironmentMissing => {},
-            _ => panic!("Expected EnvironmentMissing error"),
+            MachineError::PredicateNotFound(p) => assert_eq!(p, "dummy"),
+            _ => panic!("Expected PredicateNotFound error"),
         }
     }
 
@@ -607,6 +611,7 @@ mod tests {
             saved_registers: vec![],
             saved_substitution: HashMap::new(),
             saved_control_stack: vec![],
+            saved_environment_stack: vec![],
             alternative_clauses: Some(vec![5]),
             uf_trail_len: 0,
             call_level: 1,
@@ -616,6 +621,7 @@ mod tests {
             saved_registers: vec![],
             saved_substitution: HashMap::new(),
             saved_control_stack: vec![],
+            saved_environment_stack: vec![],
             alternative_clauses: Some(vec![6]),
             uf_trail_len: 0,
             call_level: 2,

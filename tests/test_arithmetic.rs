@@ -65,7 +65,7 @@ mod tests {
         );
         let result = evaluate(&expr, &vec![]);
         match result {
-            Err(MachineError::UnificationFailed(msg)) => {
+            Err(MachineError::ArithmeticError(msg)) => {
                 assert_eq!(msg, "Division by zero".to_string())
             },
             _ => panic!("Expected division by zero error"),
