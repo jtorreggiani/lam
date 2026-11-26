@@ -351,6 +351,45 @@ pub fn parse_instructions(input: &str) -> Result<Vec<Instruction>, String> {
                 }
                 Instruction::Halt
             }
+            "ENTER_CLAUSE" => {
+                if params.len() != 1 {
+                    return Err(format!(
+                        "Line {}: ENTER_CLAUSE expects 1 parameter, got {}",
+                        line_num + 1,
+                        params.len()
+                    ));
+                }
+                let nvars = params[0]
+                    .parse::<usize>()
+                    .map_err(|e| format!("Line {}: failed to parse nvars in ENTER_CLAUSE: {}", line_num + 1, e))?;
+                Instruction::EnterClause { nvars }
+            }
+            "PUT_TERM" => {
+                if params.len() != 2 {
+                    return Err(format!(
+                        "Line {}: PUT_TERM expects 2 parameters, got {}",
+                        line_num + 1,
+                        params.len()
+                    ));
+                }
+                let register = parse_register(params[0])?;
+                let term = parse_term_syntax(params[1])
+                    .map_err(|e| format!("Line {}: failed to parse term in PUT_TERM: {}", line_num + 1, e))?;
+                Instruction::PutTerm { register, term }
+            }
+            "GET_TERM" => {
+                if params.len() != 2 {
+                    return Err(format!(
+                        "Line {}: GET_TERM expects 2 parameters, got {}",
+                        line_num + 1,
+                        params.len()
+                    ));
+                }
+                let register = parse_register(params[0])?;
+                let term = parse_term_syntax(params[1])
+                    .map_err(|e| format!("Line {}: failed to parse term in GET_TERM: {}", line_num + 1, e))?;
+                Instruction::GetTerm { register, term }
+            }
             _ => {
                 return Err(format!(
                     "Line {}: unknown instruction mnemonic '{}'",
@@ -364,17 +403,20 @@ pub fn parse_instructions(input: &str) -> Result<Vec<Instruction>, String> {
     Ok(instructions)
 }
 
-/// Splits a line by commas (ignoring commas inside double-quoted strings) and
-/// trims whitespace.
+/// Splits a line by commas (ignoring commas inside double-quoted strings or
+/// parentheses) and trims whitespace.
 /// If any token (after splitting) is empty (e.g. due to a trailing comma), returns an error.
 fn split_tokens(line: &str) -> Result<Vec<&str>, String> {
     let mut tokens: Vec<&str> = Vec::new();
     let mut start = 0;
     let mut in_quote = false;
+    let mut depth: i32 = 0;
     for (i, c) in line.char_indices() {
         match c {
             '"' => in_quote = !in_quote,
-            ',' if !in_quote => {
+            '(' if !in_quote => depth += 1,
+            ')' if !in_quote => depth -= 1,
+            ',' if !in_quote && depth == 0 => {
                 tokens.push(line[start..i].trim());
                 start = i + 1;
             },
@@ -449,6 +491,121 @@ fn parse_term_literal(token: &str) -> Result<Term, String> {
         } else {
             // Otherwise, treat as a bare identifier string.
             Ok(Term::Str(token.to_string()))
+        }
+    }
+}
+
+/// Parses the textual term syntax used by PUT_TERM / GET_TERM (the output of
+/// `fmt_term_syntax`): integers (possibly negative), `"strings"`, `V<n>`
+/// variables, and `functor(arg, ...)` compounds where the functor may be a
+/// bare identifier or a quoted string.
+pub fn parse_term_syntax(input: &str) -> Result<Term, String> {
+    let chars: Vec<char> = input.trim().chars().collect();
+    let (term, pos) = parse_term_at(&chars, 0)?;
+    let rest: String = chars[pos..].iter().collect();
+    if !rest.trim().is_empty() {
+        return Err(format!("Trailing input after term: '{}'", rest.trim()));
+    }
+    Ok(term)
+}
+
+fn skip_ws(chars: &[char], mut pos: usize) -> usize {
+    while pos < chars.len() && chars[pos].is_whitespace() {
+        pos += 1;
+    }
+    pos
+}
+
+fn parse_term_at(chars: &[char], pos: usize) -> Result<(Term, usize), String> {
+    let pos = skip_ws(chars, pos);
+    if pos >= chars.len() {
+        return Err("Unexpected end of term".to_string());
+    }
+    match chars[pos] {
+        '"' => {
+            // Quoted string: either a Str leaf or a quoted compound functor.
+            let mut end = pos + 1;
+            let mut value = String::new();
+            while end < chars.len() && chars[end] != '"' {
+                value.push(chars[end]);
+                end += 1;
+            }
+            if end >= chars.len() {
+                return Err("Unterminated string literal in term".to_string());
+            }
+            let after = skip_ws(chars, end + 1);
+            if after < chars.len() && chars[after] == '(' {
+                let (args, next) = parse_args(chars, after)?;
+                Ok((Term::Compound(value, args), next))
+            } else {
+                Ok((Term::Str(value), end + 1))
+            }
+        },
+        'V' if pos + 1 < chars.len() && chars[pos + 1].is_ascii_digit() => {
+            let mut end = pos + 1;
+            let mut digits = String::new();
+            while end < chars.len() && chars[end].is_ascii_digit() {
+                digits.push(chars[end]);
+                end += 1;
+            }
+            let id = digits.parse::<usize>().map_err(|e| format!("Invalid variable id: {}", e))?;
+            Ok((Term::Var(id), end))
+        },
+        c if c.is_ascii_digit() || c == '-' => {
+            let mut end = pos;
+            let mut digits = String::new();
+            if c == '-' {
+                digits.push('-');
+                end += 1;
+            }
+            while end < chars.len() && chars[end].is_ascii_digit() {
+                digits.push(chars[end]);
+                end += 1;
+            }
+            if digits == "-" {
+                return Err("Expected digits after '-'".to_string());
+            }
+            let n = digits.parse::<i32>().map_err(|e| format!("Invalid integer: {}", e))?;
+            Ok((Term::Const(n), end))
+        },
+        c if c.is_alphabetic() || c == '_' => {
+            // Bare identifier: atom (Str) or compound functor.
+            let mut end = pos;
+            let mut ident = String::new();
+            while end < chars.len() && (chars[end].is_alphanumeric() || chars[end] == '_') {
+                ident.push(chars[end]);
+                end += 1;
+            }
+            let after = skip_ws(chars, end);
+            if after < chars.len() && chars[after] == '(' {
+                let (args, next) = parse_args(chars, after)?;
+                Ok((Term::Compound(ident, args), next))
+            } else {
+                Ok((Term::Str(ident), end))
+            }
+        },
+        other => Err(format!("Unexpected character '{}' in term", other)),
+    }
+}
+
+fn parse_args(chars: &[char], open_paren: usize) -> Result<(Vec<Term>, usize), String> {
+    // chars[open_paren] == '('
+    let mut pos = skip_ws(chars, open_paren + 1);
+    let mut args = Vec::new();
+    if pos < chars.len() && chars[pos] == ')' {
+        return Ok((args, pos + 1));
+    }
+    loop {
+        let (arg, next) = parse_term_at(chars, pos)?;
+        args.push(arg);
+        pos = skip_ws(chars, next);
+        if pos >= chars.len() {
+            return Err("Unterminated argument list in term".to_string());
+        }
+        match chars[pos] {
+            ',' => pos = skip_ws(chars, pos + 1),
+            ')' => return Ok((args, pos + 1)),
+            other => return Err(format!("Expected ',' or ')' in argument list, found '{}'", other)),
         }
     }
 }

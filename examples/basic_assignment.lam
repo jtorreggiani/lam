@@ -1,6 +1,7 @@
 ASSERT_CLAUSE "main/0", 3
 CALL      "main/0"
 HALT
+ENTER_CLAUSE 1
 PUT_VAR   R0, 0, "X"
 PUT_STR   R1, "Hello world"
 CALL      "="

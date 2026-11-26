@@ -21,6 +21,7 @@ impl Machine {
     }
 
     pub fn execute_put_var(&mut self, register: usize, var_id: usize, name: String) -> Result<(), MachineError> {
+        let var_id = self.var_base + var_id;
         if let Some(slot) = self.registers.get_mut(register) {
             *slot = Some(Term::Var(var_id));
             self.variable_names.insert(var_id, name);
@@ -43,6 +44,7 @@ impl Machine {
     }
 
     pub fn execute_get_var(&mut self, register: usize, var_id: usize, name: String) -> Result<(), MachineError> {
+        let var_id = self.var_base + var_id;
         if register >= self.registers.len() {
             return Err(MachineError::RegisterOutOfBounds(register));
         }
@@ -81,6 +83,9 @@ impl Machine {
                     saved_environment_stack: self.environment_stack.clone(),
                     alternative_clauses: Some(alternatives),
                     uf_trail_len: self.uf.trail.len(),
+                    saved_var_base: self.var_base,
+                    saved_var_base_stack: self.var_base_stack.clone(),
+                    saved_next_var: self.next_var,
                     call_level: self.control_stack.len(),
                 };
                 self.choice_stack.push(Box::new(cp));
@@ -96,6 +101,11 @@ impl Machine {
         if let Some(frame) = self.control_stack.pop() {
             self.pc = frame.return_pc;
         }
+        // Leaving the clause activation: restore the caller's variable base
+        // (no-op for code that does not use EnterClause).
+        if let Some(base) = self.var_base_stack.pop() {
+            self.var_base = base;
+        }
         Ok(())
     }
 
@@ -108,6 +118,9 @@ impl Machine {
             saved_environment_stack: self.environment_stack.clone(),
             alternative_clauses: Some(vec![alternative]),
             uf_trail_len: self.uf.trail.len(),
+            saved_var_base: self.var_base,
+            saved_var_base_stack: self.var_base_stack.clone(),
+            saved_next_var: self.next_var,
             call_level: self.control_stack.len(),
         };
         self.choice_stack.push(Box::new(cp));
@@ -183,6 +196,9 @@ impl Machine {
             self.substitution = cp.saved_substitution;
             self.control_stack = cp.saved_control_stack;
             self.environment_stack = cp.saved_environment_stack;
+            self.var_base = cp.saved_var_base;
+            self.var_base_stack = cp.saved_var_base_stack;
+            self.next_var = cp.saved_next_var;
             // Roll back union–find bindings to the saved trail length.
             self.uf.undo_trail(cp.uf_trail_len);
             if let Some(mut alternatives) = cp.alternative_clauses {
@@ -198,6 +214,9 @@ impl Machine {
                             saved_environment_stack: self.environment_stack.clone(),
                             alternative_clauses: Some(alternatives),
                             uf_trail_len: self.uf.trail.len(),
+                            saved_var_base: self.var_base,
+                            saved_var_base_stack: self.var_base_stack.clone(),
+                            saved_next_var: self.next_var,
                             call_level: cp.call_level,
                         };
                         self.choice_stack.push(Box::new(new_cp));
@@ -254,6 +273,9 @@ impl Machine {
                         saved_environment_stack: self.environment_stack.clone(),
                         alternative_clauses,
                         uf_trail_len: self.uf.trail.len(),
+                        saved_var_base: self.var_base,
+                        saved_var_base_stack: self.var_base_stack.clone(),
+                        saved_next_var: self.next_var,
                         call_level: self.control_stack.len(),
                     };
                     self.choice_stack.push(Box::new(cp));
@@ -318,6 +340,9 @@ impl Machine {
                         saved_environment_stack: self.environment_stack.clone(),
                         alternative_clauses,
                         uf_trail_len: self.uf.trail.len(),
+                        saved_var_base: self.var_base,
+                        saved_var_base_stack: self.var_base_stack.clone(),
+                        saved_next_var: self.next_var,
                         call_level: self.control_stack.len(),
                     };
                     self.choice_stack.push(Box::new(cp));
@@ -339,6 +364,11 @@ impl Machine {
         // needed; discard it. Tail calls from a clause that never allocated an
         // environment are legal.
         self.environment_stack.pop();
+        // The current clause activation is also over: restore the caller's
+        // variable base so the tail-called clause stacks on top of it.
+        if let Some(base) = self.var_base_stack.pop() {
+            self.var_base = base;
+        }
 
         // Tail call does not push a new control frame.
         // Instead, we simply update the program counter.
@@ -360,6 +390,9 @@ impl Machine {
                     saved_environment_stack: self.environment_stack.clone(),
                     alternative_clauses: Some(alternatives),
                     uf_trail_len: self.uf.trail.len(),
+                    saved_var_base: self.var_base,
+                    saved_var_base_stack: self.var_base_stack.clone(),
+                    saved_next_var: self.next_var,
                     call_level: self.control_stack.len(),
                 };
                 self.choice_stack.push(Box::new(cp));
@@ -401,6 +434,55 @@ impl Machine {
         let current_call_level = self.control_stack.len();
         self.choice_stack.retain(|cp| cp.call_level < current_call_level);
         Ok(())
+    }
+
+    pub fn execute_enter_clause(&mut self, nvars: usize) -> Result<(), MachineError> {
+        self.var_base_stack.push(self.var_base);
+        self.var_base = self.next_var;
+        self.next_var += nvars;
+        Ok(())
+    }
+
+    /// Renames clause-relative variable offsets in `term` against the current base.
+    fn rename_term(&self, term: &Term) -> Term {
+        match term {
+            Term::Var(offset) => Term::Var(self.var_base + offset),
+            Term::Compound(f, args) => Term::Compound(
+                f.clone(),
+                args.iter().map(|a| self.rename_term(a)).collect(),
+            ),
+            other => other.clone(),
+        }
+    }
+
+    pub fn execute_put_term(&mut self, register: usize, term: Term) -> Result<(), MachineError> {
+        let renamed = self.rename_term(&term);
+        if let Some(slot) = self.registers.get_mut(register) {
+            *slot = Some(renamed);
+            Ok(())
+        } else {
+            Err(MachineError::RegisterOutOfBounds(register))
+        }
+    }
+
+    pub fn execute_get_term(&mut self, register: usize, term: Term) -> Result<(), MachineError> {
+        let goal = self.rename_term(&term);
+        match self.registers.get(register) {
+            Some(Some(existing)) => {
+                let existing = existing.clone();
+                self.unify(&existing, &goal)
+                    .map_err(|_| MachineError::UnificationFailed(
+                        format!("Cannot unify {:?} with {:?}", existing, goal)))?;
+                let resolved = self.uf.resolve(&existing);
+                self.registers[register] = Some(resolved);
+                Ok(())
+            },
+            Some(None) => {
+                self.registers[register] = Some(goal);
+                Ok(())
+            },
+            None => Err(MachineError::RegisterOutOfBounds(register)),
+        }
     }
 
     pub fn execute_build_compound(&mut self, target: usize, functor: String, arg_registers: Vec<usize>) -> Result<(), MachineError> {

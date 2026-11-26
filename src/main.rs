@@ -51,7 +51,13 @@ fn main() -> Result<(), Box<dyn Error>> {
                 // compiled preamble registers the predicate table itself.
                 let mut machine = Machine::new(10, instructions);
                 machine.run().unwrap_or_else(|e| {
-                    eprintln!("Machine execution error: {:?}", e);
+                    if e.is_failure() || matches!(e, lam::machine::error_handling::MachineError::NoChoicePoint) {
+                        // The goal failed (possibly after exhausting all
+                        // choice points): report Prolog-style failure.
+                        println!("false.");
+                    } else {
+                        eprintln!("Machine execution error: {:?}", e);
+                    }
                     std::process::exit(1);
                 });
             } else {

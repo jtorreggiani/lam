@@ -43,6 +43,21 @@ fn test_display_parse_roundtrip() {
         Instruction::PutStr { register: 0, value: "Hello, world".to_string() },
         Instruction::GetStr { register: 1, value: "mary".to_string() },
         Instruction::Move { src: 1, dst: 0 },
+        Instruction::EnterClause { nvars: 3 },
+        Instruction::PutTerm {
+            register: 0,
+            term: Term::Compound(".".to_string(), vec![
+                Term::Const(1),
+                Term::Compound(".".to_string(), vec![
+                    Term::Var(2),
+                    Term::Str("[]".to_string()),
+                ]),
+            ]),
+        },
+        Instruction::GetTerm {
+            register: 1,
+            term: Term::Compound("point".to_string(), vec![Term::Var(0), Term::Const(-4)]),
+        },
         Instruction::Halt,
     ];
 

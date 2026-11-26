@@ -12,9 +12,12 @@
 //!   (`GetStr` / `GetConst` / `GetVar`), which unify against whatever the
 //!   caller put in the argument registers. This is what makes calls like
 //!   `parent(john, X)` actually bind `X` against the fact `parent(john, mary)`.
-//! - Every variable is given a fresh, program-unique id. Variables are scoped
-//!   to their clause: the same name in two clauses denotes two variables,
-//!   while the same name within one clause shares one id. `_` is always fresh.
+//! - Clause variables are compiled as *clause-relative offsets*; each clause
+//!   starts with `EnterClause {{ nvars }}`, which allocates fresh runtime ids
+//!   for them. This renames variables apart per activation, which is what
+//!   makes recursive predicates work. `_` is always a fresh offset.
+//! - Structured arguments (nested compounds, lists) are passed as literal
+//!   terms via `PutTerm` / `GetTerm`, with unification doing the rest.
 //! - User predicates are keyed as `name/arity` in the predicate table so that
 //!   predicates with the same name but different arities do not collide.
 //!   Built-in predicates (`write`, `nl`, `halt`, `=`, ...) keep their plain
@@ -26,33 +29,51 @@
 //!   and a `Halt`.
 //!
 //! Control constructs: `true` compiles to nothing, `fail`/`false` compile to
-//! `Fail`, and `!` compiles to `Cut`.
+//! `Fail`, and `!` compiles to `Cut`. Arithmetic (`is/2`) and comparisons
+//! (`<`, `>`, `=<`, `>=`, `=:=`, `=\=`) are ordinary builtin calls whose
+//! argument terms are passed via registers 0 and 1.
+//!
+//! `?-` directives compile into the entry block: their goals run in order,
+//! and each successful directive prints its variable bindings (`X = value`)
+//! or `true` if it binds nothing.
 
 use std::collections::HashMap;
 use std::error::Error;
 use crate::machine::core::is_builtin_name;
 use crate::machine::instruction::Instruction;
+use crate::machine::term::Term as MachineTerm;
 use crate::prolog::ast::{Clause, Term};
 use crate::prolog::parser::parse_program;
 
-/// Allocates program-unique variable ids, scoped per clause by name.
+/// Allocates clause-relative variable offsets (0, 1, 2, ...), scoped by name.
+/// At runtime, `EnterClause` turns offsets into fresh global ids per
+/// activation.
 struct VarAllocator {
     counter: usize,
     scope: HashMap<String, usize>,
+    /// Named variables in first-occurrence order (for query binding output).
+    order: Vec<(String, usize)>,
 }
 
 impl VarAllocator {
     fn new() -> Self {
-        Self { counter: 0, scope: HashMap::new() }
+        Self { counter: 0, scope: HashMap::new(), order: Vec::new() }
     }
 
-    /// Begins a new clause scope (same names in a new clause get new ids).
+    /// Begins a new clause scope: offsets restart at 0.
     fn enter_clause(&mut self) {
         self.scope.clear();
+        self.order.clear();
+        self.counter = 0;
     }
 
-    /// Returns the id for `name` in the current clause, allocating if needed.
-    /// The anonymous variable `_` always gets a fresh id.
+    /// Number of variable slots the current clause needs.
+    fn nvars(&self) -> usize {
+        self.counter
+    }
+
+    /// Returns the offset for `name` in the current clause, allocating if
+    /// needed. The anonymous variable `_` always gets a fresh offset.
     fn id_for(&mut self, name: &str) -> usize {
         if name == "_" {
             let id = self.counter;
@@ -65,8 +86,23 @@ impl VarAllocator {
             let id = self.counter;
             self.counter += 1;
             self.scope.insert(name.to_string(), id);
+            self.order.push((name.to_string(), id));
             id
         }
+    }
+}
+
+/// Converts a Prolog AST term into a machine term with clause-relative
+/// variable offsets.
+fn to_machine_term(term: &Term, vars: &mut VarAllocator) -> MachineTerm {
+    match term {
+        Term::Atom(s) => MachineTerm::Str(s.clone()),
+        Term::Number(n) => MachineTerm::Const(*n),
+        Term::Var(name) => MachineTerm::Var(vars.id_for(name)),
+        Term::Compound(f, args) => MachineTerm::Compound(
+            f.clone(),
+            args.iter().map(|a| to_machine_term(a, vars)).collect(),
+        ),
     }
 }
 
@@ -100,9 +136,8 @@ fn emit_put(
             block.push(Instruction::PutVar { register, var_id, name: name.clone() });
         },
         Term::Compound(_, _) => {
-            return Err(Box::from(
-                "Nested compound arguments are not supported by the compiler yet",
-            ));
+            let term = to_machine_term(arg, vars);
+            block.push(Instruction::PutTerm { register, term });
         },
     }
     Ok(())
@@ -123,9 +158,8 @@ fn emit_get(
             block.push(Instruction::GetVar { register, var_id, name: name.clone() });
         },
         Term::Compound(_, _) => {
-            return Err(Box::from(
-                "Nested compound arguments in clause heads are not supported by the compiler yet",
-            ));
+            let term = to_machine_term(arg, vars);
+            block.push(Instruction::GetTerm { register, term });
         },
     }
     Ok(())
@@ -159,8 +193,8 @@ fn compile_goal(
     Ok(())
 }
 
-/// Compiles a Prolog program (facts and rules) into a LAM program.
-/// Returns a tuple of (compiled instructions, predicate table).
+/// Compiles a Prolog program (facts, rules, and directives) into a LAM
+/// program. Returns a tuple of (compiled instructions, predicate table).
 ///
 /// The predicate table maps each predicate key (`name/arity`) to the list of
 /// starting addresses of its clauses, in source order.
@@ -170,51 +204,99 @@ pub fn compile_prolog(
     let clauses = parse_program(program)
         .map_err(|e| Box::<dyn Error>::from(format!("Parse error: {:?}", e)))?;
 
-    let mut body_code = Vec::new();
-    // (predicate key, clause address relative to the start of the clause code)
-    let mut clause_entries: Vec<(String, usize)> = Vec::new();
     let mut vars = VarAllocator::new();
 
     let has_main = clauses.iter().any(|clause| {
         let head = match clause {
             Clause::Fact { head } => head,
             Clause::Rule { head, .. } => head,
+            Clause::Directive { .. } => return false,
         };
         matches!(head, Term::Atom(s) if s == "main")
     });
 
+    // ------------------------------------------------------------------
+    // Entry block: all `?-` directives in source order (with binding
+    // output), or `Call main/0` when the program defines main/0 instead.
+    // Top-level query variables share one scope (base 0 at runtime).
+    // ------------------------------------------------------------------
+    let mut entry = Vec::new();
+    vars.enter_clause();
     for clause in &clauses {
-        vars.enter_clause();
-        let addr = body_code.len();
+        if let Clause::Directive { goals } = clause {
+            let before = vars.order.len();
+            for goal in goals {
+                compile_goal(&mut entry, &mut vars, goal)?;
+            }
+            // Print this directive's bindings: "X = value" per variable, or
+            // "true" if the query introduced no named variables.
+            let bindings: Vec<(String, usize)> = vars.order[before..].to_vec();
+            if bindings.is_empty() {
+                entry.push(Instruction::PutStr { register: 0, value: "true".to_string() });
+                entry.push(Instruction::Call { predicate: "write".to_string() });
+                entry.push(Instruction::Call { predicate: "nl".to_string() });
+            } else {
+                for (name, offset) in bindings {
+                    entry.push(Instruction::PutStr { register: 0, value: format!("{} = ", name) });
+                    entry.push(Instruction::Call { predicate: "write".to_string() });
+                    entry.push(Instruction::PutVar { register: 0, var_id: offset, name });
+                    entry.push(Instruction::Call { predicate: "write".to_string() });
+                    entry.push(Instruction::Call { predicate: "nl".to_string() });
+                }
+            }
+        }
+    }
+    let has_directives = !entry.is_empty()
+        || clauses.iter().any(|c| matches!(c, Clause::Directive { .. }));
+    if !has_directives && has_main {
+        entry.push(Instruction::Call { predicate: mangle("main", 0) });
+    }
+
+    // ------------------------------------------------------------------
+    // Clause blocks. Every clause starts with EnterClause {{ nvars }} so its
+    // variables are renamed apart per activation (recursion-safe).
+    // ------------------------------------------------------------------
+    let mut body_code = Vec::new();
+    // (predicate key, clause address relative to the start of the clause code)
+    let mut clause_entries: Vec<(String, usize)> = Vec::new();
+
+    for clause in &clauses {
         let (head, body): (&Term, &[Term]) = match clause {
             Clause::Fact { head } => (head, &[]),
             Clause::Rule { head, body } => (head, body.as_slice()),
+            Clause::Directive { .. } => continue,
         };
+        vars.enter_clause();
+        let addr = body_code.len();
 
+        let mut cblock = Vec::new();
         // Compile the head: unify argument registers with the head arguments.
         let key = match head {
             Term::Atom(s) => mangle(s, 0),
             Term::Compound(functor, args) => {
                 for (i, arg) in args.iter().enumerate() {
-                    emit_get(&mut body_code, &mut vars, i, arg)?;
+                    emit_get(&mut cblock, &mut vars, i, arg)?;
                 }
                 mangle(functor, args.len())
             },
             _ => return Err(Box::from("Unsupported clause head type")),
         };
-
         // Compile the body goals.
         for goal in body {
-            compile_goal(&mut body_code, &mut vars, goal)?;
+            compile_goal(&mut cblock, &mut vars, goal)?;
         }
 
+        body_code.push(Instruction::EnterClause { nvars: vars.nvars() });
+        body_code.extend(cblock);
         body_code.push(Instruction::Proceed);
         clause_entries.push((key, addr));
     }
 
-    // Assemble the preamble: register every clause at runtime, then run main
-    // (if defined), then halt. Clause addresses are offset by the preamble.
-    let preamble_len = clause_entries.len() + if has_main { 2 } else { 1 };
+    // ------------------------------------------------------------------
+    // Assemble: asserts (self-registering predicate table), entry code,
+    // Halt, then the clause code. Clause addresses are offset accordingly.
+    // ------------------------------------------------------------------
+    let preamble_len = clause_entries.len() + entry.len() + 1; // +1 for Halt
     let mut instructions = Vec::with_capacity(preamble_len + body_code.len());
     let mut predicate_table: HashMap<String, Vec<usize>> = HashMap::new();
     for (key, rel_addr) in &clause_entries {
@@ -222,9 +304,7 @@ pub fn compile_prolog(
         instructions.push(Instruction::AssertClause { predicate: key.clone(), address });
         predicate_table.entry(key.clone()).or_insert_with(Vec::new).push(address);
     }
-    if has_main {
-        instructions.push(Instruction::Call { predicate: mangle("main", 0) });
-    }
+    instructions.extend(entry);
     instructions.push(Instruction::Halt);
     instructions.extend(body_code);
 

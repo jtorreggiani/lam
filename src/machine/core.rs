@@ -39,6 +39,12 @@ pub struct Machine {
     pub variable_names: HashMap<usize, String>,
     /// Union–find structure for unification.
     pub uf: UnionFind,
+    /// Current clause-activation variable base (0 at top level).
+    pub var_base: usize,
+    /// Saved variable bases of enclosing clause activations.
+    pub var_base_stack: Vec<usize>,
+    /// Next fresh variable id (advanced by EnterClause).
+    pub next_var: usize,
     /// If true, the machine will trace execution.
     pub verbose: bool,
     /// Built–in predicates.
@@ -53,6 +59,9 @@ impl Machine {
     pub fn new(num_registers: usize, code: Vec<Instruction>) -> Self {
         let needed = Self::max_register_used(&code).map_or(0, |r| r + 1);
         let num_registers = num_registers.max(needed);
+        // Fresh variables allocated at runtime must not collide with any
+        // variable id mentioned statically in the program.
+        let next_var = Self::max_var_used(&code).map_or(0, |v| v + 1);
         let mut machine = Self {
             registers: vec![None; num_registers],
             code,
@@ -65,6 +74,9 @@ impl Machine {
             index_table: HashMap::new(),
             variable_names: HashMap::new(),
             uf: UnionFind::new(),
+            var_base: 0,
+            var_base_stack: Vec::new(),
+            next_var,
             verbose: false,
             builtins: HashMap::new(),
         };
@@ -76,6 +88,14 @@ impl Machine {
         machine.builtins.insert("halt".to_string(), Machine::builtin_halt);
         // Register the equality built-in for unification.
         machine.builtins.insert("=".to_string(), Machine::builtin_eq);
+        // Arithmetic evaluation and comparison built-ins.
+        machine.builtins.insert("is".to_string(), Machine::builtin_is);
+        machine.builtins.insert("<".to_string(), Machine::builtin_lt);
+        machine.builtins.insert(">".to_string(), Machine::builtin_gt);
+        machine.builtins.insert("=<".to_string(), Machine::builtin_le);
+        machine.builtins.insert(">=".to_string(), Machine::builtin_ge);
+        machine.builtins.insert("=:=".to_string(), Machine::builtin_arith_eq);
+        machine.builtins.insert("=\\=".to_string(), Machine::builtin_arith_neq);
         machine
     }
 
@@ -105,6 +125,34 @@ impl Machine {
                     for r in arg_registers { note(*r); }
                 },
                 Instruction::Move { src, dst } => { note(*src); note(*dst); },
+                _ => {},
+            }
+        }
+        max
+    }
+
+    /// Returns the highest variable id referenced statically in `code`, if any.
+    pub fn max_var_used(code: &[Instruction]) -> Option<usize> {
+        fn max_var_in_term(t: &Term) -> Option<usize> {
+            match t {
+                Term::Var(v) => Some(*v),
+                Term::Compound(_, args) => args.iter().filter_map(max_var_in_term).max(),
+                _ => None,
+            }
+        }
+        let mut max: Option<usize> = None;
+        let mut note = |v: Option<usize>| {
+            if let Some(v) = v {
+                max = Some(max.map_or(v, |m: usize| m.max(v)));
+            }
+        };
+        for instr in code {
+            match instr {
+                Instruction::PutVar { var_id, .. }
+                | Instruction::GetVar { var_id, .. } => note(Some(*var_id)),
+                Instruction::PutTerm { term, .. }
+                | Instruction::GetTerm { term, .. }
+                | Instruction::SetLocal { value: term, .. } => note(max_var_in_term(term)),
                 _ => {},
             }
         }
@@ -199,6 +247,131 @@ impl Machine {
         }
     }
 
+    /// Evaluates a ground arithmetic term (integers combined with the
+    /// functors +, -, *, /, mod) to an integer.
+    pub fn eval_arith_term(&mut self, term: &Term) -> Result<i32, MachineError> {
+        let t = self.uf.resolve_deep(term);
+        Self::eval_resolved_arith(&t)
+    }
+
+    fn eval_resolved_arith(t: &Term) -> Result<i32, MachineError> {
+        match t {
+            Term::Const(n) => Ok(*n),
+            Term::Var(v) => Err(MachineError::ArithmeticError(
+                format!("Arguments are not sufficiently instantiated (unbound variable _G{})", v))),
+            Term::Compound(op, args) if args.len() == 2 => {
+                let a = Self::eval_resolved_arith(&args[0])?;
+                let b = Self::eval_resolved_arith(&args[1])?;
+                match op.as_str() {
+                    "+" => Ok(a + b),
+                    "-" => Ok(a - b),
+                    "*" => Ok(a * b),
+                    "/" => {
+                        if b == 0 {
+                            Err(MachineError::ArithmeticError("Division by zero".to_string()))
+                        } else {
+                            Ok(a / b)
+                        }
+                    },
+                    "mod" => {
+                        if b == 0 {
+                            Err(MachineError::ArithmeticError("Division by zero".to_string()))
+                        } else {
+                            Ok(a.rem_euclid(b))
+                        }
+                    },
+                    other => Err(MachineError::ArithmeticError(
+                        format!("Unknown arithmetic functor: {}", other))),
+                }
+            },
+            Term::Compound(op, args) if args.len() == 1 && op == "-" => {
+                Ok(-Self::eval_resolved_arith(&args[0])?)
+            },
+            other => Err(MachineError::ArithmeticError(
+                format!("Not an arithmetic term: {:?}", other))),
+        }
+    }
+
+    /// Built–in predicate: `is/2`. Register 0 holds the result term (usually a
+    /// variable), register 1 holds the arithmetic expression to evaluate.
+    pub fn builtin_is(&mut self) -> Result<(), MachineError> {
+        let target = self.registers.get(0)
+            .and_then(|opt| opt.clone())
+            .ok_or(MachineError::UninitializedRegister(0))?;
+        let expr = self.registers.get(1)
+            .and_then(|opt| opt.clone())
+            .ok_or(MachineError::UninitializedRegister(1))?;
+        let value = self.eval_arith_term(&expr)?;
+        self.unify(&target, &Term::Const(value))
+    }
+
+    fn compare_args(&mut self, op: &str) -> Result<(i32, i32), MachineError> {
+        let left = self.registers.get(0)
+            .and_then(|opt| opt.clone())
+            .ok_or(MachineError::UninitializedRegister(0))?;
+        let right = self.registers.get(1)
+            .and_then(|opt| opt.clone())
+            .ok_or(MachineError::UninitializedRegister(1))?;
+        let a = self.eval_arith_term(&left)?;
+        let b = self.eval_arith_term(&right)?;
+        debug!("Comparison {} {} {}", a, op, b);
+        Ok((a, b))
+    }
+
+    fn comparison(&mut self, op: &str, holds: impl Fn(i32, i32) -> bool) -> Result<(), MachineError> {
+        let (a, b) = self.compare_args(op)?;
+        if holds(a, b) {
+            Ok(())
+        } else {
+            Err(MachineError::ComparisonFailed(format!("{} {} {}", a, op, b)))
+        }
+    }
+
+    pub fn builtin_lt(&mut self) -> Result<(), MachineError> { self.comparison("<", |a, b| a < b) }
+    pub fn builtin_gt(&mut self) -> Result<(), MachineError> { self.comparison(">", |a, b| a > b) }
+    pub fn builtin_le(&mut self) -> Result<(), MachineError> { self.comparison("=<", |a, b| a <= b) }
+    pub fn builtin_ge(&mut self) -> Result<(), MachineError> { self.comparison(">=", |a, b| a >= b) }
+    pub fn builtin_arith_eq(&mut self) -> Result<(), MachineError> { self.comparison("=:=", |a, b| a == b) }
+    pub fn builtin_arith_neq(&mut self) -> Result<(), MachineError> { self.comparison("=\\=", |a, b| a != b) }
+
+    /// Formats a (deep-resolved) term in Prolog surface syntax: lists print as
+    /// `[a, b|T]`, the binary `-` compound as `a-b`, unbound variables as `_Gn`.
+    pub fn format_prolog_term(term: &Term) -> String {
+        match term {
+            Term::Const(n) => format!("{}", n),
+            Term::Str(s) => s.clone(),
+            Term::Var(id) => format!("_G{}", id),
+            Term::Compound(f, args) if f == "." && args.len() == 2 => {
+                let mut items = Vec::new();
+                let mut tail = term;
+                loop {
+                    match tail {
+                        Term::Compound(f, args) if f == "." && args.len() == 2 => {
+                            items.push(Self::format_prolog_term(&args[0]));
+                            tail = &args[1];
+                        },
+                        Term::Str(s) if s == "[]" => {
+                            return format!("[{}]", items.join(", "));
+                        },
+                        other => {
+                            return format!("[{}|{}]", items.join(", "), Self::format_prolog_term(other));
+                        },
+                    }
+                }
+            },
+            Term::Compound(f, args) if f == "-" && args.len() == 2 => {
+                format!("{}-{}",
+                    Self::format_prolog_term(&args[0]),
+                    Self::format_prolog_term(&args[1]))
+            },
+            Term::Compound(f, args) => {
+                let rendered: Vec<String> = args.iter().map(Self::format_prolog_term).collect();
+                format!("{}({})", f, rendered.join(", "))
+            },
+            other => format!("{}", other),
+        }
+    }
+
     /// Built–in predicate: halt.
     /// When called, it stops execution by setting the program counter
     /// to the end of the code.
@@ -258,16 +431,11 @@ impl Machine {
     /// print it in the format "arg0-arg1".
     pub fn builtin_write(&mut self) -> Result<(), MachineError> {
         if let Some(Some(term)) = self.registers.get(0) {
-            // Resolve the term to see if it has been bound to another term.
-            let resolved = self.uf.resolve(term);
-            match resolved {
-                Term::Compound(ref functor, ref args) if functor == "-" && args.len() == 2 => {
-                    print!("{}-{}", args[0], args[1]);
-                },
-                _ => {
-                    print!("{}", resolved);
-                }
-            }
+            // Deep-resolve so variables nested inside compound terms (e.g.
+            // list elements) print as their bound values.
+            let term = term.clone();
+            let resolved = self.uf.resolve_deep(&term);
+            print!("{}", Self::format_prolog_term(&resolved));
             use std::io::{self, Write};
             io::stdout().flush().unwrap();
         }
@@ -332,7 +500,11 @@ impl Machine {
 /// Returns true if `name` is one of the machine's built-in predicates.
 /// Keep in sync with the registrations in `Machine::new`.
 pub fn is_builtin_name(name: &str) -> bool {
-    matches!(name, "print" | "print_subst" | "write" | "nl" | "halt" | "=")
+    matches!(
+        name,
+        "print" | "print_subst" | "write" | "nl" | "halt" | "="
+            | "is" | "<" | ">" | "=<" | ">=" | "=:=" | "=\\="
+    )
 }
 
 /// Simple ping function.

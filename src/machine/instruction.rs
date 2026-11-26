@@ -34,6 +34,13 @@ pub enum Instruction {
     GetStr { register: usize, value: String },
     /// New: Move instruction copies the content from register `src` into register `dst`.
     Move { src: usize, dst: usize },
+    /// Begins a clause activation: allocates `nvars` fresh variables and makes
+    /// the clause's variable offsets resolve against the new base.
+    EnterClause { nvars: usize },
+    /// Places a literal term (with clause-relative variable offsets) into a register.
+    PutTerm { register: usize, term: Term },
+    /// Unifies a register with a literal term (with clause-relative variable offsets).
+    GetTerm { register: usize, term: Term },
     Halt,
 }
 
@@ -65,8 +72,28 @@ impl Instruction {
             Instruction::PutStr { register, value } => machine.execute_put_str(*register, value.clone()),
             Instruction::GetStr { register, value } => machine.execute_get_str(*register, value.clone()),
             Instruction::Move { src, dst } => machine.execute_move(*src, *dst),
+            Instruction::EnterClause { nvars } => machine.execute_enter_clause(*nvars),
+            Instruction::PutTerm { register, term } => machine.execute_put_term(*register, term.clone()),
+            Instruction::GetTerm { register, term } => machine.execute_get_term(*register, term.clone()),
             Instruction::Halt => Ok(()),
         }
+    }
+}
+
+/// Renders a term in the textual term syntax accepted by the instruction
+/// parser (used by PUT_TERM / GET_TERM): integers, `"strings"`, `V<n>` for
+/// variables (clause-relative offsets), and `functor(arg, ...)` compounds.
+pub fn fmt_term_syntax(term: &Term) -> String {
+    match term {
+        Term::Const(n) => format!("{}", n),
+        Term::Str(s) => format!("\"{}\"", s),
+        Term::Var(id) => format!("V{}", id),
+        Term::Compound(f, args) => {
+            let rendered: Vec<String> = args.iter().map(fmt_term_syntax).collect();
+            // Quote the functor so symbolic functors like '.' survive parsing.
+            format!("\"{}\"({})", f, rendered.join(", "))
+        },
+        other => format!("{:?}", other),
     }
 }
 
@@ -143,6 +170,12 @@ impl fmt::Display for Instruction {
                 write!(f, "GET_STR   R{}, \"{}\"", register, value),
             Instruction::Move { src, dst } =>
                 write!(f, "MOVE      R{}, R{}", src, dst),
+            Instruction::EnterClause { nvars } =>
+                write!(f, "ENTER_CLAUSE {}", nvars),
+            Instruction::PutTerm { register, term } =>
+                write!(f, "PUT_TERM  R{}, {}", register, fmt_term_syntax(term)),
+            Instruction::GetTerm { register, term } =>
+                write!(f, "GET_TERM  R{}, {}", register, fmt_term_syntax(term)),
             Instruction::Halt =>
                 write!(f, "HALT"),
         }

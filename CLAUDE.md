@@ -50,16 +50,16 @@ Two layers, with a one-way dependency: `src/prolog/` (surface language) compiles
 
 ### `src/prolog/` — the Prolog frontend
 
-`parser.rs` is a hand-rolled parser (no pest grammar file exists despite the `pest` dependency): strips `%`, `//`, and `?-` lines, joins the rest, requires a trailing period, then splits on clause/goal/infix boundaries while tracking paren depth and single quotes. It produces `ast.rs` types (`Term`, `Clause::Fact`/`Clause::Rule`, `Query`).
+`parser.rs` is a hand-rolled tokenizer + recursive-descent parser (no pest grammar file exists despite the `pest` dependency). It strips `%` comments, joins lines, requires a trailing period, splits on top-level periods, then token-parses each clause. Supports facts, rules, `?-` directives, nested compounds, lists (`[H|T]`), quoted atoms, negative integers, and operators with precedence (`is`/`=`/comparisons below `+ -` below `* / mod`). It produces `ast.rs` types (`Term`, `Clause::Fact`/`Rule`/`Directive`, `Query`).
 
 `compiler.rs` (`compile_prolog`) emits one instruction block per clause and returns `(Vec<Instruction>, predicate_table)`. The compilation model (documented in the module header):
 
-- Arguments pass positionally in registers: call sites PUT (`PutStr`/`PutConst`/`PutVar`), clause heads GET (`GetStr`/`GetConst`/`GetVar`), so calls genuinely unify with heads.
-- Variables get program-unique ids from a `VarAllocator`, scoped per clause; `_` is always fresh.
-- User predicates are keyed `name/arity` in the predicate table; builtin names (`core::is_builtin_name`) stay unmangled. `X = Y` is just a compound goal feeding the `=` builtin via R0/R1; `write/1` feeds R0.
+- Arguments pass positionally in registers: call sites PUT (`PutStr`/`PutConst`/`PutVar`, or `PutTerm` for structured terms), clause heads GET (`GetStr`/`GetConst`/`GetVar`/`GetTerm`), so calls genuinely unify with heads. Lists desugar to `'.'/2` chains ending in the atom `[]`.
+- Clause variables compile to clause-relative *offsets*; every clause starts with `EnterClause { nvars }`, which allocates fresh runtime ids per activation (this is what makes recursion sound). `Proceed`/`TailCall` restore the caller's base.
+- User predicates are keyed `name/arity` in the predicate table; builtin names (`core::is_builtin_name`) stay unmangled. `X = Y`, `X is E`, and comparisons are ordinary compound goals feeding builtins via R0/R1.
 - `true` compiles to nothing, `fail`/`false` to `Fail`, `!` to `Cut`.
-- The emitted program is self-contained: a preamble of `AssertClause` instructions registers the predicate table at runtime, then `Call "main/0"` (if defined) and `Halt`. A compiled `.lam` file therefore runs on a fresh machine, and `main.rs` does not need to inject the table.
-- Nested compound arguments (in heads or goals) are not supported yet and error out.
+- `?-` directives compile into the entry block in source order; each prints its bindings (`X = value`) or `true`. Without directives, `main/0` (if defined) is the entry. A failed goal prints `false.` and exits nonzero.
+- The emitted program is self-contained: a preamble of `AssertClause` instructions registers the predicate table at runtime, then the entry code and `Halt`. A compiled `.lam` file therefore runs on a fresh machine, and `main.rs` does not need to inject the table.
 
 `Machine::new` sizes the register file to cover every register the program references (`max_register_used`), so the base count passed in is only a floor.
 

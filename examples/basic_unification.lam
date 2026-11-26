@@ -1,10 +1,12 @@
 ASSERT_CLAUSE "parent/2", 4
-ASSERT_CLAUSE "main/0", 7
+ASSERT_CLAUSE "main/0", 8
 CALL      "main/0"
 HALT
+ENTER_CLAUSE 0
 GET_STR   R0, "john"
 GET_STR   R1, "mary"
 PROCEED
+ENTER_CLAUSE 1
 PUT_STR   R0, "john"
 PUT_VAR   R1, 0, "X"
 CALL      "parent/2"

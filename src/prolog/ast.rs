@@ -25,6 +25,10 @@ pub enum Clause {
         head: Term,
         body: Vec<Term>,
     },
+    /// A directive (query), e.g. `?- goal1, goal2.`
+    Directive {
+        goals: Vec<Term>,
+    },
 }
 
 /// Represents a Prolog query, which is simply a sequence of goals.

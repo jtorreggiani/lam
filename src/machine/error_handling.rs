@@ -41,6 +41,8 @@ pub enum MachineError {
     NoMoreInstructions,
     #[error("Arithmetic error: {0}")]
     ArithmeticError(String),
+    #[error("Comparison failed: {0}")]
+    ComparisonFailed(String),
 }
 
 impl MachineError {
@@ -57,6 +59,7 @@ impl MachineError {
                 | MachineError::NoIndexEntry(_, _)
                 | MachineError::PredicateClauseNotFound(_)
                 | MachineError::ArithmeticError(_)
+                | MachineError::ComparisonFailed(_)
         )
     }
 }

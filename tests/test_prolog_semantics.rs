@@ -197,3 +197,124 @@ main :-
         .success()
         .stdout(predicate::str::contains("ann"));
 }
+
+// ---------------------------------------------------------------------------
+// Standard-Prolog basics: recursion, lists, arithmetic, queries
+// ---------------------------------------------------------------------------
+
+#[test]
+fn test_recursive_predicate_renames_variables_per_activation() {
+    // ancestor/2 re-enters its own clause; without per-activation renaming
+    // the shared variable ids would collide and this would fail.
+    run_pl(
+        "parent(tom, bob).
+parent(bob, ann).
+parent(ann, joe).
+ancestor(X, Y) :- parent(X, Y).
+ancestor(X, Z) :- parent(X, Y), ancestor(Y, Z).
+?- ancestor(tom, joe).",
+    )
+    .success()
+    .stdout(predicate::str::contains("true"));
+}
+
+#[test]
+fn test_member_succeeds_and_fails() {
+    run_pl(
+        "member(X, [X|_]).
+member(X, [_|T]) :- member(X, T).
+?- member(c, [a, b, c]).",
+    )
+    .success()
+    .stdout(predicate::str::contains("true"));
+
+    run_pl(
+        "member(X, [X|_]).
+member(X, [_|T]) :- member(X, T).
+?- member(z, [a, b, c]).",
+    )
+    .failure()
+    .stdout(predicate::str::contains("false."));
+}
+
+#[test]
+fn test_append_builds_list_answer() {
+    run_pl(
+        "append([], L, L).
+append([H|T], L, [H|R]) :- append(T, L, R).
+?- append([1, 2], [3, 4], X).",
+    )
+    .success()
+    .stdout(predicate::str::contains("X = [1, 2, 3, 4]"));
+}
+
+#[test]
+fn test_factorial_arithmetic_and_comparison() {
+    run_pl(
+        "factorial(0, 1).
+factorial(N, F) :-
+  N > 0,
+  N1 is N - 1,
+  factorial(N1, F1),
+  F is N * F1.
+?- factorial(10, F).",
+    )
+    .success()
+    .stdout(predicate::str::contains("F = 3628800"));
+}
+
+#[test]
+fn test_nested_compound_destructuring() {
+    run_pl(
+        "location(point(3, 4), home).
+?- location(point(X, Y), Where).",
+    )
+    .success()
+    .stdout(
+        predicate::str::contains("X = 3")
+            .and(predicate::str::contains("Y = 4"))
+            .and(predicate::str::contains("Where = home")),
+    );
+}
+
+#[test]
+fn test_backtracking_then_binding_in_query() {
+    run_pl(
+        "member(X, [X|_]).
+member(X, [_|T]) :- member(X, T).
+?- member(X, [a, b, c]), X = b.",
+    )
+    .success()
+    .stdout(predicate::str::contains("X = b"));
+}
+
+#[test]
+fn test_reverse_with_accumulator() {
+    run_pl(
+        "rev([], A, A).
+rev([H|T], A, R) :- rev(T, [H|A], R).
+reverse(L, R) :- rev(L, [], R).
+?- reverse([1, 2, 3], R).",
+    )
+    .success()
+    .stdout(predicate::str::contains("R = [3, 2, 1]"));
+}
+
+#[test]
+fn test_comparisons_and_mod() {
+    run_pl(
+        "?- 7 mod 3 =:= 1, 4 =< 4, 5 >= 2, 3 =\\= 4, X is 2 + 3 * 4.",
+    )
+    .success()
+    .stdout(predicate::str::contains("X = 14"));
+}
+
+#[test]
+fn test_inline_comments_are_stripped() {
+    run_pl(
+        "% a full-line comment
+main :- write(ok), nl, halt. % trailing comment",
+    )
+    .success()
+    .stdout(predicate::str::contains("ok"));
+}

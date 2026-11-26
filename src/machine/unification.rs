@@ -60,6 +60,20 @@ impl UnionFind {
         }
     }
 
+    /// Resolves a term fully, including variables nested inside compound terms.
+    /// Unlike `resolve`, which only chases a top-level variable, this maps the
+    /// whole term tree to its current bindings (used for output and arithmetic).
+    pub fn resolve_deep(&mut self, term: &Term) -> Term {
+        let t = self.resolve(term);
+        match t {
+            Term::Compound(f, args) => {
+                let resolved_args = args.iter().map(|a| self.resolve_deep(a)).collect();
+                Term::Compound(f, resolved_args)
+            },
+            other => other,
+        }
+    }
+
     /// Binds the variable `var` to `term` (after resolution), recording the previous binding on the trail.
     pub fn bind(&mut self, var: usize, term: &Term) -> Result<(), MachineError> {
         let resolved_term = self.resolve(term);

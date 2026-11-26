@@ -294,12 +294,54 @@ Below is the specification of each instruction in the LAM instruction set.
 
 ---
 
-### 25. Halt
+### 25. EnterClause { nvars }
+- Precondition:
+  - None.
+- Effect:
+  - Begins a clause activation: pushes the current variable base onto the variable-base stack, sets the base to the fresh-variable counter, and advances the counter by nvars.
+  - All variable ids in subsequent PutVar/GetVar/PutTerm/GetTerm instructions are interpreted as offsets against the current base, so each activation of a clause sees fresh variables (renaming apart). This is what makes recursive predicates sound.
+  - Proceed (and TailCall) pop the variable-base stack, restoring the caller's base.
+
+---
+
+### 26. PutTerm { register, term }
+- Precondition:
+  - register < R.
+- Effect:
+  - Renames the variable offsets inside term against the current variable base and stores the resulting term in Registers[register].
+  - Used to pass structured arguments (nested compounds, lists) at call sites.
+
+---
+
+### 27. GetTerm { register, term }
+- Precondition:
+  - register < R.
+- Effect:
+  - Renames the variable offsets inside term against the current variable base and unifies the result with the contents of Registers[register] (storing the renamed term directly if the register is empty).
+  - Unification failure triggers backtracking.
+  - Used to match structured arguments in clause heads.
+
+---
+
+### 28. Halt
 - Precondition:
   - None.
 - Effect:
   - Stops execution by setting the PC to the end of the program.
   - No further instructions are executed.
+
+---
+
+## Built-in Predicates
+
+The machine registers the following built-ins (callable via Call):
+
+- `print`, `print_subst` — debugging output of registers / current bindings.
+- `write` — prints the deep-resolved term in register 0 using Prolog surface syntax (lists as `[a, b|T]`, unbound variables as `_Gn`).
+- `nl` — newline. `halt` — stops execution.
+- `=` — unifies registers 0 and 1.
+- `is` — evaluates the arithmetic term in register 1 (integers with `+`, `-`, `*`, `/`, `mod`) and unifies the result with register 0.
+- `<`, `>`, `=<`, `>=`, `=:=`, `=\=` — evaluate registers 0 and 1 arithmetically and succeed or fail (failure backtracks).
 
 ---
 
@@ -318,7 +360,7 @@ Below is the specification of each instruction in the LAM instruction set.
   The union-find mechanism (with trailing and rollback via undo_trail) guarantees this invariant.
 
 - **Backtracking Invariant:**  
-  When a Fail instruction triggers backtracking, the machine’s state (registers, substitution, control stack, environment stack, union-find trail) is restored to the state saved in the most recent choice point. Alternative clauses are retried in source order.
+  When a Fail instruction triggers backtracking, the machine’s state (registers, substitution, control stack, environment stack, variable base/base stack/fresh counter, union-find trail) is restored to the state saved in the most recent choice point. Alternative clauses are retried in source order.
 
 - **Failure vs. Error:**  
   Errors are partitioned into *logical failures* (unification failure, structure mismatch, missing matching clause, arithmetic failure) and *hard errors* (register out of bounds, uninitialized register, unknown predicate). During `run`, logical failures trigger backtracking when a choice point exists; hard errors abort execution immediately.
