@@ -19,7 +19,7 @@ mod tests {
         let mut machine = Machine::new(3, code);
         machine.run().expect("Machine run should succeed");
         
-        let expected = Term::Compound("f".to_string(), vec![Term::Const(42), Term::Const(99)]);
+        let expected = Term::compound("f".to_string(), vec![Term::Const(42), Term::Const(99)]);
         assert_eq!(machine.registers[2], Some(expected));
     }
 }

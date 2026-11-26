@@ -96,11 +96,11 @@ impl VarAllocator {
 /// variable offsets.
 fn to_machine_term(term: &Term, vars: &mut VarAllocator) -> MachineTerm {
     match term {
-        Term::Atom(s) => MachineTerm::Str(s.clone()),
+        Term::Atom(s) => MachineTerm::Str(s.clone().into()),
         Term::Number(n) => MachineTerm::Const(*n),
         Term::Var(name) => MachineTerm::Var(vars.id_for(name)),
         Term::Compound(f, args) => MachineTerm::Compound(
-            f.clone(),
+            f.clone().into(),
             args.iter().map(|a| to_machine_term(a, vars)).collect(),
         ),
     }

@@ -1,0 +1,35 @@
+#!/bin/bash
+# Runs the example Prolog programs through the lamc compiler/executor.
+#
+# Usage:
+#   ./bin/examples            # run every example in examples/*.pl
+#   ./bin/examples factorial  # run a single example by name (no extension)
+
+set -e
+cd "$(dirname "$0")/.."
+
+cargo build --quiet --release
+LAMC=target/release/lamc
+
+run_one() {
+    local file="$1"
+    echo "== $(basename "$file") =="
+    # Examples that fail a query exit nonzero ("false."); keep going.
+    "$LAMC" "$file" --execute || true
+    echo
+}
+
+if [ $# -ge 1 ]; then
+    file="examples/$1.pl"
+    if [ ! -f "$file" ]; then
+        echo "No such example: $file" >&2
+        echo "Available examples:" >&2
+        ls examples/*.pl | sed 's|examples/||; s|\.pl$||; s|^|  |' >&2
+        exit 1
+    fi
+    run_one "$file"
+else
+    for file in examples/*.pl; do
+        run_one "$file"
+    done
+fi

@@ -13,10 +13,10 @@ mod tests {
         Term::Const(n)
     }
     fn str_term(s: &str) -> Term {
-        Term::Str(s.to_string())
+        Term::Str(s.to_string().into())
     }
     fn compound(f: &str, args: Vec<Term>) -> Term {
-        Term::Compound(f.to_string(), args)
+        Term::compound(f.to_string(), args)
     }
     fn lambda(param: usize, body: Term) -> Term {
         Term::Lambda(param, Box::new(body))

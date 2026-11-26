@@ -481,7 +481,7 @@ fn parse_term_literal(token: &str) -> Result<Term, String> {
         let reg = parse_register(token)?;
         Ok(Term::Var(reg))
     } else if token.starts_with('"') && token.ends_with('"') && token.len() >= 2 {
-        Ok(Term::Str(token[1..token.len() - 1].to_string()))
+        Ok(Term::Str(token[1..token.len() - 1].to_string().into()))
     } else if let Ok(n) = token.parse::<i32>() {
         Ok(Term::Const(n))
     } else {
@@ -490,7 +490,7 @@ fn parse_term_literal(token: &str) -> Result<Term, String> {
             Err(format!("Expected a quoted string if spaces are present: {}", token))
         } else {
             // Otherwise, treat as a bare identifier string.
-            Ok(Term::Str(token.to_string()))
+            Ok(Term::Str(token.to_string().into()))
         }
     }
 }
@@ -536,9 +536,9 @@ fn parse_term_at(chars: &[char], pos: usize) -> Result<(Term, usize), String> {
             let after = skip_ws(chars, end + 1);
             if after < chars.len() && chars[after] == '(' {
                 let (args, next) = parse_args(chars, after)?;
-                Ok((Term::Compound(value, args), next))
+                Ok((Term::compound(value, args), next))
             } else {
-                Ok((Term::Str(value), end + 1))
+                Ok((Term::Str(value.into()), end + 1))
             }
         },
         'V' if pos + 1 < chars.len() && chars[pos + 1].is_ascii_digit() => {
@@ -579,9 +579,9 @@ fn parse_term_at(chars: &[char], pos: usize) -> Result<(Term, usize), String> {
             let after = skip_ws(chars, end);
             if after < chars.len() && chars[after] == '(' {
                 let (args, next) = parse_args(chars, after)?;
-                Ok((Term::Compound(ident, args), next))
+                Ok((Term::compound(ident, args), next))
             } else {
-                Ok((Term::Str(ident), end))
+                Ok((Term::Str(ident.into()), end))
             }
         },
         other => Err(format!("Unexpected character '{}' in term", other)),

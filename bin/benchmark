@@ -1,0 +1,146 @@
+#!/usr/bin/env python3
+"""Cross-engine Prolog benchmark: LAM vs SWI-Prolog.
+
+Runs the same N-Queens program (benches/prolog/queens.pl) on both engines,
+swapping only the ?- driver line per workload:
+
+  - first solution:   ?- queens(N, Qs), write(Qs), nl.
+  - exhaustive search: ?- queens(N, Qs), fail.   (traverses the whole tree)
+
+Reports wall-clock times with each engine's startup baseline (an empty
+program) subtracted, so the numbers compare inference work, not process
+launch. SWI-Prolog is skipped with a note if `swipl` is not installed.
+
+Usage: ./bin/benchmark [runs-per-workload]   (default 5)
+"""
+
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+PROGRAM = ROOT / "benches" / "prolog" / "queens.pl"
+LAMC = ROOT / "target" / "release" / "lamc"
+
+WORKLOADS = [
+    ("queens(12) first solution", "?- queens(12, Qs), write(Qs), nl.", True),
+    ("queens(9) exhaustive", "?- queens(9, Qs), fail.", False),
+    ("queens(10) exhaustive", "?- queens(10, Qs), fail.", False),
+]
+
+# Below this, a net time is startup noise and ratios are meaningless.
+MEASURABLE_S = 0.0005
+
+BASELINE_DRIVER = "?- true."
+
+
+def build_lamc():
+    subprocess.run(
+        ["cargo", "build", "--quiet", "--release"],
+        cwd=ROOT,
+        check=True,
+    )
+
+
+def make_variant(driver: str, tmpdir: Path) -> Path:
+    """Copies the benchmark program with its ?- driver line replaced."""
+    source = PROGRAM.read_text()
+    body = re.sub(r"^\?- .*$", "", source, flags=re.MULTILINE)
+    path = tmpdir / f"bench_{abs(hash(driver))}.pl"
+    path.write_text(body + "\n" + driver + "\n")
+    return path
+
+
+def run_engine(cmd, runs):
+    """Returns (best_seconds, first_run_stdout). Accepts exit code 1
+    (a failed goal — expected for the exhaustive workloads)."""
+    best = None
+    first_out = None
+    for _ in range(runs):
+        start = time.perf_counter()
+        proc = subprocess.run(
+            cmd,
+            capture_output=True,
+            text=True,
+        )
+        elapsed = time.perf_counter() - start
+        if proc.returncode not in (0, 1):
+            sys.exit(
+                f"Command {' '.join(map(str, cmd))} failed "
+                f"(exit {proc.returncode}):\n{proc.stderr}"
+            )
+        if first_out is None:
+            first_out = proc.stdout
+        best = elapsed if best is None else min(best, elapsed)
+    return best, first_out
+
+
+def lam_cmd(program: Path):
+    return [str(LAMC), str(program), "--execute"]
+
+
+def swi_cmd(program: Path):
+    return ["swipl", "-q", "-l", str(program), "-t", "halt"]
+
+
+def extract_solution(output: str):
+    """Pulls the solution list out of engine output, normalizing spacing."""
+    match = re.search(r"\[[\d, ]+\]", output)
+    return match.group(0).replace(" ", "") if match else None
+
+
+def main():
+    runs = int(sys.argv[1]) if len(sys.argv) > 1 else 5
+    build_lamc()
+    have_swi = shutil.which("swipl") is not None
+    if not have_swi:
+        print("note: swipl not found on PATH — running LAM only.\n")
+
+    with tempfile.TemporaryDirectory() as tmp:
+        tmpdir = Path(tmp)
+
+        # Startup baselines: an (effectively) empty program.
+        baseline = make_variant(BASELINE_DRIVER, tmpdir)
+        lam_base, _ = run_engine(lam_cmd(baseline), runs)
+        swi_base = run_engine(swi_cmd(baseline), runs)[0] if have_swi else None
+
+        name_w = max(len(name) for name, _, _ in WORKLOADS)
+        header = f"{'workload':<{name_w}}  {'LAM':>10}"
+        if have_swi:
+            header += f"  {'SWI-Prolog':>10}  {'ratio':>7}"
+        print(header)
+        print("-" * len(header))
+
+        for name, driver, check_solution in WORKLOADS:
+            program = make_variant(driver, tmpdir)
+            lam_time, lam_out = run_engine(lam_cmd(program), runs)
+            lam_net = max(lam_time - lam_base, 0.0)
+            row = f"{name:<{name_w}}  {lam_net * 1000:>8.1f}ms"
+            if have_swi:
+                swi_time, swi_out = run_engine(swi_cmd(program), runs)
+                swi_net = max(swi_time - swi_base, 0.0)
+                if swi_net >= MEASURABLE_S and lam_net >= MEASURABLE_S:
+                    ratio = f"{lam_net / swi_net:>6.1f}x"
+                else:
+                    ratio = f"{'—':>7}"
+                row += f"  {swi_net * 1000:>8.1f}ms  {ratio}"
+                if check_solution:
+                    lam_solution = extract_solution(lam_out)
+                    swi_solution = extract_solution(swi_out)
+                    if lam_solution != swi_solution:
+                        sys.exit(
+                            f"Solution mismatch for {name}: "
+                            f"LAM={lam_solution} SWI={swi_solution}"
+                        )
+            print(row)
+
+        print(f"\n(best of {runs} runs; per-engine startup baseline subtracted;")
+        print(" first-solution outputs verified identical across engines)")
+
+
+if __name__ == "__main__":
+    main()

@@ -1,7 +1,13 @@
 // src/machine/term.rs
 //! Definition of terms in the LAM system.
+//!
+//! Compound terms and string constants are reference-counted (`Rc<str>`,
+//! `Rc<[Term]>`), so cloning a term is O(1) at every shared boundary and
+//! binding a variable to a large structure shares it instead of copying.
+//! Terms are immutable once constructed, which makes the sharing safe.
 
 use std::fmt;
+use std::rc::Rc;
 
 /// The various types of terms.
 #[derive(Debug, PartialEq, Eq, Clone, Hash)]
@@ -11,7 +17,7 @@ pub enum Term {
     /// A variable (identified by an ID).
     Var(usize),
     /// A compound term with a functor and a list of arguments.
-    Compound(String, Vec<Term>),
+    Compound(Rc<str>, Rc<[Term]>),
     /// A lambda abstraction (parameter and body).
     Lambda(usize, Box<Term>),
     /// Function application.
@@ -27,7 +33,20 @@ pub enum Term {
     /// A higher–order term.
     HigherOrder(Box<Term>),
     /// A string constant.
-    Str(String),
+    Str(Rc<str>),
+}
+
+impl Term {
+    /// Convenience constructor accepting any stringy functor and argument
+    /// vector (e.g. `Term::compound("f", vec![a, b])`).
+    pub fn compound(functor: impl Into<Rc<str>>, args: impl Into<Rc<[Term]>>) -> Term {
+        Term::Compound(functor.into(), args.into())
+    }
+
+    /// Convenience constructor for string constants.
+    pub fn str(value: impl Into<Rc<str>>) -> Term {
+        Term::Str(value.into())
+    }
 }
 
 impl fmt::Display for Term {

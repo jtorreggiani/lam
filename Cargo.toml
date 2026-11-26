@@ -12,12 +12,18 @@ path = "src/main.rs"
 name = "machine_bench"
 harness = false
 
+[profile.release]
+lto = "fat"
+codegen-units = 1
+
 [dependencies]
 log = "0.4"
 env_logger = "0.10"
 thiserror = "1.0"
 pest = "2.7.15"
 pest_derive = "2.7.15"
+rustc-hash = "2.1.3"
+mimalloc = "0.1.52"
 
 [dev-dependencies]
 criterion = "0.4"

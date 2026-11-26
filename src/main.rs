@@ -1,4 +1,11 @@
 // src/main.rs
+use mimalloc::MiMalloc;
+
+/// Interpreters are allocation-heavy; mimalloc is markedly faster than the
+/// system allocator on the small, short-lived allocations terms produce.
+#[global_allocator]
+static GLOBAL: MiMalloc = MiMalloc;
+
 use std::env;
 use std::fs;
 use std::io::Write;

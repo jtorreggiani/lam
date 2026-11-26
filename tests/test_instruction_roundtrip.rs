@@ -29,7 +29,7 @@ fn test_display_parse_roundtrip() {
             ),
         },
         Instruction::SetLocal { index: 0, value: Term::Const(99) },
-        Instruction::SetLocal { index: 1, value: Term::Str("hello world".to_string()) },
+        Instruction::SetLocal { index: 1, value: Term::Str("hello world".to_string().into()) },
         Instruction::GetLocal { index: 2, register: 5 },
         Instruction::Fail,
         Instruction::GetStructure { register: 1, functor: "f".to_string(), arity: 2 },
@@ -46,17 +46,17 @@ fn test_display_parse_roundtrip() {
         Instruction::EnterClause { nvars: 3 },
         Instruction::PutTerm {
             register: 0,
-            term: Term::Compound(".".to_string(), vec![
+            term: Term::compound(".".to_string(), vec![
                 Term::Const(1),
-                Term::Compound(".".to_string(), vec![
+                Term::compound(".".to_string(), vec![
                     Term::Var(2),
-                    Term::Str("[]".to_string()),
+                    Term::Str("[]".to_string().into()),
                 ]),
             ]),
         },
         Instruction::GetTerm {
             register: 1,
-            term: Term::Compound("point".to_string(), vec![Term::Var(0), Term::Const(-4)]),
+            term: Term::compound("point".to_string(), vec![Term::Var(0), Term::Const(-4)]),
         },
         Instruction::Halt,
     ];

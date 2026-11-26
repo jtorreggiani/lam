@@ -40,8 +40,8 @@ fn benchmark_machine_run(c: &mut Criterion) {
 
 fn benchmark_unification(c: &mut Criterion) {
   // Create two terms for unification.
-  let term1 = Term::Compound("f".to_string(), vec![Term::Const(1), Term::Var(1)]);
-  let term2 = Term::Compound("f".to_string(), vec![Term::Const(1), Term::Const(2)]);
+  let term1 = Term::compound("f".to_string(), vec![Term::Const(1), Term::Var(1)]);
+  let term2 = Term::compound("f".to_string(), vec![Term::Const(1), Term::Const(2)]);
 
   // Setup a machine (or just the union-find if that’s separable) to call unify.
   let mut machine = Machine::new(2, vec![]); // dummy code; we're directly calling unify

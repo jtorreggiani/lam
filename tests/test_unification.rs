@@ -61,18 +61,21 @@ mod tests {
     }
 
     #[test]
-    fn test_path_compression() {
+    fn test_chain_resolution() {
         let mut uf = UnionFind::new();
         // Create a chain: Var(1) -> Var(2), Var(2) -> Var(3), Var(3) -> Const(7)
         uf.bind(1, &Term::Var(2)).unwrap();
         uf.bind(2, &Term::Var(3)).unwrap();
         uf.bind(3, &Term::Const(7)).unwrap();
-        // Resolving Var(1) should yield Const(7) and perform path compression.
+        // Resolving Var(1) chases the whole chain to Const(7).
         let res = uf.resolve(&Term::Var(1));
         assert_eq!(res, Term::Const(7));
-        // Now check that Var(1) is directly bound to Const(7) (i.e. path compressed).
-        let binding = uf.bindings.get(&1).expect("Var(1) should have a binding");
-        assert_eq!(binding, &Term::Const(7));
+        // Resolution does not mutate the store: Var(1) stays bound to Var(2),
+        // and reads never grow the trail.
+        let trail_before = uf.trail.len();
+        let _ = uf.resolve(&Term::Var(1));
+        assert_eq!(uf.trail.len(), trail_before);
+        assert_eq!(uf.binding(1), Some(&Term::Var(2)));
     }
 }
 

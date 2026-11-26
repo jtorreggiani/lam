@@ -3,7 +3,7 @@ mod tests {
     use lam::machine::core::Machine;
     use lam::machine::instruction::Instruction;
     use lam::machine::term::Term;
-    use std::collections::HashMap;
+    
 
     #[test]
     fn test_dynamic_clause_indexing() {
@@ -20,7 +20,7 @@ mod tests {
         let mut machine = Machine::new(1, code);
         
         // Pre-populate the index table for predicate "p" with a dummy key.
-        let mut dummy_index: HashMap<Vec<Term>, Vec<usize>> = HashMap::new();
+        let mut dummy_index: lam::machine::core::FxHashMap<Vec<Term>, Vec<usize>> = lam::machine::core::FxHashMap::default();
         dummy_index.insert(vec![Term::Const(1)], Vec::new());
         machine.index_table.insert("p".to_string(), dummy_index);
         

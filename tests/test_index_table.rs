@@ -1,6 +1,6 @@
 #[cfg(test)]
 mod tests {
-    use std::collections::HashMap;
+    
     use lam::machine::core::Machine;
     use lam::machine::term::Term;
 
@@ -14,7 +14,7 @@ mod tests {
         // key2: [Const(2)] → [42]
         let key1 = vec![Term::Const(1)];
         let key2 = vec![Term::Const(2)];
-        let mut index_map: HashMap<Vec<Term>, Vec<usize>> = HashMap::new();
+        let mut index_map: lam::machine::core::FxHashMap<Vec<Term>, Vec<usize>> = lam::machine::core::FxHashMap::default();
         index_map.insert(key1.clone(), vec![42, 43]);
         index_map.insert(key2.clone(), vec![42]);
         machine.index_table.insert("p".to_string(), index_map);

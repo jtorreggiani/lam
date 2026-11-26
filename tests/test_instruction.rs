@@ -1,6 +1,6 @@
 #[cfg(test)]
 mod tests {
-    use std::collections::HashMap;
+    
     use lam::machine::arithmetic::Expression;
     use lam::machine::choice_point::ChoicePoint;
     use lam::machine::core::Machine;
@@ -155,7 +155,7 @@ mod tests {
         machine.step().unwrap();
         assert_eq!(machine.choice_stack.len(), initial_choices + 1);
         let cp = machine.choice_stack.last().unwrap();
-        assert_eq!(cp.alternative_clauses, Some(vec![55]));
+        assert_eq!(*cp.alternatives, vec![55]);
     }
 
     // === Environment and Local Variable Instructions ===
@@ -235,33 +235,28 @@ mod tests {
             Instruction::Fail,
         ];
         let mut machine = Machine::new(1, code);
+        // State as of choice point creation: register 0 holds 5.
+        machine.execute_put_const(0, 5).unwrap();
         let cp = ChoicePoint {
-            saved_pc: 10,
-            saved_registers: vec![Some(Term::Const(5))],
-            saved_substitution: HashMap::new(),
-            saved_control_stack: vec![Frame { return_pc: 20 }],
-            saved_environment_stack: vec![],
-            saved_var_base: 0,
-            saved_var_base_stack: vec![],
-            saved_next_var: 0,
-            alternative_clauses: Some(vec![30]),
+            alternatives: std::rc::Rc::new(vec![30]),
+            next_alternative: 0,
+            trail_len: machine.change_trail.len(),
             uf_trail_len: machine.uf.trail.len(),
             call_level: 0,
         };
         machine.choice_stack.push(Box::new(cp));
-        // Modify register state.
-        machine.registers[0] = Some(Term::Const(100));
+        // Modify register state through the machine so the change is trailed.
+        machine.execute_put_const(0, 100).unwrap();
         machine.step().unwrap();
         // After failure, state should be restored.
         assert_eq!(machine.registers[0], Some(Term::Const(5)));
-        assert_eq!(machine.control_stack.len(), 1);
         assert_eq!(machine.pc, 30);
     }
 
     #[test]
     fn test_get_structure_instruction_success() {
         // Build a compound term f(1, 2) and check structure.
-        let compound = Term::Compound("f".to_string(), vec![Term::Const(1), Term::Const(2)]);
+        let compound = Term::compound("f".to_string(), vec![Term::Const(1), Term::Const(2)]);
         let code = vec![
             Instruction::PutConst { register: 0, value: 1 },
             Instruction::PutConst { register: 1, value: 2 },
@@ -285,7 +280,7 @@ mod tests {
             Instruction::IndexedCall { predicate: "p".to_string(), index_register: 0 },
         ];
         let mut machine = Machine::new(1, code);
-        let mut index_map = HashMap::new();
+        let mut index_map = lam::machine::core::FxHashMap::<Vec<Term>, Vec<usize>>::default();
         index_map.insert(vec![Term::Const(7)], vec![100]);
         machine.index_table.insert("p".to_string(), index_map);
         machine.step().unwrap(); // PutConst sets register 0
@@ -303,7 +298,7 @@ mod tests {
         let mut machine = Machine::new(2, code);
         machine.step().unwrap(); // PutConst reg0
         machine.step().unwrap(); // PutConst reg1
-        let mut index_map = HashMap::new();
+        let mut index_map = lam::machine::core::FxHashMap::<Vec<Term>, Vec<usize>>::default();
         index_map.insert(vec![Term::Const(3), Term::Const(4)], vec![300]);
         machine.index_table.insert("p".to_string(), index_map);
         machine.step().unwrap(); // MultiIndexedCall
@@ -359,7 +354,7 @@ mod tests {
         assert!(machine.predicate_table.get("p").unwrap().contains(&123));
         // If an index table for "p" exists, the clause should be appended.
         machine.index_table.insert("p".to_string(), {
-            let mut map = HashMap::new();
+            let mut map = lam::machine::core::FxHashMap::<Vec<Term>, Vec<usize>>::default();
             map.insert(vec![Term::Const(10)], vec![10]);
             map
         });
@@ -405,29 +400,17 @@ mod tests {
         machine.control_stack.push(Frame { return_pc: 10 });
         machine.control_stack.push(Frame { return_pc: 20 });
         let cp1 = ChoicePoint {
-            saved_pc: 5,
-            saved_registers: vec![],
-            saved_substitution: HashMap::new(),
-            saved_control_stack: vec![],
-            saved_environment_stack: vec![],
-            saved_var_base: 0,
-            saved_var_base_stack: vec![],
-            saved_next_var: 0,
-            alternative_clauses: Some(vec![5]),
-            uf_trail_len: 0,
+            alternatives: std::rc::Rc::new(vec![5]),
+            next_alternative: 0,
+            trail_len: machine.change_trail.len(),
+            uf_trail_len: machine.uf.trail.len(),
             call_level: 1,
         };
         let cp2 = ChoicePoint {
-            saved_pc: 6,
-            saved_registers: vec![],
-            saved_substitution: HashMap::new(),
-            saved_control_stack: vec![],
-            saved_environment_stack: vec![],
-            saved_var_base: 0,
-            saved_var_base_stack: vec![],
-            saved_next_var: 0,
-            alternative_clauses: Some(vec![6]),
-            uf_trail_len: 0,
+            alternatives: std::rc::Rc::new(vec![6]),
+            next_alternative: 0,
+            trail_len: machine.change_trail.len(),
+            uf_trail_len: machine.uf.trail.len(),
             call_level: 2,
         };
         machine.choice_stack.push(Box::new(cp1));
@@ -450,7 +433,7 @@ mod tests {
         machine.step().unwrap(); // PutConst reg0
         machine.step().unwrap(); // PutConst reg1
         machine.step().unwrap(); // BuildCompound
-        let expected = Term::Compound("f".to_string(), vec![Term::Const(10), Term::Const(20)]);
+        let expected = Term::compound("f".to_string(), vec![Term::Const(10), Term::Const(20)]);
         assert_eq!(machine.registers[2], Some(expected));
     }
 
@@ -463,7 +446,7 @@ mod tests {
         ];
         let mut machine = Machine::new(1, code);
         machine.step().unwrap();
-        assert_eq!(machine.registers[0], Some(Term::Str("hello".to_string())));
+        assert_eq!(machine.registers[0], Some(Term::Str("hello".to_string().into())));
     }
 
     #[test]
@@ -475,7 +458,7 @@ mod tests {
         let mut machine = Machine::new(1, code);
         machine.step().unwrap(); // PutStr
         machine.step().unwrap(); // GetStr
-        assert_eq!(machine.registers[0], Some(Term::Str("world".to_string())));
+        assert_eq!(machine.registers[0], Some(Term::Str("world".to_string().into())));
     }
 
     #[test]

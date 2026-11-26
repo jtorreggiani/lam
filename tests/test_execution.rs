@@ -1,6 +1,6 @@
 #[cfg(test)]
 mod tests {
-    use std::collections::HashMap;
+    
     use lam::machine::arithmetic::Expression;
     use lam::machine::core::Machine;
     use lam::machine::error_handling::MachineError;
@@ -68,7 +68,7 @@ mod tests {
         machine.registers[0] = Some(Term::Const(50));
         let err = machine.execute_get_const(0, 100).unwrap_err();
         match err {
-            MachineError::UnificationFailed(msg) => assert!(msg.contains("Cannot unify")),
+            MachineError::UnificationFailed(_) => {},
             _ => panic!("Expected UnificationFailed error"),
         }
     }
@@ -173,7 +173,7 @@ mod tests {
         machine.execute_choice(55).unwrap();
         assert_eq!(machine.choice_stack.len(), initial_count + 1);
         let cp = machine.choice_stack.last().unwrap();
-        assert_eq!(cp.alternative_clauses, Some(vec![55]));
+        assert_eq!(*cp.alternatives, vec![55]);
     }
 
     // ---------------------------
@@ -311,27 +311,22 @@ mod tests {
     #[test]
     fn test_execute_fail_success_backtracking() {
         let mut machine = Machine::new(1, vec![]);
+        // State as of choice point creation: register 0 holds 5.
+        machine.execute_put_const(0, 5).unwrap();
         // Prepare a choice point.
         let cp = ChoicePoint {
-            saved_pc: 10,
-            saved_registers: vec![Some(Term::Const(5))],
-            saved_substitution: HashMap::new(),
-            saved_control_stack: vec![Frame { return_pc: 20 }],
-            saved_environment_stack: vec![],
-            saved_var_base: 0,
-            saved_var_base_stack: vec![],
-            saved_next_var: 0,
-            alternative_clauses: Some(vec![30]),
+            alternatives: std::rc::Rc::new(vec![30]),
+            next_alternative: 0,
+            trail_len: machine.change_trail.len(),
             uf_trail_len: machine.uf.trail.len(),
             call_level: 0,
         };
         machine.choice_stack.push(Box::new(cp));
-        // Change the machine state.
-        machine.registers[0] = Some(Term::Const(100));
+        // Change the machine state through the machine so it is trailed.
+        machine.execute_put_const(0, 100).unwrap();
         machine.execute_fail().unwrap();
         // State should be restored from the choice point.
         assert_eq!(machine.registers[0], Some(Term::Const(5)));
-        assert_eq!(machine.control_stack.len(), 1);
         assert_eq!(machine.pc, 30);
     }
 
@@ -350,7 +345,7 @@ mod tests {
     // ---------------------------
     #[test]
     fn test_execute_get_structure_success() {
-        let compound = Term::Compound("foo".to_string(), vec![Term::Const(1), Term::Const(2)]);
+        let compound = Term::compound("foo".to_string(), vec![Term::Const(1), Term::Const(2)]);
         let mut machine = Machine::new(1, vec![]);
         machine.registers[0] = Some(compound);
         machine.execute_get_structure(0, "foo".to_string(), 2).unwrap();
@@ -386,14 +381,17 @@ mod tests {
         // Set register 0 to Const(7)
         machine.registers[0] = Some(Term::Const(7));
         // Prepare an index table for predicate "p" with key [Const(7)] → [100, 200]
-        let mut index_map = HashMap::new();
+        let mut index_map = lam::machine::core::FxHashMap::<Vec<Term>, Vec<usize>>::default();
         index_map.insert(vec![Term::Const(7)], vec![100, 200]);
         machine.index_table.insert("p".to_string(), index_map);
         machine.execute_indexed_call("p".to_string(), 0).unwrap();
         // PC should be set to the first clause (100) and a choice point pushed with alternative [200]
         assert_eq!(machine.pc, 100);
         let cp = machine.choice_stack.last().unwrap();
-        assert_eq!(cp.alternative_clauses, Some(vec![200]));
+        // The choice point shares the full clause list; the cursor marks the
+        // next alternative to try.
+        assert_eq!(*cp.alternatives, vec![100, 200]);
+        assert_eq!(cp.next_alternative, 1);
     }
 
     #[test]
@@ -411,7 +409,7 @@ mod tests {
     fn test_execute_indexed_call_error_no_index_entry() {
         let mut machine = Machine::new(1, vec![]);
         machine.registers[0] = Some(Term::Const(5));
-        let mut index_map = HashMap::new();
+        let mut index_map = lam::machine::core::FxHashMap::<Vec<Term>, Vec<usize>>::default();
         index_map.insert(vec![Term::Const(1)], vec![10]);
         machine.index_table.insert("p".to_string(), index_map);
         let err = machine.execute_indexed_call("p".to_string(), 0).unwrap_err();
@@ -431,7 +429,7 @@ mod tests {
     fn test_execute_put_str_success() {
         let mut machine = Machine::new(1, vec![]);
         machine.execute_put_str(0, "hello".to_string()).unwrap();
-        assert_eq!(machine.registers[0], Some(Term::Str("hello".to_string())));
+        assert_eq!(machine.registers[0], Some(Term::Str("hello".to_string().into())));
     }
 
     #[test]
@@ -450,17 +448,17 @@ mod tests {
     #[test]
     fn test_execute_get_str_success() {
         let mut machine = Machine::new(1, vec![]);
-        machine.registers[0] = Some(Term::Str("world".to_string()));
+        machine.registers[0] = Some(Term::Str("world".to_string().into()));
         machine.execute_get_str(0, "world".to_string()).unwrap();
     }
 
     #[test]
     fn test_execute_get_str_unification_failure() {
         let mut machine = Machine::new(1, vec![]);
-        machine.registers[0] = Some(Term::Str("foo".to_string()));
+        machine.registers[0] = Some(Term::Str("foo".to_string().into()));
         let err = machine.execute_get_str(0, "bar".to_string()).unwrap_err();
         match err {
-            MachineError::UnificationFailed(msg) => assert!(msg.contains("Cannot unify")),
+            MachineError::UnificationFailed(_) => {},
             _ => panic!("Expected UnificationFailed error"),
         }
     }
@@ -483,7 +481,7 @@ mod tests {
         let mut machine = Machine::new(2, vec![]);
         machine.registers[0] = Some(Term::Const(3));
         machine.registers[1] = Some(Term::Const(4));
-        let mut index_map = HashMap::new();
+        let mut index_map = lam::machine::core::FxHashMap::<Vec<Term>, Vec<usize>>::default();
         index_map.insert(vec![Term::Const(3), Term::Const(4)], vec![300]);
         machine.index_table.insert("p".to_string(), index_map);
         machine.execute_multi_indexed_call("p".to_string(), vec![0, 1]).unwrap();
@@ -559,7 +557,7 @@ mod tests {
         machine.execute_assert_clause("p".to_string(), 123).unwrap();
         assert!(machine.predicate_table.get("p").unwrap().contains(&123));
         // If an index table exists for "p", it should be updated.
-        let mut index_map = HashMap::new();
+        let mut index_map = lam::machine::core::FxHashMap::<Vec<Term>, Vec<usize>>::default();
         index_map.insert(vec![Term::Const(10)], vec![10]);
         machine.index_table.insert("p".to_string(), index_map);
         machine.execute_assert_clause("p".to_string(), 456).unwrap();
@@ -610,29 +608,17 @@ mod tests {
         machine.control_stack.push(Frame { return_pc: 20 });
         // Add two choice points with different call levels.
         let cp1 = ChoicePoint {
-            saved_pc: 5,
-            saved_registers: vec![],
-            saved_substitution: HashMap::new(),
-            saved_control_stack: vec![],
-            saved_environment_stack: vec![],
-            saved_var_base: 0,
-            saved_var_base_stack: vec![],
-            saved_next_var: 0,
-            alternative_clauses: Some(vec![5]),
-            uf_trail_len: 0,
+            alternatives: std::rc::Rc::new(vec![5]),
+            next_alternative: 0,
+            trail_len: machine.change_trail.len(),
+            uf_trail_len: machine.uf.trail.len(),
             call_level: 1,
         };
         let cp2 = ChoicePoint {
-            saved_pc: 6,
-            saved_registers: vec![],
-            saved_substitution: HashMap::new(),
-            saved_control_stack: vec![],
-            saved_environment_stack: vec![],
-            saved_var_base: 0,
-            saved_var_base_stack: vec![],
-            saved_next_var: 0,
-            alternative_clauses: Some(vec![6]),
-            uf_trail_len: 0,
+            alternatives: std::rc::Rc::new(vec![6]),
+            next_alternative: 0,
+            trail_len: machine.change_trail.len(),
+            uf_trail_len: machine.uf.trail.len(),
             call_level: 2,
         };
         machine.choice_stack.push(Box::new(cp1));
@@ -653,7 +639,7 @@ mod tests {
         machine.registers[0] = Some(Term::Const(10));
         machine.registers[1] = Some(Term::Const(20));
         machine.execute_build_compound(2, "f".to_string(), vec![0, 1]).unwrap();
-        let expected = Term::Compound("f".to_string(), vec![Term::Const(10), Term::Const(20)]);
+        let expected = Term::compound("f".to_string(), vec![Term::Const(10), Term::Const(20)]);
         assert_eq!(machine.registers[2], Some(expected));
     }
 

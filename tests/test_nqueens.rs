@@ -92,13 +92,13 @@ mod tests {
 
         // Construct the expected solution term:
         // cons(2, cons(4, cons(1, cons(3, nil))))
-        let expected = Term::Compound("cons".to_string(), vec![
+        let expected = Term::compound("cons".to_string(), vec![
             Term::Const(2),
-            Term::Compound("cons".to_string(), vec![
+            Term::compound("cons".to_string(), vec![
                 Term::Const(4),
-                Term::Compound("cons".to_string(), vec![
+                Term::compound("cons".to_string(), vec![
                     Term::Const(1),
-                    Term::Compound("cons".to_string(), vec![
+                    Term::compound("cons".to_string(), vec![
                         Term::Const(3),
                         Term::Const(0)  // nil is represented as 0
                     ])

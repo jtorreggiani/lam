@@ -17,12 +17,14 @@ cargo test                        # all tests (integration tests under tests/)
 cargo test --test test_cut        # one test file
 cargo test test_cut_basic         # one test by name substring
 cargo bench                       # criterion benches (benches/machine_bench.rs)
+./bin/benchmark                   # N-Queens head-to-head vs SWI-Prolog (benches/prolog/queens.pl)
 ./bin/coverage                    # tarpaulin HTML + lcov into coverage/, then regenerate coverage.svg
 ```
 
 Running programs:
 
 ```bash
+./bin/examples                                 # run all examples/*.pl (./bin/examples factorial for one)
 cargo run -- examples/hello_world.lam          # parse and execute LAM instructions
 cargo run -- examples/hello_world.pl --execute # compile Prolog and execute in-process
 cargo run -- examples/hello_world.pl           # compile only -> writes examples/hello_world.lam
@@ -40,13 +42,14 @@ Two layers, with a one-way dependency: `src/prolog/` (surface language) compiles
 - **`core.rs`** — the `Machine` struct: registers (`Vec<Option<Term>>`), `code`, `pc`, control stack, choice stack, `predicate_table` (name → clause addresses), `index_table` (name → first-arg key → addresses), `uf` union-find, and a `builtins: HashMap<String, fn(&mut Machine) -> Result<(), MachineError>>` map. Also holds `unify`, the built-ins (`print`, `print_subst`, `write`, `nl`, `halt`, `=`), `step`, and `run`.
 - **`instruction.rs`** — the `Instruction` enum and its `Display` impl (the textual `.lam` form). `Instruction::execute` is a pure dispatch table onto `Machine::execute_*` methods.
 - **`execution.rs`** — all `execute_*` methods as an `impl Machine` block. Adding an instruction means touching four places: the enum variant, its `Display` arm, the `execute` dispatch arm, the `execute_*` body, plus a mnemonic arm in `instruction_parser.rs` and a section in `SPECIFICATION.md`.
-- **`unification.rs`** — `UnionFind` with path compression and a `trail` of `TrailEntry { var, old_binding }`. `resolve` takes `&mut self` because compression mutates bindings and pushes trail entries. Backtracking restores state with `undo_trail(target_len)`.
-- **`choice_point.rs`** — a `ChoicePoint` snapshots pc, registers, substitution, control stack, environment stack, remaining `alternative_clauses` (tried in source order), the `uf_trail_len` to roll back to, and `call_level` (control-stack depth). `Call` only creates a choice point when a predicate has more than one clause. `Cut` is implemented as `choice_stack.retain(|cp| cp.call_level < control_stack.len())`.
+- **`unification.rs`** — flat-`Vec` binding store indexed by variable id (dense ids from the machine; a sparse map backstops arbitrary API ids past `DENSE_LIMIT`). `resolve_ref` chases chains by reference without cloning or compressing; only `bind`/`bind_owned` touch the trail. Backtracking restores with `undo_trail(target_len)`.
+- **`choice_point.rs` + `Change` (core.rs)** — *trail-based backtracking, nothing is snapshotted.* Every reversible mutation goes through trailed helpers (`set_register`, `push_frame`/`pop_frame`, `push_env`/`pop_env`, `leave_clause`) that record a `Change` on `machine.change_trail` while a choice point exists. A `ChoicePoint` is just `{alternatives: Rc<Vec<usize>>, next_alternative, trail_len, uf_trail_len, call_level}`; `execute_fail` rewinds both trails to those positions. Trails are cleared whenever the choice stack empties. `Call` shares the predicate's `Rc` clause list and only creates a choice point when there is more than one clause. `Cut` is `choice_stack.retain(|cp| cp.call_level < control_stack.len())`.
+- **Performance invariants**: failure-path errors (`UnificationFailed`, `ComparisonFailed`) carry empty strings — never `format!` on a path that backtracking consumes. `step()` dispatches on `&self.code[pc]` with per-arm field copies (no per-step `Instruction` clone). Hot tables (`predicate_table`, `builtins`, `variable_names`, `index_table`) use `FxHashMap`. `Term::Compound(Rc<str>, Rc<[Term]>)` / `Str(Rc<str>)` make term clones O(1) per node — terms are immutable once built, which is what makes the sharing safe; construct with `Term::compound("f", vec![…])` / `Term::str("s")` or `.into()` the fields. `lamc` links mimalloc and the release profile uses fat LTO.
 - **`error_handling.rs`** — `MachineError::is_failure()` partitions errors into logical failures (which `run()` turns into backtracking when a choice point exists) and hard errors (which abort).
 - **`instruction_parser.rs`** — hand-written line-oriented parser for `.lam` files: one instruction per line, `;` and `#` comments, `R<n>` register syntax.
 - **`arithmetic.rs`** — `Expression` tree plus its own recursive-descent tokenizer/parser (`parse_expression`) with standard precedence; `Expression::Var(idx)` refers to a *register index*, not a variable id.
 - **`lambda.rs`** — `free_vars`, capture-avoiding `substitute`, single-step `beta_reduce` over `Term`. Standalone utilities; no instruction currently drives them.
-- **`term.rs`** — `Term` covers more than the machine implements: `Const`, `Var`, `Compound`, `Str` are live; `Lambda`, `App`, `Prob`, `Constraint`, `Modal`, `Temporal`, `HigherOrder` are forward-looking variants that `lambda.rs` and exhaustive matches must still handle.
+- **`term.rs`** — `Term` covers more than the machine implements: `Const`, `Var`, `Compound`, `Str` are live (compounds/strings are `Rc`-shared); `Lambda`, `App`, `Prob`, `Constraint`, `Modal`, `Temporal`, `HigherOrder` are forward-looking variants that `lambda.rs` and exhaustive matches must still handle.
 
 ### `src/prolog/` — the Prolog frontend
 

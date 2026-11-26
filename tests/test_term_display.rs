@@ -11,7 +11,7 @@ mod tests {
 
     #[test]
     fn test_display_str() {
-        let term = Term::Str("hello".to_string());
+        let term = Term::Str("hello".to_string().into());
         // For a string constant, Display prints the string without quotes.
         assert_eq!(term.to_string(), "hello");
     }
@@ -25,14 +25,14 @@ mod tests {
 
     #[test]
     fn test_display_compound_empty_args() {
-        let term = Term::Compound("f".to_string(), vec![]);
+        let term = Term::compound("f".to_string(), vec![]);
         // A compound with no arguments should be printed as "f()"
         assert_eq!(term.to_string(), "f()");
     }
 
     #[test]
     fn test_display_compound_with_args() {
-        let term = Term::Compound("f".to_string(), vec![Term::Const(1), Term::Var(2)]);
+        let term = Term::compound("f".to_string(), vec![Term::Const(1), Term::Var(2)]);
         // A compound with two arguments should print them comma–separated.
         assert_eq!(term.to_string(), "f(1, Var(2))");
     }
@@ -40,8 +40,8 @@ mod tests {
     #[test]
     fn test_display_compound_nested() {
         // Create a nested compound term: f(g(10), "test")
-        let inner = Term::Compound("g".to_string(), vec![Term::Const(10)]);
-        let term = Term::Compound("f".to_string(), vec![inner, Term::Str("test".to_string())]);
+        let inner = Term::compound("g".to_string(), vec![Term::Const(10)]);
+        let term = Term::compound("f".to_string(), vec![inner, Term::Str("test".to_string().into())]);
         assert_eq!(term.to_string(), "f(g(10), test)");
     }
 

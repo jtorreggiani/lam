@@ -24,7 +24,7 @@ mod tests {
     fn test_builtin_write_dash_compound() {
         // Test builtin_write when register 0 holds a compound with functor "-" and exactly two arguments.
         let mut machine = Machine::new(1, vec![]);
-        let compound = Term::Compound("-".to_string(), vec![Term::Const(3), Term::Const(4)]);
+        let compound = Term::compound("-".to_string(), vec![Term::Const(3), Term::Const(4)]);
         machine.registers[0] = Some(compound);
         // Expect builtin_write to succeed.
         assert!(machine.builtin_write().is_ok());

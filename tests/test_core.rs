@@ -79,13 +79,10 @@ mod tests {
         machine.unify(&Term::Const(10), &Term::Const(10))
             .expect("Unification should succeed");
         // Unify two different constants should fail.
+        // Unification failure is control flow, so the error carries no
+        // formatted message (keeping the failure path allocation-free).
         let err = machine.unify(&Term::Const(10), &Term::Const(20)).unwrap_err();
-        match err {
-            MachineError::UnificationFailed(ref msg) => {
-                assert!(msg.contains("Constants do not match"), "Unexpected message: {}", msg);
-            },
-            _ => panic!("Expected UnificationFailed error"),
-        }
+        assert!(matches!(err, MachineError::UnificationFailed(_)), "Expected UnificationFailed error");
     }
 
     #[test]
@@ -114,7 +111,7 @@ mod tests {
     fn test_builtin_write() {
         let mut machine = Machine::new(1, vec![]);
         // Set register 0 to a compound with functor "-" and two arguments.
-        let compound = Term::Compound("-".to_string(), vec![Term::Const(3), Term::Const(4)]);
+        let compound = Term::compound("-".to_string(), vec![Term::Const(3), Term::Const(4)]);
         machine.registers[0] = Some(compound);
         machine.builtin_write().expect("builtin_write should succeed");
     }

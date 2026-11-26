@@ -85,7 +85,7 @@ Below is the specification of each instruction in the LAM instruction set.
       - Invokes the corresponding built-in function.
   - If the predicate is user-defined:
       1. Pushes a control frame onto the control stack (saving the current PC as the return address).
-      2. If the predicate has more than one clause, saves a choice point capturing the current registers, substitution, control stack, environment stack, union-find trail length, and call level, together with the remaining clause addresses (in source order). Single-clause predicates create no choice point.
+      2. If the predicate has more than one clause, saves a choice point recording the current change-trail and union-find-trail positions, the call level, and the predicate's clause list (shared, in source order). Nothing is snapshotted; all reversible mutations are recorded on the change trail while a choice point exists. Single-clause predicates create no choice point.
       3. Sets the PC to the first clause address for predicate.
 
 ---
@@ -166,9 +166,9 @@ Below is the specification of each instruction in the LAM instruction set.
   - There exists at least one choice point in the choice stack.
 - Effect:
   - Triggers backtracking by popping the most recent choice point.
-  - Restores registers, substitution, control stack, environment stack, and union-find trail (using undo_trail) to the saved state.
-  - If alternative clause addresses are available in the choice point, selects the next one in source order (and pushes an updated choice point if further alternatives remain) and sets the PC accordingly.
-  - If no choice point is available, returns a failure error.
+  - Restores machine state by unwinding the change trail and the union-find trail to the positions recorded in the choice point (registers, control stack, environment stack, and variable-base bookkeeping are all restored this way, in O(changes since the choice point)).
+  - If alternative clause addresses remain, selects the next one in source order (keeping the choice point if further alternatives remain) and sets the PC accordingly.
+  - If no choice point is available, returns a failure error. Both trails are cleared whenever the choice stack empties.
 
 ---
 
@@ -360,7 +360,7 @@ The machine registers the following built-ins (callable via Call):
   The union-find mechanism (with trailing and rollback via undo_trail) guarantees this invariant.
 
 - **Backtracking Invariant:**  
-  When a Fail instruction triggers backtracking, the machine’s state (registers, substitution, control stack, environment stack, variable base/base stack/fresh counter, union-find trail) is restored to the state saved in the most recent choice point. Alternative clauses are retried in source order.
+  When a Fail instruction triggers backtracking, the machine’s state (registers, control stack, environment stack, variable base/base stack/fresh counter, variable bindings) is restored to the state at the most recent choice point by unwinding the change trail and union-find trail. Alternative clauses are retried in source order.
 
 - **Failure vs. Error:**  
   Errors are partitioned into *logical failures* (unification failure, structure mismatch, missing matching clause, arithmetic failure) and *hard errors* (register out of bounds, uninitialized register, unknown predicate). During `run`, logical failures trigger backtracking when a choice point exists; hard errors abort execution immediately.

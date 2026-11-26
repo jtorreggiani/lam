@@ -133,13 +133,51 @@ cargo build --release
 
 ## Usage
 
-To run execute LAM instructions, use the following command:
+To run the bundled example Prolog programs:
 
 ```bash
-cargo run examples/hello_world.lam
+./bin/examples            # run every example in examples/
+./bin/examples factorial  # run a single example by name
+```
+
+To compile and execute a Prolog file directly:
+
+```bash
+cargo run -- examples/factorial.pl --execute
+```
+
+To execute a file of LAM instructions:
+
+```bash
+cargo run -- examples/hello_world.lam
 ```
 
 Please note the LAM instruction parser is still in development and may not be able to parse all instructions.
+
+---
+
+## Benchmarks
+
+`./bin/benchmark` runs the same pure-Prolog N-Queens program
+([benches/prolog/queens.pl](benches/prolog/queens.pl)) on both LAM and
+SWI-Prolog (if `swipl` is on your PATH), comparing wall-clock time with each
+engine's startup baseline subtracted and verifying both engines produce the
+identical first solution.
+
+Indicative results (Apple Silicon, SWI-Prolog 11.0):
+
+| workload                  | LAM     | SWI-Prolog | ratio |
+|---------------------------|---------|------------|-------|
+| queens(12) first solution | ~2.5ms  | ~1.0ms     | ~2.6x |
+| queens(9) exhaustive      | ~50ms   | ~7.5ms     | ~6.6x |
+| queens(10) exhaustive     | ~242ms  | ~31ms      | ~7.9x |
+
+LAM uses WAM-style trail-based backtracking (choice points record trail
+positions; nothing is snapshotted), reference-counted structure-shared terms,
+flat-array variable bindings, and allocation-free failure paths. The
+remaining gap to SWI-Prolog comes from interpreting an instruction enum
+rather than executing flattened WAM bytecode with tagged words and
+first-argument clause indexing — the next optimization frontier.
 
 ---
 

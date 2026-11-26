@@ -8,7 +8,7 @@ mod tests {
     fn benchmark_unify_identical_terms() {
         // Create a compound term with 10,000 identical constants.
         let args = vec![Term::Const(42); 10_000];
-        let term = Term::Compound("f".to_string(), args);
+        let term = Term::compound("f".to_string(), args);
 
         let mut machine = Machine::new(1, vec![]);
 

@@ -79,6 +79,6 @@ mod tests {
         // Check that unification was successful:
         // The union–find structure should now resolve Var(0) to the string 'Hello world'.
         let resolved = machine.uf.resolve(&Term::Var(0));
-        assert_eq!(resolved, Term::Str("Hello world".to_string()));
+        assert_eq!(resolved, Term::Str("Hello world".to_string().into()));
     }
 }
