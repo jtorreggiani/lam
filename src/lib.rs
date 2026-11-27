@@ -1,11 +1,13 @@
 // src/lib.rs
-//! LAM (Logical Abstract Machine) library.
+//! LAM (Logic Abstract Machine) library.
 //!
-//! This library implements an abstract machine for logic programming with support
-//! for unification, backtracking, arithmetic evaluation, and lambda calculus.
+//! An abstract machine for logic programming: unification, backtracking,
+//! first-argument indexing, last-call optimization, and arithmetic — plus a
+//! compiler from a basic Prolog subset onto the machine.
 //!
-//! Modules:
-//! - machine: Contains the core machine implementation and supporting components.
+//! - [`machine`] — the abstract machine (see `machine::core` for the
+//!   architecture map).
+//! - [`prolog`] — parser, AST, and compiler for the Prolog surface syntax.
 
 // Re-export the machine modules for use in the library.
 pub mod machine;

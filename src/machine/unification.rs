@@ -1,5 +1,5 @@
 // src/machine/unification.rs
-//! Union–find based variable binding store with trailing for backtracking.
+//! Trailed variable binding store (the machine's substitution).
 //!
 //! Bindings live in a flat `Vec` indexed by variable id (variable ids are
 //! allocated densely by the machine), so resolution is array indexing rather
@@ -20,14 +20,19 @@ type FxHashMap<K, V> = HashMap<K, V, FxBuildHasher>;
 /// ids can arrive through the public API) falls back to the sparse map.
 const DENSE_LIMIT: usize = 1 << 22;
 
-/// Variable binding store with a trailing mechanism.
+/// Trailed variable binding store.
+///
+/// (Historically named `UnionFind`; the union-find machinery — ranks, path
+/// compression — was removed because compression forced trail writes on
+/// reads. What remains is a flat store with chain-chasing resolution, which
+/// is also the WAM's model.)
 ///
 /// The trail stores only the bound variable's id (the machine binds fresh,
 /// unbound variables, so the previous binding is `None`). The rare case of
 /// re-binding an already-bound variable through the public `bind` API is
 /// covered by the `overwrites` side log, consulted during undo.
 #[derive(Debug, Clone)]
-pub struct UnionFind {
+pub struct BindingStore {
     /// Binding per variable id; `None` (or out of range) means unbound.
     pub bindings: Vec<Option<Term>>,
     /// Bindings for out-of-range variable ids (see `DENSE_LIMIT`).
@@ -39,8 +44,11 @@ pub struct UnionFind {
     pub overwrites: Vec<(usize, Term)>,
 }
 
-impl UnionFind {
-    /// Creates a new UnionFind structure.
+/// Backwards-compatible alias for [`BindingStore`].
+pub type UnionFind = BindingStore;
+
+impl BindingStore {
+    /// Creates a new binding store.
     pub fn new() -> Self {
         Self {
             bindings: Vec::new(),

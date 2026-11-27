@@ -1,15 +1,29 @@
 // src/machine/execution.rs
 //! Execution methods for LAM instructions.
 //!
-//! Backtracking model: all reversible mutations go through the trailed
-//! helpers on `Machine` (`set_register`, `push_frame`/`pop_frame`,
-//! `push_env`/`pop_env`, `leave_clause`, plus the union–find's own trail).
-//! A choice point therefore only records trail positions; `execute_fail`
-//! restores state by unwinding the trails instead of copying snapshots.
+//! # The three unifiers
+//!
+//! - `Machine::unify` — general runtime-term vs runtime-term unification.
+//! - `Machine::unify_nonvar` — its structural half, when neither side is a
+//!   top-level variable (no resolution needed).
+//! - `Machine::unify_pattern` — instruction-pattern vs runtime-term: the
+//!   pattern's variables are clause-relative offsets, bound in place to
+//!   shared subterms of the target. Nothing is materialized unless the
+//!   target is unbound (construction mode). This is what makes head
+//!   matching allocation-free.
+//!
+//! # Backtracking model
+//!
+//! Reversible mutations either go through trailed helpers (`push_env`/
+//! `pop_env`, local writes, variable bindings) or are covered by the
+//! choice point's shallow snapshots (registers up to the predicate's
+//! arity, control stack, var-base stack). `execute_fail` unwinds the
+//! trails to the recorded positions and restores the snapshots; spent
+//! choice points are recycled through a pool.
 
 use std::rc::Rc;
 
-use crate::machine::core::{Change, ClauseTag, Machine};
+use crate::machine::core::{CallTarget, Change, ClauseTag, Machine};
 use crate::machine::frame::Frame;
 use crate::machine::term::Term;
 use crate::machine::error_handling::MachineError;
@@ -75,6 +89,37 @@ impl Machine {
         }
     }
 
+    /// Materializes call-argument terms into the argument registers
+    /// (register `i` receives argument `i`). Variables rename against the
+    /// current base; ground constants copy; compounds rebuild their spine.
+    pub(crate) fn materialize_args(&mut self, args: &[Term]) -> Result<(), MachineError> {
+        for (i, arg) in args.iter().enumerate() {
+            let value = match arg {
+                Term::Var(off) => Term::Var(self.var_base + off),
+                Term::Compound(_, _) => self.rename_term(arg),
+                other => other.clone(),
+            };
+            self.set_register(i, Some(value))?;
+        }
+        Ok(())
+    }
+
+    /// Transfers control to a resolved call target. `tail` selects the
+    /// tail-call protocol (no control frame).
+    pub(crate) fn dispatch_target(&mut self, target: CallTarget, tail: bool) -> Result<(), MachineError> {
+        match target {
+            CallTarget::Builtin(b) => b(self),
+            CallTarget::Pred(clauses, tags, width) => {
+                if tail {
+                    self.tail_transfer(clauses, tags, width)
+                } else {
+                    self.call_user_predicate(clauses, tags, width)
+                }
+            },
+            CallTarget::Err(e) => Err(e),
+        }
+    }
+
     /// Picks the clauses of a predicate that can match the current first
     /// argument (first-argument indexing). Returns the clause to jump to and,
     /// if more than one candidate remains, the choice-point clause list.
@@ -123,17 +168,13 @@ impl Machine {
     /// Transfers control to a user predicate: pushes the return frame, picks
     /// candidate clauses by first-argument indexing, and creates a choice
     /// point only when more than one candidate remains.
-    pub(crate) fn call_user_predicate(&mut self, clauses: Rc<Vec<usize>>, tags: Rc<Vec<ClauseTag>>) -> Result<(), MachineError> {
-        self.call_user_predicate_width(clauses, tags, usize::MAX)
-    }
-
-    /// Width-aware variant: on retry only the first `width` registers need
-    /// restoring, so the choice point snapshots just that prefix.
-    pub(crate) fn call_user_predicate_width(&mut self, clauses: Rc<Vec<usize>>, tags: Rc<Vec<ClauseTag>>, width: usize) -> Result<(), MachineError> {
+    /// `width`: how many argument registers a retry must restore (see
+    /// `push_choice_point`); `usize::MAX` when unknown.
+    pub(crate) fn call_user_predicate(&mut self, clauses: Rc<Vec<usize>>, tags: Rc<Vec<ClauseTag>>, width: usize) -> Result<(), MachineError> {
         let (jump_to, choice) = self.select_clauses(clauses, tags)?;
         self.push_frame(Frame { return_pc: self.pc });
         if let Some((alternatives, next_alternative)) = choice {
-            self.push_choice_point_width(alternatives, next_alternative, width);
+            self.push_choice_point(alternatives, next_alternative, width);
         }
         self.pc = jump_to;
         Ok(())
@@ -148,7 +189,8 @@ impl Machine {
             }
             let clauses = Rc::clone(&entry.clauses);
             let tags = Rc::clone(&entry.tags);
-            self.call_user_predicate(clauses, tags)
+            let width = entry.width;
+            self.call_user_predicate(clauses, tags, width)
         } else {
             Err(MachineError::PredicateNotFound(predicate))
         }
@@ -165,7 +207,7 @@ impl Machine {
     }
 
     pub fn execute_choice(&mut self, alternative: usize) -> Result<(), MachineError> {
-        self.push_choice_point(Rc::new(vec![alternative]), 0);
+        self.push_choice_point(Rc::new(vec![alternative]), 0, usize::MAX);
         Ok(())
     }
 
@@ -305,7 +347,7 @@ impl Machine {
                 if !clauses.is_empty() {
                     let jump_to = clauses[0];
                     let alternatives = Rc::new(clauses.clone());
-                    self.push_choice_point(alternatives, 1);
+                    self.push_choice_point(alternatives, 1, usize::MAX);
                     self.pc = jump_to;
                     Ok(())
                 } else {
@@ -363,7 +405,7 @@ impl Machine {
                 if !clauses.is_empty() {
                     let jump_to = clauses[0];
                     let alternatives = Rc::new(clauses.clone());
-                    self.push_choice_point(alternatives, 1);
+                    self.push_choice_point(alternatives, 1, usize::MAX);
                     self.pc = jump_to;
                     Ok(())
                 } else {
@@ -397,7 +439,7 @@ impl Machine {
             let tags = Rc::clone(&entry.tags);
             let (jump_to, choice) = self.select_clauses(clauses, tags)?;
             if let Some((alternatives, next_alternative)) = choice {
-                self.push_choice_point(alternatives, next_alternative);
+                self.push_choice_point(alternatives, next_alternative, usize::MAX);
             }
             self.pc = jump_to;
             Ok(())
@@ -603,39 +645,19 @@ impl Machine {
     }
 
     /// Fused call: materializes each argument into its register, then calls.
+    /// (`step()` uses the same path with a per-call-site resolution cache.)
     pub fn execute_call_args(&mut self, predicate: &str, args: &[Term]) -> Result<(), MachineError> {
-        for (i, arg) in args.iter().enumerate() {
-            let value = match arg {
-                Term::Var(off) => Term::Var(self.var_base + off),
-                Term::Compound(_, _) => self.rename_term(arg),
-                other => other.clone(),
-            };
-            self.set_register(i, Some(value))?;
-        }
-        if let Some(&builtin) = self.builtins.get(predicate) {
-            builtin(self)
-        } else if let Some(entry) = self.predicate_table.get(predicate) {
-            if entry.clauses.is_empty() {
-                return Err(MachineError::PredicateClauseNotFound(predicate.to_string()));
-            }
-            let clauses = Rc::clone(&entry.clauses);
-            let tags = Rc::clone(&entry.tags);
-            self.call_user_predicate(clauses, tags)
-        } else {
-            Err(MachineError::PredicateNotFound(predicate.to_string()))
-        }
+        let target = self.resolve_call_target(predicate);
+        self.materialize_args(args)?;
+        self.dispatch_target(target, false)
     }
 
-    /// Clause selection + transfer without pushing a control frame.
-    pub(crate) fn tail_transfer(&mut self, clauses: Rc<Vec<usize>>, tags: Rc<Vec<ClauseTag>>) -> Result<(), MachineError> {
-        self.tail_transfer_width(clauses, tags, usize::MAX)
-    }
-
-    /// Width-aware tail transfer (see `call_user_predicate_width`).
-    pub(crate) fn tail_transfer_width(&mut self, clauses: Rc<Vec<usize>>, tags: Rc<Vec<ClauseTag>>, width: usize) -> Result<(), MachineError> {
+    /// Clause selection + transfer without pushing a control frame
+    /// (tail-call protocol).
+    pub(crate) fn tail_transfer(&mut self, clauses: Rc<Vec<usize>>, tags: Rc<Vec<ClauseTag>>, width: usize) -> Result<(), MachineError> {
         let (jump_to, choice) = self.select_clauses(clauses, tags)?;
         if let Some((alternatives, next_alternative)) = choice {
-            self.push_choice_point_width(alternatives, next_alternative, width);
+            self.push_choice_point(alternatives, next_alternative, width);
         }
         self.pc = jump_to;
         Ok(())
@@ -645,28 +667,11 @@ impl Machine {
     /// base), ends this activation, then transfers control without pushing a
     /// frame. The callee returns through the caller's frame.
     pub fn execute_tail_call_args(&mut self, predicate: &str, args: &[Term]) -> Result<(), MachineError> {
-        for (i, arg) in args.iter().enumerate() {
-            let value = match arg {
-                Term::Var(off) => Term::Var(self.var_base + off),
-                Term::Compound(_, _) => self.rename_term(arg),
-                other => other.clone(),
-            };
-            self.set_register(i, Some(value))?;
-        }
+        let target = self.resolve_call_target(predicate);
+        self.materialize_args(args)?;
         // The current clause activation ends here.
         self.leave_clause();
-        if let Some(&builtin) = self.builtins.get(predicate) {
-            builtin(self)
-        } else if let Some(entry) = self.predicate_table.get(predicate) {
-            if entry.clauses.is_empty() {
-                return Err(MachineError::PredicateClauseNotFound(predicate.to_string()));
-            }
-            let clauses = Rc::clone(&entry.clauses);
-            let tags = Rc::clone(&entry.tags);
-            self.tail_transfer(clauses, tags)
-        } else {
-            Err(MachineError::PredicateNotFound(predicate.to_string()))
-        }
+        self.dispatch_target(target, true)
     }
 
     pub fn execute_build_compound(&mut self, target: usize, functor: String, arg_registers: Vec<usize>) -> Result<(), MachineError> {

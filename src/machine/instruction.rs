@@ -1,5 +1,20 @@
 // src/machine/instruction.rs
 //! Definitions of LAM instructions.
+//!
+//! The instruction set has two tiers:
+//!
+//! - **Fused tier** (what the Prolog compiler emits; the hot path):
+//!   `ClauseHead`, `CallArgs`, `TailCallArgs`, `Compare`, `IsTerm`, plus
+//!   `Proceed`, `Cut`, `Fail`, `Call` (builtins/0-arity), `PutStr`/`PutVar`
+//!   (query binding output) and `AssertClause` (the self-registering
+//!   preamble).
+//! - **Legacy tier** (hand-written `.lam` programs, tests, and the public
+//!   API): the fine-grained PUT/GET family, `EnterClause`, `Choice`,
+//!   environments (`Allocate`/`SetLocal`/...), the `IndexedCall` family and
+//!   `TailCall`. Semantically equivalent, just more dispatches per goal.
+//!
+//! Every instruction's `Display` form round-trips through
+//! `instruction_parser::parse_instructions` (see the round-trip test).
 use std::fmt;
 
 use std::rc::Rc;

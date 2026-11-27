@@ -1,5 +1,42 @@
 // src/machine/core.rs
-//! Core implementation of the LAM abstract machine.
+//! The LAM abstract machine: state, load-time analysis, and the
+//! interpreter loop.
+//!
+//! # Architecture map
+//!
+//! | concern                                  | module        |
+//! |------------------------------------------|---------------|
+//! | machine state, trail, `step()`/`run()`   | `core.rs`     |
+//! | per-instruction execution methods        | `execution.rs`|
+//! | clause indexing, call & arith caches     | `dispatch.rs` |
+//! | built-in predicates, term output         | `builtins.rs` |
+//! | variable bindings (trailed store)        | `unification.rs` |
+//! | term representation                      | `term.rs`     |
+//!
+//! # Execution model
+//!
+//! Arguments pass positionally in registers. A clause activation renames
+//! its variables apart by adding `var_base` to the clause-relative offsets
+//! baked into its instructions (`ClauseHead` advances the base; `Proceed`/
+//! tail calls restore it). Backtracking restores state from a choice point:
+//! registers and the control/var-base stacks come from shallow snapshots
+//! (cheap — terms are `Rc`-shared), variable bindings and environments come
+//! from unwinding trails. The trails are cleared whenever the choice stack
+//! empties.
+//!
+//! `step()` is the hot interpreter loop: it dispatches on `&self.code[pc]`
+//! and copies out only what each arm needs, so no instruction payload is
+//! cloned per step. `Instruction::execute` is the by-value compatibility
+//! API that tests and embedders use.
+//!
+//! # Seams for a future tagged-word heap
+//!
+//! The term representation is isolated behind: [`Term`], the binding store
+//! (`unification.rs`), the unifier family (`unify`, `unify_nonvar`,
+//! `unify_pattern`), materialization (`rename_term`/`materialize_args`),
+//! and output formatting (`format_prolog_term`). Replacing boxed terms with
+//! tagged heap cells means re-implementing those seams; the dispatch,
+//! indexing, and trail layers above them survive unchanged.
 
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -10,123 +47,20 @@ use rustc_hash::FxBuildHasher;
 /// lookup tables (predicate names, builtins, variable names).
 pub type FxHashMap<K, V> = HashMap<K, V, FxBuildHasher>;
 
+// Re-exported so existing `core::` paths keep working after the dispatch
+// types moved to their own module.
+pub use crate::machine::dispatch::{ClauseTag, PredEntry};
+pub(crate) use crate::machine::dispatch::{ArithSlot, CallSlot, CallTarget, compile_cexpr};
+
 use crate::machine::choice_point::ChoicePoint;
-use crate::machine::instruction::CmpOp;
 use crate::machine::error_handling::MachineError;
 use crate::machine::frame::Frame;
 use crate::machine::instruction::Instruction;
 use crate::machine::term::Term;
-use crate::machine::unification::UnionFind;
+use crate::machine::unification::BindingStore;
 
 /// The built–in predicate function type.
 pub type BuiltinPredicate = fn(&mut Machine) -> Result<(), MachineError>;
-
-/// A compiled arithmetic expression: `Compare`/`IsTerm` operands are
-/// translated into this form at load time so evaluation performs no functor
-/// string matching and no term-tree walking.
-#[derive(Debug, Clone)]
-pub(crate) enum CExpr {
-    Const(i32),
-    /// Clause-relative variable offset.
-    Var(usize),
-    Add(Box<CExpr>, Box<CExpr>),
-    Sub(Box<CExpr>, Box<CExpr>),
-    Mul(Box<CExpr>, Box<CExpr>),
-    Div(Box<CExpr>, Box<CExpr>),
-    Mod(Box<CExpr>, Box<CExpr>),
-    Neg(Box<CExpr>),
-    /// Shape not recognized at load time: evaluate the original term.
-    Opaque,
-}
-
-/// Per-pc compiled arithmetic for Compare / IsTerm instructions.
-#[derive(Debug, Clone)]
-pub(crate) enum ArithSlot {
-    Cmp(CExpr, CExpr),
-    Is(CExpr),
-}
-
-fn compile_cexpr(term: &Term) -> CExpr {
-    match term {
-        Term::Const(n) => CExpr::Const(*n),
-        Term::Var(off) => CExpr::Var(*off),
-        Term::Compound(op, args) if args.len() == 2 => {
-            let a = Box::new(compile_cexpr(&args[0]));
-            let b = Box::new(compile_cexpr(&args[1]));
-            match &**op {
-                "+" => CExpr::Add(a, b),
-                "-" => CExpr::Sub(a, b),
-                "*" => CExpr::Mul(a, b),
-                "/" => CExpr::Div(a, b),
-                "mod" => CExpr::Mod(a, b),
-                _ => CExpr::Opaque,
-            }
-        },
-        Term::Compound(op, args) if args.len() == 1 && &**op == "-" => {
-            CExpr::Neg(Box::new(compile_cexpr(&args[0])))
-        },
-        _ => CExpr::Opaque,
-    }
-}
-
-/// Resolved destination of a call instruction.
-pub(crate) enum CallTarget {
-    Builtin(BuiltinPredicate),
-    Pred(Rc<Vec<usize>>, Rc<Vec<ClauseTag>>, usize),
-    Err(MachineError),
-}
-
-/// Cached call resolution for one call site, valid while `call_gen` matches.
-#[derive(Debug)]
-pub(crate) struct CallSlot {
-    pub gen: u64,
-    pub builtin: Option<BuiltinPredicate>,
-    pub clauses: Rc<Vec<usize>>,
-    pub tags: Rc<Vec<ClauseTag>>,
-    pub width: usize,
-}
-
-/// A predicate's clauses plus their first-argument index tags.
-#[derive(Debug, Clone)]
-pub struct PredEntry {
-    /// Clause addresses in source order (shared with choice points).
-    pub clauses: Rc<Vec<usize>>,
-    /// First-argument tag per clause, aligned with `clauses`.
-    pub tags: Rc<Vec<ClauseTag>>,
-    /// Number of argument registers a retry needs restored: the maximum
-    /// head arity across clauses (usize::MAX when a clause's head form is
-    /// not a fused ClauseHead, i.e. unknown).
-    pub width: usize,
-}
-
-/// Shape of a clause head's first argument, used for first-argument
-/// indexing: a call whose first argument cannot match a clause's tag skips
-/// that clause without attempting head unification. `Any` matches everything
-/// (variable heads, zero-arity predicates, unrecognized layouts).
-#[derive(Debug, Clone, PartialEq)]
-pub enum ClauseTag {
-    Any,
-    Str(std::rc::Rc<str>),
-    Const(i32),
-    Struct(std::rc::Rc<str>, usize),
-}
-
-impl ClauseTag {
-    /// Whether a clause with this tag can match the given (resolved) first
-    /// call argument. `None` means the argument is unbound or absent.
-    #[inline]
-    pub fn matches(&self, arg: Option<&Term>) -> bool {
-        match (self, arg) {
-            (ClauseTag::Any, _) => true,
-            (_, None) => true,
-            (_, Some(Term::Var(_))) => true,
-            (ClauseTag::Str(s), Some(Term::Str(t))) => s == t,
-            (ClauseTag::Const(n), Some(Term::Const(m))) => n == m,
-            (ClauseTag::Struct(f, a), Some(Term::Compound(g, args))) => f == g && *a == args.len(),
-            _ => false,
-        }
-    }
-}
 
 /// A reversible mutation of machine state, recorded on the change trail while
 /// at least one choice point exists. Backtracking undoes entries in reverse
@@ -151,8 +85,6 @@ pub struct Machine {
     pub code: Vec<Instruction>,
     /// Program counter.
     pub pc: usize,
-    /// Current substitution.
-    pub substitution: HashMap<usize, Term>,
     /// Control stack for call/return.
     pub control_stack: Vec<Frame>,
     /// Predicate table mapping names to clause addresses. The clause list is
@@ -168,7 +100,7 @@ pub struct Machine {
     /// Mapping from variable IDs to names.
     pub variable_names: FxHashMap<usize, String>,
     /// Union–find structure for unification.
-    pub uf: UnionFind,
+    pub uf: BindingStore,
     /// Change trail for backtracking (see [`Change`]). Only written while a
     /// choice point exists; cleared whenever the choice stack empties.
     pub change_trail: Vec<Change>,
@@ -221,14 +153,13 @@ impl Machine {
             registers: vec![None; num_registers],
             code,
             pc: 0,
-            substitution: HashMap::new(),
             control_stack: Vec::new(),
             predicate_table: FxHashMap::default(),
             choice_stack: Vec::new(),
             environment_stack: Vec::new(),
             index_table: FxHashMap::default(),
             variable_names: FxHashMap::default(),
-            uf: UnionFind::new(),
+            uf: BindingStore::new(),
             change_trail: Vec::new(),
             arith_cache,
             call_cache,
@@ -388,7 +319,7 @@ impl Machine {
         if self.verbose {
             debug!("PC {}: Executing {:?}", self.pc - 1, instr);
             debug!("Registers: {:?}", self.registers);
-            debug!("Substitution: {:?}", self.substitution);
+            debug!("Bindings: {} live", self.uf.trail.len());
         }
     }
 
@@ -419,30 +350,6 @@ impl Machine {
     pub fn register_indexed_clause(&mut self, predicate: String, key: Vec<Term>, address: usize) {
         let entry = self.index_table.entry(predicate).or_insert_with(FxHashMap::default);
         entry.entry(key).or_insert_with(Vec::new).push(address);
-    }
-
-    /// Registers a clause for a given predicate.
-    pub fn register_predicate(&mut self, name: String, address: usize) {
-        self.call_gen += 1;
-        let tag = self.head_tag(address);
-        let width = self.head_width(address);
-        let entry = self.predicate_table.entry(name).or_insert_with(|| PredEntry {
-            clauses: Rc::new(Vec::new()),
-            tags: Rc::new(Vec::new()),
-            width: 0,
-        });
-        Rc::make_mut(&mut entry.clauses).push(address);
-        Rc::make_mut(&mut entry.tags).push(tag);
-        entry.width = entry.width.max(width);
-    }
-
-    /// How many argument registers the clause at `addr` consumes, if its
-    /// head is a fused ClauseHead (unknown head forms restore everything).
-    fn head_width(&self, addr: usize) -> usize {
-        match self.code.get(addr) {
-            Some(Instruction::ClauseHead { patterns, .. }) => patterns.len(),
-            _ => usize::MAX,
-        }
     }
 
     /// Unifies two terms.
@@ -500,92 +407,6 @@ impl Machine {
             (_, _) => Err(MachineError::UnificationFailed(String::new())),
         }
     }
-
-    /// Immutable call-cache lookup; returns the resolved target on a hit.
-    #[inline]
-    pub(crate) fn lookup_call_cache(&self, pc: usize) -> Option<CallTarget> {
-        if let Some(Some(slot)) = self.call_cache.get(pc) {
-            if slot.gen == self.call_gen {
-                if let Some(b) = slot.builtin {
-                    return Some(CallTarget::Builtin(b));
-                }
-                return Some(CallTarget::Pred(Rc::clone(&slot.clauses), Rc::clone(&slot.tags), slot.width));
-            }
-        }
-        None
-    }
-
-    /// Cache-miss path: resolves and fills the call site's slot.
-    pub(crate) fn resolve_call_fill(&mut self, pc: usize, predicate: &str) -> CallTarget {
-        let target = self.resolve_call_target(predicate);
-        if pc < self.call_cache.len() {
-            match &target {
-                CallTarget::Builtin(b) => {
-                    self.call_cache[pc] = Some(CallSlot {
-                        gen: self.call_gen,
-                        builtin: Some(*b),
-                        clauses: Rc::new(Vec::new()),
-                        tags: Rc::new(Vec::new()),
-                        width: 0,
-                    });
-                },
-                CallTarget::Pred(clauses, tags, width) => {
-                    self.call_cache[pc] = Some(CallSlot {
-                        gen: self.call_gen,
-                        builtin: None,
-                        clauses: Rc::clone(clauses),
-                        tags: Rc::clone(tags),
-                        width: *width,
-                    });
-                },
-                CallTarget::Err(_) => {},
-            }
-        }
-        target
-    }
-
-    /// Resolves a predicate name to its call target (builtin, user
-    /// predicate, or error) without mutating anything.
-    #[inline]
-    pub(crate) fn resolve_call_target(&self, predicate: &str) -> CallTarget {
-        if let Some(&builtin) = self.builtins.get(predicate) {
-            return CallTarget::Builtin(builtin);
-        }
-        match self.predicate_table.get(predicate) {
-            Some(entry) if !entry.clauses.is_empty() => {
-                CallTarget::Pred(Rc::clone(&entry.clauses), Rc::clone(&entry.tags), entry.width)
-            },
-            Some(_) => CallTarget::Err(MachineError::PredicateClauseNotFound(predicate.to_string())),
-            None => CallTarget::Err(MachineError::PredicateNotFound(predicate.to_string())),
-        }
-    }
-
-    /// Derives the first-argument tag of the clause starting at `addr` by
-    /// peeking at its head code.
-    pub(crate) fn head_tag(&self, addr: usize) -> ClauseTag {
-        let mut i = addr;
-        if let Some(Instruction::EnterClause { .. }) = self.code.get(i) {
-            i += 1;
-        }
-        match self.code.get(i) {
-            Some(Instruction::ClauseHead { patterns, .. }) => match patterns.first() {
-                Some(Term::Compound(f, args)) => ClauseTag::Struct(f.clone(), args.len()),
-                Some(Term::Str(s)) => ClauseTag::Str(s.clone()),
-                Some(Term::Const(n)) => ClauseTag::Const(*n),
-                _ => ClauseTag::Any,
-            },
-            Some(Instruction::GetStr { register: 0, value }) => ClauseTag::Str(Rc::from(value.as_str())),
-            Some(Instruction::GetConst { register: 0, value }) => ClauseTag::Const(*value),
-            Some(Instruction::GetTerm { register: 0, term }) => match term {
-                Term::Compound(f, args) => ClauseTag::Struct(f.clone(), args.len()),
-                Term::Str(s) => ClauseTag::Str(s.clone()),
-                Term::Const(n) => ClauseTag::Const(*n),
-                _ => ClauseTag::Any,
-            },
-            _ => ClauseTag::Any,
-        }
-    }
-
 
     // -----------------------------------------------------------------
     // Trailed state mutation helpers. All reversible machine mutations go
@@ -675,14 +496,13 @@ impl Machine {
 
     /// Creates (or recycles) a choice point capturing the current state and
     /// pushes it onto the choice stack.
-    pub(crate) fn push_choice_point(&mut self, alternatives: Rc<Vec<usize>>, next_alternative: usize) {
-        self.push_choice_point_width(alternatives, next_alternative, usize::MAX)
-    }
-
-    /// `width`-limited variant: only the first `width` registers need to be
-    /// restored on retry (the retry clause reads only its argument
-    /// registers; compiled continuations write registers before reading).
-    pub(crate) fn push_choice_point_width(&mut self, alternatives: Rc<Vec<usize>>, next_alternative: usize, width: usize) {
+    ///
+    /// `width`: how many argument registers the retry needs restored (the
+    /// retry clause reads only its argument registers, and compiled
+    /// continuations write registers before reading them). Pass
+    /// `usize::MAX` when the retry code is unknown (Choice instruction,
+    /// hand-written callers).
+    pub(crate) fn push_choice_point(&mut self, alternatives: Rc<Vec<usize>>, next_alternative: usize, width: usize) {
         let width = width.min(self.registers.len());
         let cp = match self.cp_pool.pop() {
             Some(mut cp) => {
@@ -730,346 +550,6 @@ impl Machine {
         self.change_trail.clear();
         self.uf.trail.clear();
         self.uf.overwrites.clear();
-    }
-
-    /// Evaluates a ground arithmetic term (integers combined with the
-    /// functors +, -, *, /, mod) to an integer. Resolution happens per node
-    /// by reference; no intermediate term trees are built.
-    pub fn eval_arith_term(&mut self, term: &Term) -> Result<i32, MachineError> {
-        Self::eval_arith_ref(&self.uf, term)
-    }
-
-    /// Evaluates a compiled arithmetic expression.
-    fn eval_cexpr(&self, e: &CExpr, fallback: &Term) -> Result<i32, MachineError> {
-        match e {
-            CExpr::Const(n) => Ok(*n),
-            CExpr::Var(off) => {
-                let id = self.var_base + off;
-                match self.uf.binding(id) {
-                    Some(bound) => {
-                        let resolved = self.uf.resolve_ref(bound);
-                        match resolved {
-                            Term::Const(n) => Ok(*n),
-                            other => self.eval_arith_based(other, false),
-                        }
-                    },
-                    None => Err(MachineError::ArithmeticError(
-                        format!("Arguments are not sufficiently instantiated (unbound variable _G{})", id))),
-                }
-            },
-            CExpr::Add(a, b) => Ok(self.eval_cexpr(a, fallback)?.wrapping_add(self.eval_cexpr(b, fallback)?)),
-            CExpr::Sub(a, b) => Ok(self.eval_cexpr(a, fallback)?.wrapping_sub(self.eval_cexpr(b, fallback)?)),
-            CExpr::Mul(a, b) => Ok(self.eval_cexpr(a, fallback)?.wrapping_mul(self.eval_cexpr(b, fallback)?)),
-            CExpr::Div(a, b) => {
-                let d = self.eval_cexpr(b, fallback)?;
-                if d == 0 {
-                    Err(MachineError::ArithmeticError("Division by zero".to_string()))
-                } else {
-                    Ok(self.eval_cexpr(a, fallback)? / d)
-                }
-            },
-            CExpr::Mod(a, b) => {
-                let d = self.eval_cexpr(b, fallback)?;
-                if d == 0 {
-                    Err(MachineError::ArithmeticError("Division by zero".to_string()))
-                } else {
-                    Ok(self.eval_cexpr(a, fallback)?.rem_euclid(d))
-                }
-            },
-            CExpr::Neg(a) => Ok(-self.eval_cexpr(a, fallback)?),
-            CExpr::Opaque => self.eval_arith_based(fallback, true),
-        }
-    }
-
-    /// Evaluates an arithmetic term whose variables are clause-relative
-    /// offsets (as embedded in Compare/IsTerm instructions). `offsets` is
-    /// true while walking instruction terms; once evaluation descends into a
-    /// binding, variable ids are absolute runtime ids.
-    pub(crate) fn eval_arith_based(&self, term: &Term, offsets: bool) -> Result<i32, MachineError> {
-        match term {
-            Term::Const(n) => Ok(*n),
-            Term::Var(v) => {
-                let id = if offsets { self.var_base + v } else { *v };
-                match self.uf.binding(id) {
-                    Some(bound) => {
-                        let resolved = self.uf.resolve_ref(bound);
-                        self.eval_arith_based(resolved, false)
-                    },
-                    None => Err(MachineError::ArithmeticError(
-                        format!("Arguments are not sufficiently instantiated (unbound variable _G{})", id))),
-                }
-            },
-            Term::Compound(op, args) if args.len() == 2 => {
-                let a = self.eval_arith_based(&args[0], offsets)?;
-                let b = self.eval_arith_based(&args[1], offsets)?;
-                match &**op {
-                    "+" => Ok(a + b),
-                    "-" => Ok(a - b),
-                    "*" => Ok(a * b),
-                    "/" => {
-                        if b == 0 {
-                            Err(MachineError::ArithmeticError("Division by zero".to_string()))
-                        } else {
-                            Ok(a / b)
-                        }
-                    },
-                    "mod" => {
-                        if b == 0 {
-                            Err(MachineError::ArithmeticError("Division by zero".to_string()))
-                        } else {
-                            Ok(a.rem_euclid(b))
-                        }
-                    },
-                    other => Err(MachineError::ArithmeticError(
-                        format!("Unknown arithmetic functor: {}", other))),
-                }
-            },
-            Term::Compound(op, args) if args.len() == 1 && &**op == "-" => {
-                Ok(-self.eval_arith_based(&args[0], offsets)?)
-            },
-            other => Err(MachineError::ArithmeticError(
-                format!("Not an arithmetic term: {:?}", other))),
-        }
-    }
-
-    /// Executes a Compare instruction: zero-allocation arithmetic comparison.
-    pub fn execute_compare(&mut self, op: CmpOp, lhs: &Term, rhs: &Term) -> Result<(), MachineError> {
-        let a = self.eval_arith_based(lhs, true)?;
-        let b = self.eval_arith_based(rhs, true)?;
-        if op.holds(a, b) {
-            Ok(())
-        } else {
-            Err(MachineError::ComparisonFailed(String::new()))
-        }
-    }
-
-    /// Executes an IsTerm instruction: evaluates `expr` and unifies `target`
-    /// with the resulting constant.
-    pub fn execute_is_term(&mut self, target: &Term, expr: &Term) -> Result<(), MachineError> {
-        let value = self.eval_arith_based(expr, true)?;
-        // The common target is a clause variable: bind it directly.
-        if let Term::Var(off) = target {
-            let id = self.var_base + off;
-            match self.uf.binding(id) {
-                None => return self.uf.bind_owned(id, Term::Const(value)),
-                Some(bound) => {
-                    let bound = bound.clone();
-                    return self.unify(&bound, &Term::Const(value));
-                },
-            }
-        }
-        let renamed = self.rename_term(target);
-        self.unify(&renamed, &Term::Const(value))
-    }
-
-    fn eval_arith_ref(uf: &UnionFind, term: &Term) -> Result<i32, MachineError> {
-        let t = uf.resolve_ref(term);
-        match t {
-            Term::Const(n) => Ok(*n),
-            Term::Var(v) => Err(MachineError::ArithmeticError(
-                format!("Arguments are not sufficiently instantiated (unbound variable _G{})", v))),
-            Term::Compound(op, args) if args.len() == 2 => {
-                let a = Self::eval_arith_ref(uf, &args[0])?;
-                let b = Self::eval_arith_ref(uf, &args[1])?;
-                match &**op {
-                    "+" => Ok(a + b),
-                    "-" => Ok(a - b),
-                    "*" => Ok(a * b),
-                    "/" => {
-                        if b == 0 {
-                            Err(MachineError::ArithmeticError("Division by zero".to_string()))
-                        } else {
-                            Ok(a / b)
-                        }
-                    },
-                    "mod" => {
-                        if b == 0 {
-                            Err(MachineError::ArithmeticError("Division by zero".to_string()))
-                        } else {
-                            Ok(a.rem_euclid(b))
-                        }
-                    },
-                    other => Err(MachineError::ArithmeticError(
-                        format!("Unknown arithmetic functor: {}", other))),
-                }
-            },
-            Term::Compound(op, args) if args.len() == 1 && &**op == "-" => {
-                Ok(-Self::eval_arith_ref(uf, &args[0])?)
-            },
-            other => Err(MachineError::ArithmeticError(
-                format!("Not an arithmetic term: {:?}", other))),
-        }
-    }
-
-    /// Built–in predicate: `is/2`. Register 0 holds the result term (usually a
-    /// variable), register 1 holds the arithmetic expression to evaluate.
-    pub fn builtin_is(&mut self) -> Result<(), MachineError> {
-        let value = {
-            let expr = self.registers.get(1)
-                .and_then(|opt| opt.as_ref())
-                .ok_or(MachineError::UninitializedRegister(1))?;
-            Self::eval_arith_ref(&self.uf, expr)?
-        };
-        let target = self.registers.get(0)
-            .and_then(|opt| opt.clone())
-            .ok_or(MachineError::UninitializedRegister(0))?;
-        self.unify(&target, &Term::Const(value))
-    }
-
-    fn compare_args(&mut self) -> Result<(i32, i32), MachineError> {
-        let left = self.registers.get(0)
-            .and_then(|opt| opt.as_ref())
-            .ok_or(MachineError::UninitializedRegister(0))?;
-        let a = Self::eval_arith_ref(&self.uf, left)?;
-        let right = self.registers.get(1)
-            .and_then(|opt| opt.as_ref())
-            .ok_or(MachineError::UninitializedRegister(1))?;
-        let b = Self::eval_arith_ref(&self.uf, right)?;
-        Ok((a, b))
-    }
-
-    fn comparison(&mut self, holds: impl Fn(i32, i32) -> bool) -> Result<(), MachineError> {
-        let (a, b) = self.compare_args()?;
-        if holds(a, b) {
-            Ok(())
-        } else {
-            // Comparison failure is control flow; keep it allocation-free.
-            Err(MachineError::ComparisonFailed(String::new()))
-        }
-    }
-
-    pub fn builtin_lt(&mut self) -> Result<(), MachineError> { self.comparison(|a, b| a < b) }
-    pub fn builtin_gt(&mut self) -> Result<(), MachineError> { self.comparison(|a, b| a > b) }
-    pub fn builtin_le(&mut self) -> Result<(), MachineError> { self.comparison(|a, b| a <= b) }
-    pub fn builtin_ge(&mut self) -> Result<(), MachineError> { self.comparison(|a, b| a >= b) }
-    pub fn builtin_arith_eq(&mut self) -> Result<(), MachineError> { self.comparison(|a, b| a == b) }
-    pub fn builtin_arith_neq(&mut self) -> Result<(), MachineError> { self.comparison(|a, b| a != b) }
-
-    /// Formats a (deep-resolved) term in Prolog surface syntax: lists print as
-    /// `[a, b|T]`, the binary `-` compound as `a-b`, unbound variables as `_Gn`.
-    pub fn format_prolog_term(term: &Term) -> String {
-        match term {
-            Term::Const(n) => format!("{}", n),
-            Term::Str(s) => s.to_string(),
-            Term::Var(id) => format!("_G{}", id),
-            Term::Compound(f, args) if &**f == "." && args.len() == 2 => {
-                let mut items = Vec::new();
-                let mut tail = term;
-                loop {
-                    match tail {
-                        Term::Compound(f, args) if &**f == "." && args.len() == 2 => {
-                            items.push(Self::format_prolog_term(&args[0]));
-                            tail = &args[1];
-                        },
-                        Term::Str(s) if &**s == "[]" => {
-                            return format!("[{}]", items.join(", "));
-                        },
-                        other => {
-                            return format!("[{}|{}]", items.join(", "), Self::format_prolog_term(other));
-                        },
-                    }
-                }
-            },
-            Term::Compound(f, args) if &**f == "-" && args.len() == 2 => {
-                format!("{}-{}",
-                    Self::format_prolog_term(&args[0]),
-                    Self::format_prolog_term(&args[1]))
-            },
-            Term::Compound(f, args) => {
-                let rendered: Vec<String> = args.iter().map(Self::format_prolog_term).collect();
-                format!("{}({})", f, rendered.join(", "))
-            },
-            other => format!("{}", other),
-        }
-    }
-
-    /// Built–in predicate: halt.
-    /// When called, it stops execution by setting the program counter
-    /// to the end of the code.
-    pub fn builtin_halt(&mut self) -> Result<(), MachineError> {
-        self.pc = self.code.len();
-        Ok(())
-    }
-
-    /// Built–in predicate: prints the machine registers.
-    pub fn builtin_print(&mut self) -> Result<(), MachineError> {
-        println!("--- Machine Registers ---");
-        for (i, reg) in self.registers.iter().enumerate() {
-            if let Some(term) = reg {
-                match term {
-                    Term::Var(id) => {
-                        let name = self.variable_names.get(id).cloned().unwrap_or_default();
-                        println!("Reg {:>3}: Var({}) \"{}\"", i, id, name);
-                    }
-                    _ => println!("Reg {:>3}: {:?}", i, term),
-                }
-            }
-        }
-        println!("-------------------------");
-        Ok(())
-    }
-
-    /// Built–in predicate: prints the current substitution (the union–find
-    /// bindings, falling back to the legacy substitution map).
-    pub fn builtin_print_subst(&mut self) -> Result<(), MachineError> {
-        println!("--- Current Substitution ---");
-        let mut bindings: Vec<(usize, Term)> = self.uf.bindings.iter()
-            .enumerate()
-            .filter_map(|(k, v)| v.as_ref().map(|t| (k, t.clone())))
-            .collect();
-        for (k, v) in &self.substitution {
-            if self.uf.binding(*k).is_none() {
-                bindings.push((*k, v.clone()));
-            }
-        }
-        bindings.sort_by_key(|(k, _)| *k);
-        if bindings.is_empty() {
-            println!("(no bindings)");
-        } else {
-            for (var_id, term) in &bindings {
-                let var_name = self.variable_names.get(var_id).cloned().unwrap_or_default();
-                println!("Variable {} (id {}) = {:?}", 
-                    if var_name.is_empty() { format!("_{}", var_id) } else { var_name },
-                    var_id,
-                    term);
-            }
-        }
-        println!("----------------------------");
-        Ok(())
-    }
-
-    /// Built–in predicate: writes a term from register 0.
-    /// **Changed:** If the term is a compound with functor "-" and two arguments,
-    /// print it in the format "arg0-arg1".
-    pub fn builtin_write(&mut self) -> Result<(), MachineError> {
-        if let Some(Some(term)) = self.registers.get(0) {
-            // Deep-resolve so variables nested inside compound terms (e.g.
-            // list elements) print as their bound values.
-            let term = term.clone();
-            let resolved = self.uf.resolve_deep(&term);
-            print!("{}", Self::format_prolog_term(&resolved));
-            use std::io::{self, Write};
-            io::stdout().flush().unwrap();
-        }
-        Ok(())
-    }
-
-    /// Built–in predicate: outputs a newline.
-    pub fn builtin_nl(&mut self) -> Result<(), MachineError> {
-        println!();
-        Ok(())
-    }
-
-    /// Built–in predicate for equality (unification).
-    /// Assumes that the left argument is in register 0 and the right argument is in register 1.
-    pub fn builtin_eq(&mut self) -> Result<(), MachineError> {
-        let term1 = self.registers.get(0)
-            .and_then(|opt| opt.clone())
-            .ok_or(MachineError::UninitializedRegister(0))?;
-        let term2 = self.registers.get(1)
-            .and_then(|opt| opt.clone())
-            .ok_or(MachineError::UninitializedRegister(1))?;
-        self.unify(&term1, &term2)
     }
 
     /// Executes one instruction.
@@ -1134,7 +614,8 @@ impl Machine {
                         Some(entry) if !entry.clauses.is_empty() => {
                             let clauses = Rc::clone(&entry.clauses);
                             let tags = Rc::clone(&entry.tags);
-                            self.call_user_predicate(clauses, tags)
+                            let width = entry.width;
+                            self.call_user_predicate(clauses, tags, width)
                         },
                         Some(_) => Err(MachineError::PredicateClauseNotFound(predicate.clone())),
                         None => Err(MachineError::PredicateNotFound(predicate.clone())),
@@ -1264,31 +745,14 @@ impl Machine {
                 }
             },
             Instruction::ClauseHead { nvars, patterns } => {
-                // Fused head: enter the activation, then pattern-unify each
-                // argument register. One Rc bump shares the pattern list.
+                // One Rc bump shares the pattern list; the borrow on
+                // self.code ends there.
                 let nvars = *nvars;
                 let patterns = Rc::clone(patterns);
-                self.var_base_stack.push(self.var_base);
-                self.var_base = self.next_var;
-                self.next_var += nvars;
-                for (i, pattern) in patterns.iter().enumerate() {
-                    match self.registers.get(i) {
-                        Some(Some(existing)) => {
-                            let existing = existing.clone();
-                            self.unify_pattern(pattern, &existing)?;
-                        },
-                        Some(None) => {
-                            let built = self.rename_term(pattern);
-                            self.set_register(i, Some(built))?;
-                        },
-                        None => return Err(MachineError::RegisterOutOfBounds(i)),
-                    }
-                }
-                Ok(())
+                self.execute_clause_head(nvars, &patterns)
             },
             Instruction::CallArgs { predicate, args } => {
-                // Fused call: resolve the target (cached per call site) and
-                // share the args, then materialize and dispatch.
+                // Fused call, with per-call-site target caching.
                 let args = Rc::clone(args);
                 let target = match self.lookup_call_cache(pc) {
                     Some(t) => t,
@@ -1297,21 +761,11 @@ impl Machine {
                         self.resolve_call_fill(pc, &owned)
                     },
                 };
-                for (i, arg) in args.iter().enumerate() {
-                    let value = match arg {
-                        Term::Var(off) => Term::Var(self.var_base + off),
-                        arg @ Term::Compound(_, _) => self.rename_term(arg),
-                        other => other.clone(),
-                    };
-                    self.set_register(i, Some(value))?;
-                }
-                match target {
-                    CallTarget::Builtin(b) => b(self),
-                    CallTarget::Pred(clauses, tags, width) => self.call_user_predicate_width(clauses, tags, width),
-                    CallTarget::Err(e) => Err(e),
-                }
+                self.materialize_args(&args)?;
+                self.dispatch_target(target, false)
             },
             Instruction::TailCallArgs { predicate, args } => {
+                // As CallArgs, but ends this activation and pushes no frame.
                 let args = Rc::clone(args);
                 let target = match self.lookup_call_cache(pc) {
                     Some(t) => t,
@@ -1320,50 +774,11 @@ impl Machine {
                         self.resolve_call_fill(pc, &owned)
                     },
                 };
-                for (i, arg) in args.iter().enumerate() {
-                    let value = match arg {
-                        Term::Var(off) => Term::Var(self.var_base + off),
-                        arg @ Term::Compound(_, _) => self.rename_term(arg),
-                        other => other.clone(),
-                    };
-                    self.set_register(i, Some(value))?;
-                }
+                self.materialize_args(&args)?;
                 self.leave_clause();
-                match target {
-                    CallTarget::Builtin(b) => b(self),
-                    CallTarget::Pred(clauses, tags, width) => self.tail_transfer_width(clauses, tags, width),
-                    CallTarget::Err(e) => Err(e),
-                }
+                self.dispatch_target(target, true)
             },
             Instruction::Halt => Ok(()),
-        }
-    }
-
-    /// Evaluates an arithmetic expression over the registers, resolving
-    /// bound variables through the union–find.
-    fn eval_register_expr(&self, expr: &crate::machine::arithmetic::Expression) -> Result<i32, MachineError> {
-        use crate::machine::arithmetic::Expression;
-        match expr {
-            Expression::Const(n) => Ok(*n),
-            Expression::Var(idx) => {
-                let term = self.registers.get(*idx)
-                    .and_then(|opt| opt.as_ref())
-                    .ok_or(MachineError::UninitializedRegister(*idx))?;
-                match self.uf.resolve_ref(term) {
-                    Term::Const(v) => Ok(*v),
-                    _ => Err(MachineError::UninitializedRegister(*idx)),
-                }
-            },
-            Expression::Add(a, b) => Ok(self.eval_register_expr(a)? + self.eval_register_expr(b)?),
-            Expression::Sub(a, b) => Ok(self.eval_register_expr(a)? - self.eval_register_expr(b)?),
-            Expression::Mul(a, b) => Ok(self.eval_register_expr(a)? * self.eval_register_expr(b)?),
-            Expression::Div(a, b) => {
-                let d = self.eval_register_expr(b)?;
-                if d == 0 {
-                    return Err(MachineError::ArithmeticError("Division by zero".to_string()));
-                }
-                Ok(self.eval_register_expr(a)? / d)
-            },
         }
     }
 

@@ -13,7 +13,7 @@ mod tests {
         assert_eq!(machine.registers.len(), 5);
         assert_eq!(machine.code, code);
         assert_eq!(machine.pc, 0);
-        assert!(machine.substitution.is_empty());
+        assert!(machine.uf.is_unbound_everywhere());
         assert!(machine.control_stack.is_empty());
         assert!(machine.choice_stack.is_empty());
         assert!(machine.environment_stack.is_empty());
@@ -100,8 +100,8 @@ mod tests {
     #[test]
     fn test_builtin_print_subst() {
         let mut machine = Machine::new(1, vec![]);
-        // Set a substitution and variable name.
-        machine.substitution.insert(0, Term::Const(42));
+        // Bind a variable and give it a name.
+        machine.uf.bind(0, &Term::Const(42)).unwrap();
         machine.variable_names.insert(0, "X".to_string());
         // Calling builtin_print_subst should succeed (output not captured).
         machine.builtin_print_subst().expect("builtin_print_subst should succeed");
