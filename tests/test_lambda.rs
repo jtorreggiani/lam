@@ -130,30 +130,30 @@ mod tests {
     // Substitution inside a Constraint term.
     #[test]
     fn test_substitute_constraint() {
-        let t = Term::Constraint("eq".to_string(), vec![var(2), const_term(50)]);
+        let t = Term::Constraint("eq".into(), vec![var(2), const_term(50)].into());
         let replacement = const_term(999);
         let result = substitute(&t, 2, &replacement);
-        let expected = Term::Constraint("eq".to_string(), vec![replacement.clone(), const_term(50)]);
+        let expected = Term::Constraint("eq".into(), vec![replacement.clone(), const_term(50)].into());
         assert_eq!(result, expected);
     }
 
     // Substitution inside a Modal term.
     #[test]
     fn test_substitute_modal() {
-        let t = Term::Modal("necessarily".to_string(), Box::new(var(4)));
+        let t = Term::Modal("necessarily".into(), Box::new(var(4)));
         let replacement = const_term(777);
         let result = substitute(&t, 4, &replacement);
-        let expected = Term::Modal("necessarily".to_string(), Box::new(replacement.clone()));
+        let expected = Term::Modal("necessarily".into(), Box::new(replacement.clone()));
         assert_eq!(result, expected);
     }
 
     // Substitution inside a Temporal term.
     #[test]
     fn test_substitute_temporal() {
-        let t = Term::Temporal("always".to_string(), Box::new(var(5)));
+        let t = Term::Temporal("always".into(), Box::new(var(5)));
         let replacement = const_term(888);
         let result = substitute(&t, 5, &replacement);
-        let expected = Term::Temporal("always".to_string(), Box::new(replacement.clone()));
+        let expected = Term::Temporal("always".into(), Box::new(replacement.clone()));
         assert_eq!(result, expected);
     }
 
@@ -214,9 +214,9 @@ mod tests {
     #[test]
     fn test_beta_reduce_wrapper_types() {
         let t_prob = Term::Prob(Box::new(app(lambda(0, var(0)), const_term(7))));
-        let t_constraint = Term::Constraint("eq".to_string(), vec![app(lambda(0, var(0)), const_term(8))]);
-        let t_modal = Term::Modal("possibly".to_string(), Box::new(app(lambda(0, var(0)), const_term(9))));
-        let t_temporal = Term::Temporal("sometime".to_string(), Box::new(app(lambda(0, var(0)), const_term(10))));
+        let t_constraint = Term::Constraint("eq".into(), vec![app(lambda(0, var(0)), const_term(8))].into());
+        let t_modal = Term::Modal("possibly".into(), Box::new(app(lambda(0, var(0)), const_term(9))));
+        let t_temporal = Term::Temporal("sometime".into(), Box::new(app(lambda(0, var(0)), const_term(10))));
         let t_higher = Term::HigherOrder(Box::new(app(lambda(0, var(0)), const_term(11))));
 
         let res_prob = beta_reduce(&t_prob);
@@ -227,9 +227,9 @@ mod tests {
 
         // Each (λ0. var(0)) applied to a constant should reduce to the constant.
         assert_eq!(res_prob, Term::Prob(Box::new(const_term(7))));
-        assert_eq!(res_constraint, Term::Constraint("eq".to_string(), vec![const_term(8)]));
-        assert_eq!(res_modal, Term::Modal("possibly".to_string(), Box::new(const_term(9))));
-        assert_eq!(res_temporal, Term::Temporal("sometime".to_string(), Box::new(const_term(10))));
+        assert_eq!(res_constraint, Term::Constraint("eq".into(), vec![const_term(8)].into()));
+        assert_eq!(res_modal, Term::Modal("possibly".into(), Box::new(const_term(9))));
+        assert_eq!(res_temporal, Term::Temporal("sometime".into(), Box::new(const_term(10))));
         assert_eq!(res_higher, Term::HigherOrder(Box::new(const_term(11))));
     }
 }

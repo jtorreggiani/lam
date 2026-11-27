@@ -24,12 +24,15 @@ pub enum Term {
     App(Box<Term>, Box<Term>),
     /// A probabilistic term.
     Prob(Box<Term>),
-    /// A constraint with a name and arguments.
-    Constraint(String, Vec<Term>),
-    /// A modal term.
-    Modal(String, Box<Term>),
-    /// A temporal term.
-    Temporal(String, Box<Term>),
+    /// A constraint with a name and arguments. (Reserved; not executed by
+    /// the machine. Rc-typed so this variant does not inflate Term's size —
+    /// every register write and binding copies a Term, so the largest
+    /// variant sets the cost of all of them.)
+    Constraint(Rc<str>, Rc<[Term]>),
+    /// A modal term. (Reserved.)
+    Modal(Rc<str>, Box<Term>),
+    /// A temporal term. (Reserved.)
+    Temporal(Rc<str>, Box<Term>),
     /// A higher–order term.
     HigherOrder(Box<Term>),
     /// A string constant.
