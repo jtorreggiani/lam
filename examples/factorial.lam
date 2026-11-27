@@ -1,31 +1,17 @@
+ASSERT_CLAUSE "factorial/2", 9
 ASSERT_CLAUSE "factorial/2", 11
-ASSERT_CLAUSE "factorial/2", 15
-PUT_CONST R0, 10
-PUT_VAR   R1, 0, "F"
-CALL      "factorial/2"
+CALL_ARGS "factorial/2", 10, V0
 PUT_STR   R0, "F = "
 CALL      "write"
 PUT_VAR   R0, 0, "F"
 CALL      "write"
 CALL      "nl"
 HALT
-ENTER_CLAUSE 0
-GET_CONST R0, 0
-GET_CONST R1, 1
+CLAUSE_HEAD 0, 0, 1
 PROCEED
-ENTER_CLAUSE 4
-GET_VAR   R0, 0, "N"
-GET_VAR   R1, 1, "F"
-PUT_VAR   R0, 0, "N"
-PUT_CONST R1, 0
-CALL      ">"
-PUT_VAR   R0, 2, "N1"
-PUT_TERM  R1, "-"(V0, 1)
-CALL      "is"
-PUT_VAR   R0, 2, "N1"
-PUT_VAR   R1, 3, "F1"
-CALL      "factorial/2"
-PUT_VAR   R0, 1, "F"
-PUT_TERM  R1, "*"(V0, V3)
-CALL      "is"
+CLAUSE_HEAD 4, V0, V1
+COMPARE   ">", V0, 0
+IS_TERM   V2, "-"(V0, 1)
+CALL_ARGS "factorial/2", V2, V3
+IS_TERM   V1, "*"(V0, V3)
 PROCEED

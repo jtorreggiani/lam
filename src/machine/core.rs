@@ -11,6 +11,7 @@ use rustc_hash::FxBuildHasher;
 pub type FxHashMap<K, V> = HashMap<K, V, FxBuildHasher>;
 
 use crate::machine::choice_point::ChoicePoint;
+use crate::machine::instruction::CmpOp;
 use crate::machine::error_handling::MachineError;
 use crate::machine::frame::Frame;
 use crate::machine::instruction::Instruction;
@@ -20,28 +21,125 @@ use crate::machine::unification::UnionFind;
 /// The built–in predicate function type.
 pub type BuiltinPredicate = fn(&mut Machine) -> Result<(), MachineError>;
 
+/// A compiled arithmetic expression: `Compare`/`IsTerm` operands are
+/// translated into this form at load time so evaluation performs no functor
+/// string matching and no term-tree walking.
+#[derive(Debug, Clone)]
+pub(crate) enum CExpr {
+    Const(i32),
+    /// Clause-relative variable offset.
+    Var(usize),
+    Add(Box<CExpr>, Box<CExpr>),
+    Sub(Box<CExpr>, Box<CExpr>),
+    Mul(Box<CExpr>, Box<CExpr>),
+    Div(Box<CExpr>, Box<CExpr>),
+    Mod(Box<CExpr>, Box<CExpr>),
+    Neg(Box<CExpr>),
+    /// Shape not recognized at load time: evaluate the original term.
+    Opaque,
+}
+
+/// Per-pc compiled arithmetic for Compare / IsTerm instructions.
+#[derive(Debug, Clone)]
+pub(crate) enum ArithSlot {
+    Cmp(CExpr, CExpr),
+    Is(CExpr),
+}
+
+fn compile_cexpr(term: &Term) -> CExpr {
+    match term {
+        Term::Const(n) => CExpr::Const(*n),
+        Term::Var(off) => CExpr::Var(*off),
+        Term::Compound(op, args) if args.len() == 2 => {
+            let a = Box::new(compile_cexpr(&args[0]));
+            let b = Box::new(compile_cexpr(&args[1]));
+            match &**op {
+                "+" => CExpr::Add(a, b),
+                "-" => CExpr::Sub(a, b),
+                "*" => CExpr::Mul(a, b),
+                "/" => CExpr::Div(a, b),
+                "mod" => CExpr::Mod(a, b),
+                _ => CExpr::Opaque,
+            }
+        },
+        Term::Compound(op, args) if args.len() == 1 && &**op == "-" => {
+            CExpr::Neg(Box::new(compile_cexpr(&args[0])))
+        },
+        _ => CExpr::Opaque,
+    }
+}
+
+/// Resolved destination of a call instruction.
+pub(crate) enum CallTarget {
+    Builtin(BuiltinPredicate),
+    Pred(Rc<Vec<usize>>, Rc<Vec<ClauseTag>>, usize),
+    Err(MachineError),
+}
+
+/// Cached call resolution for one call site, valid while `call_gen` matches.
+#[derive(Debug)]
+pub(crate) struct CallSlot {
+    pub gen: u64,
+    pub builtin: Option<BuiltinPredicate>,
+    pub clauses: Rc<Vec<usize>>,
+    pub tags: Rc<Vec<ClauseTag>>,
+    pub width: usize,
+}
+
+/// A predicate's clauses plus their first-argument index tags.
+#[derive(Debug, Clone)]
+pub struct PredEntry {
+    /// Clause addresses in source order (shared with choice points).
+    pub clauses: Rc<Vec<usize>>,
+    /// First-argument tag per clause, aligned with `clauses`.
+    pub tags: Rc<Vec<ClauseTag>>,
+    /// Number of argument registers a retry needs restored: the maximum
+    /// head arity across clauses (usize::MAX when a clause's head form is
+    /// not a fused ClauseHead, i.e. unknown).
+    pub width: usize,
+}
+
+/// Shape of a clause head's first argument, used for first-argument
+/// indexing: a call whose first argument cannot match a clause's tag skips
+/// that clause without attempting head unification. `Any` matches everything
+/// (variable heads, zero-arity predicates, unrecognized layouts).
+#[derive(Debug, Clone, PartialEq)]
+pub enum ClauseTag {
+    Any,
+    Str(std::rc::Rc<str>),
+    Const(i32),
+    Struct(std::rc::Rc<str>, usize),
+}
+
+impl ClauseTag {
+    /// Whether a clause with this tag can match the given (resolved) first
+    /// call argument. `None` means the argument is unbound or absent.
+    #[inline]
+    pub fn matches(&self, arg: Option<&Term>) -> bool {
+        match (self, arg) {
+            (ClauseTag::Any, _) => true,
+            (_, None) => true,
+            (_, Some(Term::Var(_))) => true,
+            (ClauseTag::Str(s), Some(Term::Str(t))) => s == t,
+            (ClauseTag::Const(n), Some(Term::Const(m))) => n == m,
+            (ClauseTag::Struct(f, a), Some(Term::Compound(g, args))) => f == g && *a == args.len(),
+            _ => false,
+        }
+    }
+}
+
 /// A reversible mutation of machine state, recorded on the change trail while
 /// at least one choice point exists. Backtracking undoes entries in reverse
 /// order, which restores registers, the control stack, the environment stack,
 /// and the variable-base bookkeeping without ever snapshotting them.
 #[derive(Debug)]
 pub enum Change {
-    /// A register was overwritten (old contents moved here, not cloned).
-    RegWrite { idx: usize, old: Option<Term> },
-    /// A frame was pushed onto the control stack.
-    FramePushed,
-    /// A frame was popped off the control stack.
-    FramePopped { frame: Frame },
     /// An environment was pushed.
     EnvPushed,
     /// An environment was popped (moved here).
     EnvPopped { env: Vec<Option<Term>> },
     /// A slot of the top environment was overwritten.
     LocalWrite { index: usize, old: Option<Term> },
-    /// EnterClause ran: base pushed, var_base/next_var advanced.
-    EnteredClause,
-    /// A clause activation ended (Proceed/TailCall): base popped.
-    LeftClause { old_var_base: usize },
 }
 
 /// The LAM abstract machine.
@@ -58,8 +156,9 @@ pub struct Machine {
     /// Control stack for call/return.
     pub control_stack: Vec<Frame>,
     /// Predicate table mapping names to clause addresses. The clause list is
-    /// reference-counted so choice points can share it without allocating.
-    pub predicate_table: FxHashMap<String, Rc<Vec<usize>>>,
+    /// reference-counted so choice points can share it without allocating;
+    /// first-argument tags are kept alongside, computed on registration.
+    pub predicate_table: FxHashMap<String, PredEntry>,
     /// Choice stack for backtracking (each choice point is boxed).
     pub choice_stack: Vec<Box<ChoicePoint>>,
     /// Environment stack.
@@ -73,6 +172,16 @@ pub struct Machine {
     /// Change trail for backtracking (see [`Change`]). Only written while a
     /// choice point exists; cleared whenever the choice stack empties.
     pub change_trail: Vec<Change>,
+    /// Compiled arithmetic per pc (see [`ArithSlot`]); built at load time.
+    pub(crate) arith_cache: Vec<Option<ArithSlot>>,
+    /// Lazily-filled per-pc call resolution cache (CallArgs/TailCallArgs).
+    pub(crate) call_cache: Vec<Option<CallSlot>>,
+    /// Bumped whenever the predicate table changes; invalidates `call_cache`.
+    pub(crate) call_gen: u64,
+    /// Recycled choice-point boxes. `clone_from` into a pooled box reuses
+    /// its vector capacities, so steady-state choice point creation does not
+    /// allocate.
+    pub cp_pool: Vec<Box<ChoicePoint>>,
     /// Current clause-activation variable base (0 at top level).
     pub var_base: usize,
     /// Saved variable bases of enclosing clause activations.
@@ -96,6 +205,18 @@ impl Machine {
         // Fresh variables allocated at runtime must not collide with any
         // variable id mentioned statically in the program.
         let next_var = Self::max_var_used(&code).map_or(0, |v| v + 1);
+        // Canonicalize functor/string handles across the whole program so
+        // structural comparisons hit the Rc pointer-equality fast paths.
+        let mut code = code;
+        Self::intern_code_terms(&mut code);
+        let arith_cache: Vec<Option<ArithSlot>> = code.iter().map(|instr| match instr {
+            Instruction::Compare { lhs, rhs, .. } => {
+                Some(ArithSlot::Cmp(compile_cexpr(lhs), compile_cexpr(rhs)))
+            },
+            Instruction::IsTerm { expr, .. } => Some(ArithSlot::Is(compile_cexpr(expr))),
+            _ => None,
+        }).collect();
+        let call_cache: Vec<Option<CallSlot>> = (0..code.len()).map(|_| None).collect();
         let mut machine = Self {
             registers: vec![None; num_registers],
             code,
@@ -109,6 +230,10 @@ impl Machine {
             variable_names: FxHashMap::default(),
             uf: UnionFind::new(),
             change_trail: Vec::new(),
+            arith_cache,
+            call_cache,
+            call_gen: 1,
+            cp_pool: Vec::new(),
             var_base: 0,
             var_base_stack: Vec::new(),
             next_var,
@@ -132,6 +257,55 @@ impl Machine {
         machine.builtins.insert("=:=".to_string(), Machine::builtin_arith_eq);
         machine.builtins.insert("=\\=".to_string(), Machine::builtin_arith_neq);
         machine
+    }
+
+    /// Replaces every functor and string constant inside instruction-embedded
+    /// terms with a canonical shared `Rc<str>`, so that patterns and the data
+    /// built from them compare by pointer.
+    fn intern_code_terms(code: &mut [Instruction]) {
+        let mut pool: HashMap<Rc<str>, Rc<str>> = HashMap::new();
+        fn canon(pool: &mut HashMap<Rc<str>, Rc<str>>, s: &Rc<str>) -> Rc<str> {
+            if let Some(c) = pool.get(s) {
+                return Rc::clone(c);
+            }
+            pool.insert(Rc::clone(s), Rc::clone(s));
+            Rc::clone(s)
+        }
+        fn intern(pool: &mut HashMap<Rc<str>, Rc<str>>, t: &Term) -> Term {
+            match t {
+                Term::Compound(f, args) => Term::Compound(
+                    canon(pool, f),
+                    args.iter().map(|a| intern(pool, a)).collect(),
+                ),
+                Term::Str(s) => Term::Str(canon(pool, s)),
+                other => other.clone(),
+            }
+        }
+        for instr in code.iter_mut() {
+            match instr {
+                Instruction::PutTerm { term, .. }
+                | Instruction::GetTerm { term, .. }
+                | Instruction::SetLocal { value: term, .. } => {
+                    *term = intern(&mut pool, term);
+                },
+                Instruction::Compare { lhs, rhs, .. } => {
+                    *lhs = intern(&mut pool, lhs);
+                    *rhs = intern(&mut pool, rhs);
+                },
+                Instruction::IsTerm { target, expr } => {
+                    *target = intern(&mut pool, target);
+                    *expr = intern(&mut pool, expr);
+                },
+                Instruction::ClauseHead { patterns, .. } => {
+                    *patterns = patterns.iter().map(|p| intern(&mut pool, p)).collect();
+                },
+                Instruction::CallArgs { args, .. }
+                | Instruction::TailCallArgs { args, .. } => {
+                    *args = args.iter().map(|a| intern(&mut pool, a)).collect();
+                },
+                _ => {},
+            }
+        }
     }
 
     /// Returns the highest register index referenced anywhere in `code`, if any.
@@ -188,6 +362,21 @@ impl Machine {
                 Instruction::PutTerm { term, .. }
                 | Instruction::GetTerm { term, .. }
                 | Instruction::SetLocal { value: term, .. } => note(max_var_in_term(term)),
+                Instruction::Compare { lhs, rhs, .. } => {
+                    note(max_var_in_term(lhs));
+                    note(max_var_in_term(rhs));
+                },
+                Instruction::IsTerm { target, expr } => {
+                    note(max_var_in_term(target));
+                    note(max_var_in_term(expr));
+                },
+                Instruction::ClauseHead { patterns, .. } => {
+                    for p in patterns.iter() { note(max_var_in_term(p)); }
+                },
+                Instruction::CallArgs { args, .. }
+                | Instruction::TailCallArgs { args, .. } => {
+                    for a in args.iter() { note(max_var_in_term(a)); }
+                },
                 _ => {},
             }
         }
@@ -234,8 +423,26 @@ impl Machine {
 
     /// Registers a clause for a given predicate.
     pub fn register_predicate(&mut self, name: String, address: usize) {
-        let entry = self.predicate_table.entry(name).or_insert_with(|| Rc::new(Vec::new()));
-        Rc::make_mut(entry).push(address);
+        self.call_gen += 1;
+        let tag = self.head_tag(address);
+        let width = self.head_width(address);
+        let entry = self.predicate_table.entry(name).or_insert_with(|| PredEntry {
+            clauses: Rc::new(Vec::new()),
+            tags: Rc::new(Vec::new()),
+            width: 0,
+        });
+        Rc::make_mut(&mut entry.clauses).push(address);
+        Rc::make_mut(&mut entry.tags).push(tag);
+        entry.width = entry.width.max(width);
+    }
+
+    /// How many argument registers the clause at `addr` consumes, if its
+    /// head is a fused ClauseHead (unknown head forms restore everything).
+    fn head_width(&self, addr: usize) -> usize {
+        match self.code.get(addr) {
+            Some(Instruction::ClauseHead { patterns, .. }) => patterns.len(),
+            _ => usize::MAX,
+        }
     }
 
     /// Unifies two terms.
@@ -279,7 +486,10 @@ impl Machine {
                 }
             },
             (Term::Compound(f1, args1), Term::Compound(f2, args2)) => {
-                if f1 != f2 || args1.len() != args2.len() {
+                // Pointer identity first: shared functor handles are common.
+                if args1.len() != args2.len()
+                    || !(Rc::ptr_eq(f1, f2) || f1 == f2)
+                {
                     return Err(MachineError::UnificationFailed(String::new()));
                 }
                 for (a, b) in args1.iter().zip(args2.iter()) {
@@ -290,6 +500,92 @@ impl Machine {
             (_, _) => Err(MachineError::UnificationFailed(String::new())),
         }
     }
+
+    /// Immutable call-cache lookup; returns the resolved target on a hit.
+    #[inline]
+    pub(crate) fn lookup_call_cache(&self, pc: usize) -> Option<CallTarget> {
+        if let Some(Some(slot)) = self.call_cache.get(pc) {
+            if slot.gen == self.call_gen {
+                if let Some(b) = slot.builtin {
+                    return Some(CallTarget::Builtin(b));
+                }
+                return Some(CallTarget::Pred(Rc::clone(&slot.clauses), Rc::clone(&slot.tags), slot.width));
+            }
+        }
+        None
+    }
+
+    /// Cache-miss path: resolves and fills the call site's slot.
+    pub(crate) fn resolve_call_fill(&mut self, pc: usize, predicate: &str) -> CallTarget {
+        let target = self.resolve_call_target(predicate);
+        if pc < self.call_cache.len() {
+            match &target {
+                CallTarget::Builtin(b) => {
+                    self.call_cache[pc] = Some(CallSlot {
+                        gen: self.call_gen,
+                        builtin: Some(*b),
+                        clauses: Rc::new(Vec::new()),
+                        tags: Rc::new(Vec::new()),
+                        width: 0,
+                    });
+                },
+                CallTarget::Pred(clauses, tags, width) => {
+                    self.call_cache[pc] = Some(CallSlot {
+                        gen: self.call_gen,
+                        builtin: None,
+                        clauses: Rc::clone(clauses),
+                        tags: Rc::clone(tags),
+                        width: *width,
+                    });
+                },
+                CallTarget::Err(_) => {},
+            }
+        }
+        target
+    }
+
+    /// Resolves a predicate name to its call target (builtin, user
+    /// predicate, or error) without mutating anything.
+    #[inline]
+    pub(crate) fn resolve_call_target(&self, predicate: &str) -> CallTarget {
+        if let Some(&builtin) = self.builtins.get(predicate) {
+            return CallTarget::Builtin(builtin);
+        }
+        match self.predicate_table.get(predicate) {
+            Some(entry) if !entry.clauses.is_empty() => {
+                CallTarget::Pred(Rc::clone(&entry.clauses), Rc::clone(&entry.tags), entry.width)
+            },
+            Some(_) => CallTarget::Err(MachineError::PredicateClauseNotFound(predicate.to_string())),
+            None => CallTarget::Err(MachineError::PredicateNotFound(predicate.to_string())),
+        }
+    }
+
+    /// Derives the first-argument tag of the clause starting at `addr` by
+    /// peeking at its head code.
+    pub(crate) fn head_tag(&self, addr: usize) -> ClauseTag {
+        let mut i = addr;
+        if let Some(Instruction::EnterClause { .. }) = self.code.get(i) {
+            i += 1;
+        }
+        match self.code.get(i) {
+            Some(Instruction::ClauseHead { patterns, .. }) => match patterns.first() {
+                Some(Term::Compound(f, args)) => ClauseTag::Struct(f.clone(), args.len()),
+                Some(Term::Str(s)) => ClauseTag::Str(s.clone()),
+                Some(Term::Const(n)) => ClauseTag::Const(*n),
+                _ => ClauseTag::Any,
+            },
+            Some(Instruction::GetStr { register: 0, value }) => ClauseTag::Str(Rc::from(value.as_str())),
+            Some(Instruction::GetConst { register: 0, value }) => ClauseTag::Const(*value),
+            Some(Instruction::GetTerm { register: 0, term }) => match term {
+                Term::Compound(f, args) => ClauseTag::Struct(f.clone(), args.len()),
+                Term::Str(s) => ClauseTag::Str(s.clone()),
+                Term::Const(n) => ClauseTag::Const(*n),
+                _ => ClauseTag::Any,
+            },
+            _ => ClauseTag::Any,
+        }
+    }
+
 
     // -----------------------------------------------------------------
     // Trailed state mutation helpers. All reversible machine mutations go
@@ -303,41 +599,30 @@ impl Machine {
         !self.choice_stack.is_empty()
     }
 
-    /// Writes a register, trailing the old contents.
+    /// Writes a register. Registers are restored on backtracking from the
+    /// choice point's shallow snapshot, so writes are not trailed.
     #[inline]
     pub fn set_register(&mut self, idx: usize, val: Option<Term>) -> Result<(), MachineError> {
-        let trailing = self.trailing();
         match self.registers.get_mut(idx) {
             Some(slot) => {
-                let old = std::mem::replace(slot, val);
-                if trailing {
-                    self.change_trail.push(Change::RegWrite { idx, old });
-                }
+                *slot = val;
                 Ok(())
             },
             None => Err(MachineError::RegisterOutOfBounds(idx)),
         }
     }
 
-    /// Pushes a control frame, trailing the push.
+    /// Pushes a control frame. Control-stack state is restored from choice
+    /// point snapshots, so frame operations are not trailed.
     #[inline]
     pub fn push_frame(&mut self, frame: Frame) {
         self.control_stack.push(frame);
-        if self.trailing() {
-            self.change_trail.push(Change::FramePushed);
-        }
     }
 
-    /// Pops a control frame, trailing the pop.
+    /// Pops a control frame.
     #[inline]
     pub fn pop_frame(&mut self) -> Option<Frame> {
-        let frame = self.control_stack.pop();
-        if let Some(f) = &frame {
-            if self.trailing() {
-                self.change_trail.push(Change::FramePopped { frame: f.clone() });
-            }
-        }
-        frame
+        self.control_stack.pop()
     }
 
     /// Pushes an environment, trailing the push.
@@ -363,13 +648,11 @@ impl Machine {
 
     /// Ends the current clause activation (Proceed/TailCall), restoring the
     /// caller's variable base. No-op for code that never ran EnterClause.
+    /// Variable-base state is restored from choice point snapshots.
+    #[inline]
     pub fn leave_clause(&mut self) {
         if let Some(base) = self.var_base_stack.pop() {
-            let old_var_base = self.var_base;
             self.var_base = base;
-            if self.trailing() {
-                self.change_trail.push(Change::LeftClause { old_var_base });
-            }
         }
     }
 
@@ -377,13 +660,6 @@ impl Machine {
     pub fn undo_changes_to(&mut self, target_len: usize) {
         while self.change_trail.len() > target_len {
             match self.change_trail.pop().unwrap() {
-                Change::RegWrite { idx, old } => {
-                    if let Some(slot) = self.registers.get_mut(idx) {
-                        *slot = old;
-                    }
-                },
-                Change::FramePushed => { self.control_stack.pop(); },
-                Change::FramePopped { frame } => self.control_stack.push(frame),
                 Change::EnvPushed => { self.environment_stack.pop(); },
                 Change::EnvPopped { env } => self.environment_stack.push(env),
                 Change::LocalWrite { index, old } => {
@@ -393,15 +669,57 @@ impl Machine {
                         }
                     }
                 },
-                Change::EnteredClause => {
-                    self.next_var = self.var_base;
-                    self.var_base = self.var_base_stack.pop().unwrap_or(0);
-                },
-                Change::LeftClause { old_var_base } => {
-                    self.var_base_stack.push(self.var_base);
-                    self.var_base = old_var_base;
-                },
             }
+        }
+    }
+
+    /// Creates (or recycles) a choice point capturing the current state and
+    /// pushes it onto the choice stack.
+    pub(crate) fn push_choice_point(&mut self, alternatives: Rc<Vec<usize>>, next_alternative: usize) {
+        self.push_choice_point_width(alternatives, next_alternative, usize::MAX)
+    }
+
+    /// `width`-limited variant: only the first `width` registers need to be
+    /// restored on retry (the retry clause reads only its argument
+    /// registers; compiled continuations write registers before reading).
+    pub(crate) fn push_choice_point_width(&mut self, alternatives: Rc<Vec<usize>>, next_alternative: usize, width: usize) {
+        let width = width.min(self.registers.len());
+        let cp = match self.cp_pool.pop() {
+            Some(mut cp) => {
+                cp.alternatives = alternatives;
+                cp.next_alternative = next_alternative;
+                cp.saved_registers.clear();
+                cp.saved_registers.extend_from_slice(&self.registers[..width]);
+                cp.saved_control_stack.clone_from(&self.control_stack);
+                cp.saved_var_base_stack.clone_from(&self.var_base_stack);
+                cp.saved_var_base = self.var_base;
+                cp.saved_next_var = self.next_var;
+                cp.trail_len = self.change_trail.len();
+                cp.uf_trail_len = self.uf.trail.len();
+                cp.call_level = self.control_stack.len();
+                cp
+            },
+            None => Box::new(ChoicePoint {
+                alternatives,
+                next_alternative,
+                saved_registers: self.registers[..width].to_vec(),
+                saved_control_stack: self.control_stack.clone(),
+                saved_var_base_stack: self.var_base_stack.clone(),
+                saved_var_base: self.var_base,
+                saved_next_var: self.next_var,
+                trail_len: self.change_trail.len(),
+                uf_trail_len: self.uf.trail.len(),
+                call_level: self.control_stack.len(),
+            }),
+        };
+        self.choice_stack.push(cp);
+    }
+
+    /// Returns a spent choice point's allocations to the pool.
+    #[inline]
+    pub(crate) fn recycle_choice_point(&mut self, cp: Box<ChoicePoint>) {
+        if self.cp_pool.len() < 64 {
+            self.cp_pool.push(cp);
         }
     }
 
@@ -411,6 +729,7 @@ impl Machine {
     pub fn clear_trails(&mut self) {
         self.change_trail.clear();
         self.uf.trail.clear();
+        self.uf.overwrites.clear();
     }
 
     /// Evaluates a ground arithmetic term (integers combined with the
@@ -418,6 +737,129 @@ impl Machine {
     /// by reference; no intermediate term trees are built.
     pub fn eval_arith_term(&mut self, term: &Term) -> Result<i32, MachineError> {
         Self::eval_arith_ref(&self.uf, term)
+    }
+
+    /// Evaluates a compiled arithmetic expression.
+    fn eval_cexpr(&self, e: &CExpr, fallback: &Term) -> Result<i32, MachineError> {
+        match e {
+            CExpr::Const(n) => Ok(*n),
+            CExpr::Var(off) => {
+                let id = self.var_base + off;
+                match self.uf.binding(id) {
+                    Some(bound) => {
+                        let resolved = self.uf.resolve_ref(bound);
+                        match resolved {
+                            Term::Const(n) => Ok(*n),
+                            other => self.eval_arith_based(other, false),
+                        }
+                    },
+                    None => Err(MachineError::ArithmeticError(
+                        format!("Arguments are not sufficiently instantiated (unbound variable _G{})", id))),
+                }
+            },
+            CExpr::Add(a, b) => Ok(self.eval_cexpr(a, fallback)?.wrapping_add(self.eval_cexpr(b, fallback)?)),
+            CExpr::Sub(a, b) => Ok(self.eval_cexpr(a, fallback)?.wrapping_sub(self.eval_cexpr(b, fallback)?)),
+            CExpr::Mul(a, b) => Ok(self.eval_cexpr(a, fallback)?.wrapping_mul(self.eval_cexpr(b, fallback)?)),
+            CExpr::Div(a, b) => {
+                let d = self.eval_cexpr(b, fallback)?;
+                if d == 0 {
+                    Err(MachineError::ArithmeticError("Division by zero".to_string()))
+                } else {
+                    Ok(self.eval_cexpr(a, fallback)? / d)
+                }
+            },
+            CExpr::Mod(a, b) => {
+                let d = self.eval_cexpr(b, fallback)?;
+                if d == 0 {
+                    Err(MachineError::ArithmeticError("Division by zero".to_string()))
+                } else {
+                    Ok(self.eval_cexpr(a, fallback)?.rem_euclid(d))
+                }
+            },
+            CExpr::Neg(a) => Ok(-self.eval_cexpr(a, fallback)?),
+            CExpr::Opaque => self.eval_arith_based(fallback, true),
+        }
+    }
+
+    /// Evaluates an arithmetic term whose variables are clause-relative
+    /// offsets (as embedded in Compare/IsTerm instructions). `offsets` is
+    /// true while walking instruction terms; once evaluation descends into a
+    /// binding, variable ids are absolute runtime ids.
+    pub(crate) fn eval_arith_based(&self, term: &Term, offsets: bool) -> Result<i32, MachineError> {
+        match term {
+            Term::Const(n) => Ok(*n),
+            Term::Var(v) => {
+                let id = if offsets { self.var_base + v } else { *v };
+                match self.uf.binding(id) {
+                    Some(bound) => {
+                        let resolved = self.uf.resolve_ref(bound);
+                        self.eval_arith_based(resolved, false)
+                    },
+                    None => Err(MachineError::ArithmeticError(
+                        format!("Arguments are not sufficiently instantiated (unbound variable _G{})", id))),
+                }
+            },
+            Term::Compound(op, args) if args.len() == 2 => {
+                let a = self.eval_arith_based(&args[0], offsets)?;
+                let b = self.eval_arith_based(&args[1], offsets)?;
+                match &**op {
+                    "+" => Ok(a + b),
+                    "-" => Ok(a - b),
+                    "*" => Ok(a * b),
+                    "/" => {
+                        if b == 0 {
+                            Err(MachineError::ArithmeticError("Division by zero".to_string()))
+                        } else {
+                            Ok(a / b)
+                        }
+                    },
+                    "mod" => {
+                        if b == 0 {
+                            Err(MachineError::ArithmeticError("Division by zero".to_string()))
+                        } else {
+                            Ok(a.rem_euclid(b))
+                        }
+                    },
+                    other => Err(MachineError::ArithmeticError(
+                        format!("Unknown arithmetic functor: {}", other))),
+                }
+            },
+            Term::Compound(op, args) if args.len() == 1 && &**op == "-" => {
+                Ok(-self.eval_arith_based(&args[0], offsets)?)
+            },
+            other => Err(MachineError::ArithmeticError(
+                format!("Not an arithmetic term: {:?}", other))),
+        }
+    }
+
+    /// Executes a Compare instruction: zero-allocation arithmetic comparison.
+    pub fn execute_compare(&mut self, op: CmpOp, lhs: &Term, rhs: &Term) -> Result<(), MachineError> {
+        let a = self.eval_arith_based(lhs, true)?;
+        let b = self.eval_arith_based(rhs, true)?;
+        if op.holds(a, b) {
+            Ok(())
+        } else {
+            Err(MachineError::ComparisonFailed(String::new()))
+        }
+    }
+
+    /// Executes an IsTerm instruction: evaluates `expr` and unifies `target`
+    /// with the resulting constant.
+    pub fn execute_is_term(&mut self, target: &Term, expr: &Term) -> Result<(), MachineError> {
+        let value = self.eval_arith_based(expr, true)?;
+        // The common target is a clause variable: bind it directly.
+        if let Term::Var(off) = target {
+            let id = self.var_base + off;
+            match self.uf.binding(id) {
+                None => return self.uf.bind_owned(id, Term::Const(value)),
+                Some(bound) => {
+                    let bound = bound.clone();
+                    return self.unify(&bound, &Term::Const(value));
+                },
+            }
+        }
+        let renamed = self.rename_term(target);
+        self.unify(&renamed, &Term::Const(value))
     }
 
     fn eval_arith_ref(uf: &UnionFind, term: &Term) -> Result<i32, MachineError> {
@@ -689,10 +1131,10 @@ impl Machine {
                     builtin(self)
                 } else {
                     match self.predicate_table.get(predicate.as_str()) {
-                        Some(clauses) if !clauses.is_empty() => {
-                            let clauses = Rc::clone(clauses);
-                            self.call_user_predicate(clauses);
-                            Ok(())
+                        Some(entry) if !entry.clauses.is_empty() => {
+                            let clauses = Rc::clone(&entry.clauses);
+                            let tags = Rc::clone(&entry.tags);
+                            self.call_user_predicate(clauses, tags)
                         },
                         Some(_) => Err(MachineError::PredicateClauseNotFound(predicate.clone())),
                         None => Err(MachineError::PredicateNotFound(predicate.clone())),
@@ -769,8 +1211,129 @@ impl Machine {
             },
             Instruction::GetTerm { register, term } => {
                 let r = *register;
-                let goal = self.rename_term(term);
-                self.get_term_renamed(r, goal)
+                // Pattern-unify in place; two-phase borrow: clone the small
+                // register handle first, then mutate.
+                match self.registers.get(r) {
+                    Some(Some(existing)) => {
+                        let existing = existing.clone();
+                        // SAFETY of borrows: `term` borrows self.code, and
+                        // unify_pattern needs &mut self — clone the pattern
+                        // handle (Rc bumps only) to end the code borrow.
+                        let pattern = term.clone();
+                        self.unify_pattern(&pattern, &existing)
+                    },
+                    Some(None) => {
+                        let built = self.rename_term(term);
+                        self.set_register(r, Some(built))
+                    },
+                    None => Err(MachineError::RegisterOutOfBounds(r)),
+                }
+            },
+            Instruction::Compare { op, lhs, rhs } => {
+                // Evaluate in place via the load-time compiled form.
+                let op = *op;
+                let (a, b) = match self.arith_cache.get(pc) {
+                    Some(Some(ArithSlot::Cmp(cl, cr))) => {
+                        (self.eval_cexpr(cl, lhs)?, self.eval_cexpr(cr, rhs)?)
+                    },
+                    _ => (self.eval_arith_based(lhs, true)?, self.eval_arith_based(rhs, true)?),
+                };
+                if op.holds(a, b) {
+                    Ok(())
+                } else {
+                    Err(MachineError::ComparisonFailed(String::new()))
+                }
+            },
+            Instruction::IsTerm { target, expr } => {
+                let value = match self.arith_cache.get(pc) {
+                    Some(Some(ArithSlot::Is(ce))) => self.eval_cexpr(ce, expr)?,
+                    _ => self.eval_arith_based(expr, true)?,
+                };
+                if let Term::Var(off) = target {
+                    let id = self.var_base + off;
+                    match self.uf.binding(id) {
+                        None => self.uf.bind_owned(id, Term::Const(value)),
+                        Some(bound) => {
+                            let bound = bound.clone();
+                            self.unify(&bound, &Term::Const(value))
+                        },
+                    }
+                } else {
+                    let renamed = self.rename_term(target);
+                    self.unify(&renamed, &Term::Const(value))
+                }
+            },
+            Instruction::ClauseHead { nvars, patterns } => {
+                // Fused head: enter the activation, then pattern-unify each
+                // argument register. One Rc bump shares the pattern list.
+                let nvars = *nvars;
+                let patterns = Rc::clone(patterns);
+                self.var_base_stack.push(self.var_base);
+                self.var_base = self.next_var;
+                self.next_var += nvars;
+                for (i, pattern) in patterns.iter().enumerate() {
+                    match self.registers.get(i) {
+                        Some(Some(existing)) => {
+                            let existing = existing.clone();
+                            self.unify_pattern(pattern, &existing)?;
+                        },
+                        Some(None) => {
+                            let built = self.rename_term(pattern);
+                            self.set_register(i, Some(built))?;
+                        },
+                        None => return Err(MachineError::RegisterOutOfBounds(i)),
+                    }
+                }
+                Ok(())
+            },
+            Instruction::CallArgs { predicate, args } => {
+                // Fused call: resolve the target (cached per call site) and
+                // share the args, then materialize and dispatch.
+                let args = Rc::clone(args);
+                let target = match self.lookup_call_cache(pc) {
+                    Some(t) => t,
+                    None => {
+                        let owned = predicate.clone();
+                        self.resolve_call_fill(pc, &owned)
+                    },
+                };
+                for (i, arg) in args.iter().enumerate() {
+                    let value = match arg {
+                        Term::Var(off) => Term::Var(self.var_base + off),
+                        arg @ Term::Compound(_, _) => self.rename_term(arg),
+                        other => other.clone(),
+                    };
+                    self.set_register(i, Some(value))?;
+                }
+                match target {
+                    CallTarget::Builtin(b) => b(self),
+                    CallTarget::Pred(clauses, tags, width) => self.call_user_predicate_width(clauses, tags, width),
+                    CallTarget::Err(e) => Err(e),
+                }
+            },
+            Instruction::TailCallArgs { predicate, args } => {
+                let args = Rc::clone(args);
+                let target = match self.lookup_call_cache(pc) {
+                    Some(t) => t,
+                    None => {
+                        let owned = predicate.clone();
+                        self.resolve_call_fill(pc, &owned)
+                    },
+                };
+                for (i, arg) in args.iter().enumerate() {
+                    let value = match arg {
+                        Term::Var(off) => Term::Var(self.var_base + off),
+                        arg @ Term::Compound(_, _) => self.rename_term(arg),
+                        other => other.clone(),
+                    };
+                    self.set_register(i, Some(value))?;
+                }
+                self.leave_clause();
+                match target {
+                    CallTarget::Builtin(b) => b(self),
+                    CallTarget::Pred(clauses, tags, width) => self.tail_transfer_width(clauses, tags, width),
+                    CallTarget::Err(e) => Err(e),
+                }
             },
             Instruction::Halt => Ok(()),
         }

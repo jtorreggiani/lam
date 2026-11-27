@@ -2,10 +2,60 @@
 //! Definitions of LAM instructions.
 use std::fmt;
 
+use std::rc::Rc;
+
 use crate::machine::term::Term;
 use crate::machine::arithmetic::Expression;
 use crate::machine::error_handling::MachineError;
 use crate::machine::core::Machine;
+
+/// Arithmetic comparison operators for the Compare instruction.
+#[derive(Debug, PartialEq, Clone, Copy)]
+pub enum CmpOp {
+    Lt,
+    Gt,
+    Le,
+    Ge,
+    Eq,
+    Ne,
+}
+
+impl CmpOp {
+    pub fn symbol(&self) -> &'static str {
+        match self {
+            CmpOp::Lt => "<",
+            CmpOp::Gt => ">",
+            CmpOp::Le => "=<",
+            CmpOp::Ge => ">=",
+            CmpOp::Eq => "=:=",
+            CmpOp::Ne => "=\\=",
+        }
+    }
+
+    pub fn from_symbol(s: &str) -> Option<CmpOp> {
+        match s {
+            "<" => Some(CmpOp::Lt),
+            ">" => Some(CmpOp::Gt),
+            "=<" => Some(CmpOp::Le),
+            ">=" => Some(CmpOp::Ge),
+            "=:=" => Some(CmpOp::Eq),
+            "=\\=" => Some(CmpOp::Ne),
+            _ => None,
+        }
+    }
+
+    #[inline]
+    pub fn holds(&self, a: i32, b: i32) -> bool {
+        match self {
+            CmpOp::Lt => a < b,
+            CmpOp::Gt => a > b,
+            CmpOp::Le => a <= b,
+            CmpOp::Ge => a >= b,
+            CmpOp::Eq => a == b,
+            CmpOp::Ne => a != b,
+        }
+    }
+}
 
 #[derive(Debug, PartialEq, Clone)]
 pub enum Instruction {
@@ -41,6 +91,22 @@ pub enum Instruction {
     PutTerm { register: usize, term: Term },
     /// Unifies a register with a literal term (with clause-relative variable offsets).
     GetTerm { register: usize, term: Term },
+    /// Arithmetic comparison over two term expressions (clause-relative
+    /// variable offsets); fails (backtracks) when the relation does not hold.
+    Compare { op: CmpOp, lhs: Term, rhs: Term },
+    /// `is/2`: evaluates `expr` and unifies `target` with the result.
+    IsTerm { target: Term, expr: Term },
+    /// Fused clause head: EnterClause { nvars } followed by one head-argument
+    /// pattern per argument register (variables are clause-relative offsets).
+    /// The pattern list is Rc-shared so execution borrows it with one bump.
+    ClauseHead { nvars: usize, patterns: Rc<[Term]> },
+    /// Fused call: places each argument term into its argument register,
+    /// then calls the predicate.
+    CallArgs { predicate: String, args: Rc<[Term]> },
+    /// Fused tail call (last-call optimization): materializes the arguments,
+    /// ends the current clause activation, and jumps without pushing a
+    /// control frame — deep recursion runs in constant control-stack space.
+    TailCallArgs { predicate: String, args: Rc<[Term]> },
     Halt,
 }
 
@@ -75,6 +141,11 @@ impl Instruction {
             Instruction::EnterClause { nvars } => machine.execute_enter_clause(*nvars),
             Instruction::PutTerm { register, term } => machine.execute_put_term(*register, term.clone()),
             Instruction::GetTerm { register, term } => machine.execute_get_term(*register, term.clone()),
+            Instruction::Compare { op, lhs, rhs } => machine.execute_compare(*op, lhs, rhs),
+            Instruction::IsTerm { target, expr } => machine.execute_is_term(target, expr),
+            Instruction::ClauseHead { nvars, patterns } => machine.execute_clause_head(*nvars, patterns),
+            Instruction::CallArgs { predicate, args } => machine.execute_call_args(predicate, args),
+            Instruction::TailCallArgs { predicate, args } => machine.execute_tail_call_args(predicate, args),
             Instruction::Halt => Ok(()),
         }
     }
@@ -176,6 +247,31 @@ impl fmt::Display for Instruction {
                 write!(f, "PUT_TERM  R{}, {}", register, fmt_term_syntax(term)),
             Instruction::GetTerm { register, term } =>
                 write!(f, "GET_TERM  R{}, {}", register, fmt_term_syntax(term)),
+            Instruction::Compare { op, lhs, rhs } =>
+                write!(f, "COMPARE   \"{}\", {}, {}", op.symbol(), fmt_term_syntax(lhs), fmt_term_syntax(rhs)),
+            Instruction::IsTerm { target, expr } =>
+                write!(f, "IS_TERM   {}, {}", fmt_term_syntax(target), fmt_term_syntax(expr)),
+            Instruction::ClauseHead { nvars, patterns } => {
+                write!(f, "CLAUSE_HEAD {}", nvars)?;
+                for p in patterns.iter() {
+                    write!(f, ", {}", fmt_term_syntax(p))?;
+                }
+                Ok(())
+            },
+            Instruction::CallArgs { predicate, args } => {
+                write!(f, "CALL_ARGS \"{}\"", predicate)?;
+                for a in args.iter() {
+                    write!(f, ", {}", fmt_term_syntax(a))?;
+                }
+                Ok(())
+            },
+            Instruction::TailCallArgs { predicate, args } => {
+                write!(f, "TAIL_CALL_ARGS \"{}\"", predicate)?;
+                for a in args.iter() {
+                    write!(f, ", {}", fmt_term_syntax(a))?;
+                }
+                Ok(())
+            },
             Instruction::Halt =>
                 write!(f, "HALT"),
         }

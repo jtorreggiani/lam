@@ -1,4 +1,4 @@
-use crate::machine::instruction::Instruction;
+use crate::machine::instruction::{CmpOp, Instruction};
 use crate::machine::arithmetic::parse_expression;
 use crate::machine::term::Term;
 
@@ -350,6 +350,87 @@ pub fn parse_instructions(input: &str) -> Result<Vec<Instruction>, String> {
                     ));
                 }
                 Instruction::Halt
+            }
+            "CLAUSE_HEAD" => {
+                if params.is_empty() {
+                    return Err(format!(
+                        "Line {}: CLAUSE_HEAD expects at least 1 parameter, got 0",
+                        line_num + 1
+                    ));
+                }
+                let nvars = params[0]
+                    .parse::<usize>()
+                    .map_err(|e| format!("Line {}: failed to parse nvars in CLAUSE_HEAD: {}", line_num + 1, e))?;
+                let mut patterns = Vec::new();
+                for token in &params[1..] {
+                    let term = parse_term_syntax(token)
+                        .map_err(|e| format!("Line {}: failed to parse pattern in CLAUSE_HEAD: {}", line_num + 1, e))?;
+                    patterns.push(term);
+                }
+                Instruction::ClauseHead { nvars, patterns: patterns.into() }
+            }
+            "CALL_ARGS" => {
+                if params.is_empty() {
+                    return Err(format!(
+                        "Line {}: CALL_ARGS expects at least 1 parameter, got 0",
+                        line_num + 1
+                    ));
+                }
+                let predicate = parse_string_or_ident(params[0]);
+                let mut args = Vec::new();
+                for token in &params[1..] {
+                    let term = parse_term_syntax(token)
+                        .map_err(|e| format!("Line {}: failed to parse argument in CALL_ARGS: {}", line_num + 1, e))?;
+                    args.push(term);
+                }
+                Instruction::CallArgs { predicate, args: args.into() }
+            }
+            "TAIL_CALL_ARGS" => {
+                if params.is_empty() {
+                    return Err(format!(
+                        "Line {}: TAIL_CALL_ARGS expects at least 1 parameter, got 0",
+                        line_num + 1
+                    ));
+                }
+                let predicate = parse_string_or_ident(params[0]);
+                let mut args = Vec::new();
+                for token in &params[1..] {
+                    let term = parse_term_syntax(token)
+                        .map_err(|e| format!("Line {}: failed to parse argument in TAIL_CALL_ARGS: {}", line_num + 1, e))?;
+                    args.push(term);
+                }
+                Instruction::TailCallArgs { predicate, args: args.into() }
+            }
+            "COMPARE" => {
+                if params.len() != 3 {
+                    return Err(format!(
+                        "Line {}: COMPARE expects 3 parameters, got {}",
+                        line_num + 1,
+                        params.len()
+                    ));
+                }
+                let op_str = parse_string(params[0])?;
+                let op = CmpOp::from_symbol(&op_str)
+                    .ok_or_else(|| format!("Line {}: unknown comparison operator '{}'", line_num + 1, op_str))?;
+                let lhs = parse_term_syntax(params[1])
+                    .map_err(|e| format!("Line {}: failed to parse lhs in COMPARE: {}", line_num + 1, e))?;
+                let rhs = parse_term_syntax(params[2])
+                    .map_err(|e| format!("Line {}: failed to parse rhs in COMPARE: {}", line_num + 1, e))?;
+                Instruction::Compare { op, lhs, rhs }
+            }
+            "IS_TERM" => {
+                if params.len() != 2 {
+                    return Err(format!(
+                        "Line {}: IS_TERM expects 2 parameters, got {}",
+                        line_num + 1,
+                        params.len()
+                    ));
+                }
+                let target = parse_term_syntax(params[0])
+                    .map_err(|e| format!("Line {}: failed to parse target in IS_TERM: {}", line_num + 1, e))?;
+                let expr = parse_term_syntax(params[1])
+                    .map_err(|e| format!("Line {}: failed to parse expr in IS_TERM: {}", line_num + 1, e))?;
+                Instruction::IsTerm { target, expr }
             }
             "ENTER_CLAUSE" => {
                 if params.len() != 1 {

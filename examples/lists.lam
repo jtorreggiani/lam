@@ -1,45 +1,23 @@
-ASSERT_CLAUSE "append/3", 20
-ASSERT_CLAUSE "append/3", 25
-ASSERT_CLAUSE "member/2", 34
-ASSERT_CLAUSE "member/2", 38
-PUT_TERM  R0, "."(1, "."(2, "[]"))
-PUT_TERM  R1, "."(3, "."(4, "[]"))
-PUT_VAR   R2, 0, "X"
-CALL      "append/3"
+ASSERT_CLAUSE "append/3", 15
+ASSERT_CLAUSE "append/3", 17
+ASSERT_CLAUSE "member/2", 19
+ASSERT_CLAUSE "member/2", 21
+CALL_ARGS "append/3", "."(1, "."(2, "[]")), "."(3, "."(4, "[]")), V0
 PUT_STR   R0, "X = "
 CALL      "write"
 PUT_VAR   R0, 0, "X"
 CALL      "write"
 CALL      "nl"
-PUT_STR   R0, "b"
-PUT_TERM  R1, "."("a", "."("b", "."("c", "[]")))
-CALL      "member/2"
+CALL_ARGS "member/2", "b", "."("a", "."("b", "."("c", "[]")))
 PUT_STR   R0, "true"
 CALL      "write"
 CALL      "nl"
 HALT
-ENTER_CLAUSE 1
-GET_STR   R0, "[]"
-GET_VAR   R1, 0, "L"
-GET_VAR   R2, 0, "L"
+CLAUSE_HEAD 1, "[]", V0, V0
 PROCEED
-ENTER_CLAUSE 4
-GET_TERM  R0, "."(V0, V1)
-GET_VAR   R1, 2, "L"
-GET_TERM  R2, "."(V0, V3)
-PUT_VAR   R0, 1, "T"
-PUT_VAR   R1, 2, "L"
-PUT_VAR   R2, 3, "R"
-CALL      "append/3"
+CLAUSE_HEAD 4, "."(V0, V1), V2, "."(V0, V3)
+TAIL_CALL_ARGS "append/3", V1, V2, V3
+CLAUSE_HEAD 2, V0, "."(V0, V1)
 PROCEED
-ENTER_CLAUSE 2
-GET_VAR   R0, 0, "X"
-GET_TERM  R1, "."(V0, V1)
-PROCEED
-ENTER_CLAUSE 3
-GET_VAR   R0, 0, "X"
-GET_TERM  R1, "."(V1, V2)
-PUT_VAR   R0, 0, "X"
-PUT_VAR   R1, 2, "T"
-CALL      "member/2"
-PROCEED
+CLAUSE_HEAD 3, V0, "."(V1, V2)
+TAIL_CALL_ARGS "member/2", V0, V2

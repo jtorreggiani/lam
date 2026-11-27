@@ -9,6 +9,9 @@
 
 use std::rc::Rc;
 
+use crate::machine::frame::Frame;
+use crate::machine::term::Term;
+
 /// A backtracking point: remaining clause alternatives plus the trail
 /// positions needed to rewind the machine to the state at its creation.
 #[derive(Debug, Clone)]
@@ -18,6 +21,20 @@ pub struct ChoicePoint {
     pub alternatives: Rc<Vec<usize>>,
     /// Index into `alternatives` of the next clause to try.
     pub next_alternative: usize,
+    /// Shallow snapshot of the register file (terms are Rc-shared, so this
+    /// is an O(registers) copy of refcounted handles, not of term trees).
+    /// Restoring registers from here is cheaper than trailing every write.
+    pub saved_registers: Vec<Option<Term>>,
+    /// Snapshot of the control stack (frames are a single word each);
+    /// restoring from here beats trailing every push/pop under the choice
+    /// point.
+    pub saved_control_stack: Vec<Frame>,
+    /// Snapshot of the clause-activation variable bases.
+    pub saved_var_base_stack: Vec<usize>,
+    /// Variable base at creation.
+    pub saved_var_base: usize,
+    /// Fresh-variable counter at creation.
+    pub saved_next_var: usize,
     /// Machine change-trail length at creation.
     pub trail_len: usize,
     /// Union–find trail length at creation.

@@ -1,12 +1,9 @@
 ASSERT_CLAUSE "main/0", 3
 CALL      "main/0"
 HALT
-ENTER_CLAUSE 1
-PUT_VAR   R0, 0, "X"
-PUT_STR   R1, "Hello world"
-CALL      "="
-PUT_VAR   R0, 0, "X"
-CALL      "write"
+CLAUSE_HEAD 1
+CALL_ARGS "=", V0, "Hello world"
+CALL_ARGS "write", V0
 CALL      "nl"
 CALL      "halt"
 PROCEED

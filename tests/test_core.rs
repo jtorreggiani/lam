@@ -35,7 +35,7 @@ mod tests {
         machine.register_predicate("p".to_string(), 10);
         machine.register_predicate("p".to_string(), 20);
         assert!(machine.predicate_table.contains_key("p"));
-        let clauses = machine.predicate_table.get("p").unwrap();
+        let clauses = &machine.predicate_table.get("p").unwrap().clauses;
         assert_eq!(clauses.len(), 2);
         assert!(clauses.contains(&10));
         assert!(clauses.contains(&20));

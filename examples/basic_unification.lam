@@ -1,17 +1,12 @@
 ASSERT_CLAUSE "parent/2", 4
-ASSERT_CLAUSE "main/0", 8
+ASSERT_CLAUSE "main/0", 6
 CALL      "main/0"
 HALT
-ENTER_CLAUSE 0
-GET_STR   R0, "john"
-GET_STR   R1, "mary"
+CLAUSE_HEAD 0, "john", "mary"
 PROCEED
-ENTER_CLAUSE 1
-PUT_STR   R0, "john"
-PUT_VAR   R1, 0, "X"
-CALL      "parent/2"
-PUT_VAR   R0, 0, "X"
-CALL      "write"
+CLAUSE_HEAD 1
+CALL_ARGS "parent/2", "john", V0
+CALL_ARGS "write", V0
 CALL      "nl"
 CALL      "halt"
 PROCEED

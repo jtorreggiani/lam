@@ -7,30 +7,36 @@
 //! store back with `undo_trail`. Reads do not touch the trail.
 
 use std::collections::HashMap;
+use rustc_hash::FxBuildHasher;
 
 use crate::machine::term::Term;
 use crate::machine::error_handling::MachineError;
 
-/// Variable ids below this bound live in the dense `Vec`; anything larger
-/// (only reachable by binding arbitrary ids through the public API — the
-/// machine allocates ids densely from 0) falls back to the sparse map.
-const DENSE_LIMIT: usize = 1 << 20;
+/// Hash map with a fast non-cryptographic hasher for the sparse tier.
+type FxHashMap<K, V> = HashMap<K, V, FxBuildHasher>;
 
-/// Represents a trail entry recording a variable's old binding.
-#[derive(Debug, Clone)]
-pub struct TrailEntry {
-    pub var: usize,
-    pub old_binding: Option<Term>,
-}
+/// Variable ids below this bound live in the dense `Vec`; anything larger
+/// (long-running programs allocate fresh ids monotonically, and arbitrary
+/// ids can arrive through the public API) falls back to the sparse map.
+const DENSE_LIMIT: usize = 1 << 22;
 
 /// Variable binding store with a trailing mechanism.
+///
+/// The trail stores only the bound variable's id (the machine binds fresh,
+/// unbound variables, so the previous binding is `None`). The rare case of
+/// re-binding an already-bound variable through the public `bind` API is
+/// covered by the `overwrites` side log, consulted during undo.
 #[derive(Debug, Clone)]
 pub struct UnionFind {
     /// Binding per variable id; `None` (or out of range) means unbound.
     pub bindings: Vec<Option<Term>>,
     /// Bindings for out-of-range variable ids (see `DENSE_LIMIT`).
-    pub sparse_bindings: HashMap<usize, Term>,
-    pub trail: Vec<TrailEntry>,
+    pub sparse_bindings: FxHashMap<usize, Term>,
+    /// Trail of bound variable ids, rewound by `undo_trail`.
+    pub trail: Vec<usize>,
+    /// Old values for trail positions that overwrote an existing binding
+    /// (public-API rebinding only; the machine never does this).
+    pub overwrites: Vec<(usize, Term)>,
 }
 
 impl UnionFind {
@@ -38,8 +44,9 @@ impl UnionFind {
     pub fn new() -> Self {
         Self {
             bindings: Vec::new(),
-            sparse_bindings: HashMap::new(),
+            sparse_bindings: FxHashMap::default(),
             trail: Vec::new(),
+            overwrites: Vec::new(),
         }
     }
 
@@ -116,23 +123,31 @@ impl UnionFind {
         } else {
             self.sparse_bindings.insert(var, resolved_term)
         };
-        self.trail.push(TrailEntry { var, old_binding });
+        if let Some(old) = old_binding {
+            self.overwrites.push((self.trail.len(), old));
+        }
+        self.trail.push(var);
         Ok(())
     }
 
     /// Rolls back the trail so that its length becomes `target_len`.
     pub fn undo_trail(&mut self, target_len: usize) {
         while self.trail.len() > target_len {
-            if let Some(entry) = self.trail.pop() {
-                if entry.var < DENSE_LIMIT {
-                    if entry.var < self.bindings.len() {
-                        self.bindings[entry.var] = entry.old_binding;
-                    }
-                } else {
-                    match entry.old_binding {
-                        Some(old) => { self.sparse_bindings.insert(entry.var, old); },
-                        None => { self.sparse_bindings.remove(&entry.var); },
-                    }
+            let pos = self.trail.len() - 1;
+            let var = self.trail.pop().unwrap();
+            // Rare path: this position overwrote an existing binding.
+            let old = match self.overwrites.last() {
+                Some((p, _)) if *p == pos => Some(self.overwrites.pop().unwrap().1),
+                _ => None,
+            };
+            if var < DENSE_LIMIT {
+                if var < self.bindings.len() {
+                    self.bindings[var] = old;
+                }
+            } else {
+                match old {
+                    Some(o) => { self.sparse_bindings.insert(var, o); },
+                    None => { self.sparse_bindings.remove(&var); },
                 }
             }
         }

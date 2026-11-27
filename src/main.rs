@@ -44,6 +44,9 @@ fn main() -> Result<(), Box<dyn Error>> {
                 eprintln!("Machine execution error: {:?}", e);
                 std::process::exit(1);
             });
+            // The process is exiting: skip dropping the machine's (possibly
+            // large) binding store and let the OS reclaim the memory.
+            std::mem::forget(machine);
         },
         Some("pl") => {
             // For Prolog (.pl) files, compile them to LAM instructions.
@@ -67,6 +70,8 @@ fn main() -> Result<(), Box<dyn Error>> {
                     }
                     std::process::exit(1);
                 });
+                // Exiting: let the OS reclaim memory instead of walking drops.
+                std::mem::forget(machine);
             } else {
                 // Otherwise, write the compiled instructions to a new file with .lam extension.
                 let mut output = String::new();

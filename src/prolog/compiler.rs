@@ -28,6 +28,11 @@
 //!   machine), followed by `Call "main/0"` when the program defines `main/0`,
 //!   and a `Halt`.
 //!
+//! The last body goal of a clause compiles to `TailCallArgs` (last-call
+//! optimization) when its target predicate is defined in this program and is
+//! cut-free — a cut in a tail-called clause would otherwise prune the
+//! caller's choice points, since tail calls share the caller's control depth.
+//!
 //! Control constructs: `true` compiles to nothing, `fail`/`false` compile to
 //! `Fail`, and `!` compiles to `Cut`. Arithmetic (`is/2`) and comparisons
 //! (`<`, `>`, `=<`, `>=`, `=:=`, `=\=`) are ordinary builtin calls whose
@@ -40,7 +45,7 @@
 use std::collections::HashMap;
 use std::error::Error;
 use crate::machine::core::is_builtin_name;
-use crate::machine::instruction::Instruction;
+use crate::machine::instruction::{CmpOp, Instruction};
 use crate::machine::term::Term as MachineTerm;
 use crate::prolog::ast::{Clause, Term};
 use crate::prolog::parser::parse_program;
@@ -121,48 +126,22 @@ fn call_target(name: &str, arity: usize) -> String {
     }
 }
 
-/// Emits a PUT instruction placing `arg` into `register`.
-fn emit_put(
-    block: &mut Vec<Instruction>,
-    vars: &mut VarAllocator,
-    register: usize,
-    arg: &Term,
-) -> Result<(), Box<dyn Error>> {
-    match arg {
-        Term::Atom(s) => block.push(Instruction::PutStr { register, value: s.clone() }),
-        Term::Number(n) => block.push(Instruction::PutConst { register, value: *n }),
-        Term::Var(name) => {
-            let var_id = vars.id_for(name);
-            block.push(Instruction::PutVar { register, var_id, name: name.clone() });
+/// Returns the mangled target of a goal if it is a plain user-predicate
+/// call (not a builtin, not a control construct, not arithmetic).
+fn user_call_target(goal: &Term) -> Option<String> {
+    match goal {
+        Term::Atom(s) if s == "true" || s == "fail" || s == "false" || s == "!" => None,
+        Term::Atom(s) if is_builtin_name(s) => None,
+        Term::Atom(s) => Some(mangle(s, 0)),
+        Term::Compound(f, args) => {
+            if is_builtin_name(f) || CmpOp::from_symbol(f).is_some() || f == "is" {
+                None
+            } else {
+                Some(mangle(f, args.len()))
+            }
         },
-        Term::Compound(_, _) => {
-            let term = to_machine_term(arg, vars);
-            block.push(Instruction::PutTerm { register, term });
-        },
+        _ => None,
     }
-    Ok(())
-}
-
-/// Emits a GET instruction unifying `register` with `arg` (head argument).
-fn emit_get(
-    block: &mut Vec<Instruction>,
-    vars: &mut VarAllocator,
-    register: usize,
-    arg: &Term,
-) -> Result<(), Box<dyn Error>> {
-    match arg {
-        Term::Atom(s) => block.push(Instruction::GetStr { register, value: s.clone() }),
-        Term::Number(n) => block.push(Instruction::GetConst { register, value: *n }),
-        Term::Var(name) => {
-            let var_id = vars.id_for(name);
-            block.push(Instruction::GetVar { register, var_id, name: name.clone() });
-        },
-        Term::Compound(_, _) => {
-            let term = to_machine_term(arg, vars);
-            block.push(Instruction::GetTerm { register, term });
-        },
-    }
-    Ok(())
 }
 
 /// Compiles one body goal into `block`.
@@ -178,14 +157,34 @@ fn compile_goal(
         Term::Atom(s) if s == "!" => block.push(Instruction::Cut),
         // Zero-arity goal: builtin or user predicate.
         Term::Atom(s) => block.push(Instruction::Call { predicate: call_target(s, 0) }),
-        // Any compound goal: place arguments positionally, then call.
-        // This covers `=`/2 (registers 0 and 1 feed the builtin) and
-        // `write`/1 (register 0 feeds the builtin) with no special cases.
+        // `=` stays on the two-register builtin protocol via a fused call.
+        // Arithmetic comparisons compile to a single Compare instruction
+        // (no register traffic, no call dispatch).
+        Term::Compound(functor, args)
+            if args.len() == 2 && CmpOp::from_symbol(functor).is_some() =>
+        {
+            let op = CmpOp::from_symbol(functor).unwrap();
+            let lhs = to_machine_term(&args[0], vars);
+            let rhs = to_machine_term(&args[1], vars);
+            block.push(Instruction::Compare { op, lhs, rhs });
+        },
+        // `is/2` compiles to a single IsTerm instruction.
+        Term::Compound(functor, args) if functor == "is" && args.len() == 2 => {
+            let target = to_machine_term(&args[0], vars);
+            let expr = to_machine_term(&args[1], vars);
+            block.push(Instruction::IsTerm { target, expr });
+        },
+        // Any compound goal compiles to one fused CallArgs instruction:
+        // argument materialization and the call in a single dispatch. This
+        // covers `=`/2 (registers 0 and 1 feed the builtin) and `write`/1
+        // (register 0 feeds the builtin) with no special cases.
         Term::Compound(functor, args) => {
-            for (i, arg) in args.iter().enumerate() {
-                emit_put(block, vars, i, arg)?;
-            }
-            block.push(Instruction::Call { predicate: call_target(functor, args.len()) });
+            let machine_args: Vec<MachineTerm> =
+                args.iter().map(|a| to_machine_term(a, vars)).collect();
+            block.push(Instruction::CallArgs {
+                predicate: call_target(functor, args.len()),
+                args: machine_args.into(),
+            });
         },
         Term::Var(_) => return Err(Box::from("Variable goals (call/1) are not supported yet")),
         Term::Number(_) => return Err(Box::from("A number is not a callable goal")),
@@ -260,6 +259,27 @@ pub fn compile_prolog(
     // (predicate key, clause address relative to the start of the clause code)
     let mut clause_entries: Vec<(String, usize)> = Vec::new();
 
+    // Which predicates are defined here, and which contain cuts (those are
+    // not safe tail-call targets; see module docs).
+    let mut defined: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut has_cut: std::collections::HashSet<String> = std::collections::HashSet::new();
+    for clause in &clauses {
+        let (head, body): (&Term, &[Term]) = match clause {
+            Clause::Fact { head } => (head, &[]),
+            Clause::Rule { head, body } => (head, body.as_slice()),
+            Clause::Directive { .. } => continue,
+        };
+        let key = match head {
+            Term::Atom(s) => mangle(s, 0),
+            Term::Compound(f, args) => mangle(f, args.len()),
+            _ => continue,
+        };
+        defined.insert(key.clone());
+        if body.iter().any(|g| matches!(g, Term::Atom(s) if s == "!")) {
+            has_cut.insert(key);
+        }
+    }
+
     for clause in &clauses {
         let (head, body): (&Term, &[Term]) = match clause {
             Clause::Fact { head } => (head, &[]),
@@ -270,25 +290,44 @@ pub fn compile_prolog(
         let addr = body_code.len();
 
         let mut cblock = Vec::new();
-        // Compile the head: unify argument registers with the head arguments.
-        let key = match head {
-            Term::Atom(s) => mangle(s, 0),
+        // Compile the head patterns (unified against the argument registers
+        // by the fused ClauseHead instruction).
+        let (key, patterns) = match head {
+            Term::Atom(s) => (mangle(s, 0), Vec::new()),
             Term::Compound(functor, args) => {
-                for (i, arg) in args.iter().enumerate() {
-                    emit_get(&mut cblock, &mut vars, i, arg)?;
-                }
-                mangle(functor, args.len())
+                let patterns: Vec<MachineTerm> =
+                    args.iter().map(|a| to_machine_term(a, &mut vars)).collect();
+                (mangle(functor, args.len()), patterns)
             },
             _ => return Err(Box::from("Unsupported clause head type")),
         };
-        // Compile the body goals.
-        for goal in body {
+        // Compile the body goals; the last goal becomes a tail call when
+        // its target is a cut-free predicate defined in this program.
+        let mut tail_called = false;
+        for (gi, goal) in body.iter().enumerate() {
+            let is_last = gi + 1 == body.len();
+            if is_last {
+                if let Some(target) = user_call_target(goal) {
+                    if defined.contains(&target) && !has_cut.contains(&target) {
+                        let args: Vec<MachineTerm> = match goal {
+                            Term::Compound(_, gargs) =>
+                                gargs.iter().map(|a| to_machine_term(a, &mut vars)).collect(),
+                            _ => Vec::new(),
+                        };
+                        cblock.push(Instruction::TailCallArgs { predicate: target, args: args.into() });
+                        tail_called = true;
+                        continue;
+                    }
+                }
+            }
             compile_goal(&mut cblock, &mut vars, goal)?;
         }
 
-        body_code.push(Instruction::EnterClause { nvars: vars.nvars() });
+        body_code.push(Instruction::ClauseHead { nvars: vars.nvars(), patterns: patterns.into() });
         body_code.extend(cblock);
-        body_code.push(Instruction::Proceed);
+        if !tail_called {
+            body_code.push(Instruction::Proceed);
+        }
         clause_entries.push((key, addr));
     }
 

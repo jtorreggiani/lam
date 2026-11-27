@@ -240,6 +240,11 @@ mod tests {
         let cp = ChoicePoint {
             alternatives: std::rc::Rc::new(vec![30]),
             next_alternative: 0,
+            saved_registers: machine.registers.clone(),
+            saved_control_stack: machine.control_stack.clone(),
+            saved_var_base_stack: machine.var_base_stack.clone(),
+            saved_var_base: machine.var_base,
+            saved_next_var: machine.next_var,
             trail_len: machine.change_trail.len(),
             uf_trail_len: machine.uf.trail.len(),
             call_level: 0,
@@ -351,7 +356,7 @@ mod tests {
         let mut machine = Machine::new(1, code);
         machine.step().unwrap();
         // Check that the predicate table has the new clause.
-        assert!(machine.predicate_table.get("p").unwrap().contains(&123));
+        assert!(machine.predicate_table.get("p").unwrap().clauses.contains(&123));
         // If an index table for "p" exists, the clause should be appended.
         machine.index_table.insert("p".to_string(), {
             let mut map = lam::machine::core::FxHashMap::<Vec<Term>, Vec<usize>>::default();
@@ -374,7 +379,7 @@ mod tests {
         let mut machine = Machine::new(1, code);
         machine.step().unwrap(); // AssertClause
         machine.step().unwrap(); // RetractClause
-        assert!(machine.predicate_table.get("p").unwrap().is_empty());
+        assert!(machine.predicate_table.get("p").unwrap().clauses.is_empty());
     }
 
     #[test]
@@ -402,6 +407,11 @@ mod tests {
         let cp1 = ChoicePoint {
             alternatives: std::rc::Rc::new(vec![5]),
             next_alternative: 0,
+            saved_registers: machine.registers.clone(),
+            saved_control_stack: machine.control_stack.clone(),
+            saved_var_base_stack: machine.var_base_stack.clone(),
+            saved_var_base: machine.var_base,
+            saved_next_var: machine.next_var,
             trail_len: machine.change_trail.len(),
             uf_trail_len: machine.uf.trail.len(),
             call_level: 1,
@@ -409,6 +419,11 @@ mod tests {
         let cp2 = ChoicePoint {
             alternatives: std::rc::Rc::new(vec![6]),
             next_alternative: 0,
+            saved_registers: machine.registers.clone(),
+            saved_control_stack: machine.control_stack.clone(),
+            saved_var_base_stack: machine.var_base_stack.clone(),
+            saved_var_base: machine.var_base,
+            saved_next_var: machine.next_var,
             trail_len: machine.change_trail.len(),
             uf_trail_len: machine.uf.trail.len(),
             call_level: 2,

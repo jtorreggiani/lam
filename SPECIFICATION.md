@@ -323,7 +323,40 @@ Below is the specification of each instruction in the LAM instruction set.
 
 ---
 
-### 28. Halt
+### 28. Compare { op, lhs, rhs }
+- Effect:
+  - Evaluates both term expressions arithmetically (variables are clause-relative offsets; integers with `+`, `-`, `*`, `/`, `mod`) and succeeds iff the relation `op` (one of `<`, `>`, `=<`, `>=`, `=:=`, `=\=`) holds; otherwise fails (backtracks).
+  - Operand expressions are compiled at load time; evaluation allocates nothing and touches no registers.
+
+---
+
+### 29. IsTerm { target, expr }
+- Effect:
+  - Evaluates `expr` arithmetically and unifies `target` (typically a clause variable) with the resulting integer constant.
+
+---
+
+### 30. ClauseHead { nvars, patterns }
+- Effect:
+  - Fused clause head: performs EnterClause { nvars }, then unifies argument register `i` with `patterns[i]` for each pattern, in place (patterns are not materialized; pattern variables bind directly to shared subterms of the register contents). An empty argument register receives the materialized pattern.
+  - Any unification failure backtracks.
+
+---
+
+### 31. CallArgs { predicate, args }
+- Effect:
+  - Fused call: materializes each argument term into argument register `i`, then performs the Call protocol (builtin dispatch, or user-predicate transfer with first-argument indexing: clauses whose head tag cannot match the first argument are skipped, and no choice point is created when at most one candidate remains).
+
+---
+
+### 32. TailCallArgs { predicate, args }
+- Effect:
+  - Last-call optimization: materializes the arguments, ends the current clause activation (restoring the caller's variable base), and transfers to the predicate WITHOUT pushing a control frame; the callee returns through the caller's frame. Deep determinate recursion therefore runs in constant control-stack space.
+  - The compiler emits this only for targets defined in the same program that contain no cuts (a cut in a tail-called clause would prune the caller's choice points, since tail calls share the caller's control depth).
+
+---
+
+### 33. Halt
 - Precondition:
   - None.
 - Effect:
@@ -358,6 +391,12 @@ The machine registers the following built-ins (callable via Call):
       sigma(t1) = sigma(t2)
   
   The union-find mechanism (with trailing and rollback via undo_trail) guarantees this invariant.
+
+- **First-Argument Indexing:**  
+  Each predicate's clauses carry a tag describing their head's first argument (constant, string, functor/arity, or any). A call filters candidate clauses by the resolved first argument; calls with a single candidate create no choice point.
+
+- **Choice Point Representation:**  
+  A choice point stores the clause list (shared), trail positions, and shallow snapshots of the register prefix (up to the predicate's arity), control stack, and variable-base stack. Registers/stacks are restored from the snapshots; variable bindings and environments are restored by unwinding the trails.
 
 - **Backtracking Invariant:**  
   When a Fail instruction triggers backtracking, the machine’s state (registers, control stack, environment stack, variable base/base stack/fresh counter, variable bindings) is restored to the state at the most recent choice point by unwinding the change trail and union-find trail. Alternative clauses are retried in source order.

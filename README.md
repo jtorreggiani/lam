@@ -164,20 +164,29 @@ SWI-Prolog (if `swipl` is on your PATH), comparing wall-clock time with each
 engine's startup baseline subtracted and verifying both engines produce the
 identical first solution.
 
-Indicative results (Apple Silicon, SWI-Prolog 11.0):
+Indicative results (Apple Silicon, SWI-Prolog 11.0; startup baseline subtracted):
 
 | workload                  | LAM     | SWI-Prolog | ratio |
 |---------------------------|---------|------------|-------|
-| queens(12) first solution | ~2.5ms  | ~1.0ms     | ~2.6x |
-| queens(9) exhaustive      | ~50ms   | ~7.5ms     | ~6.6x |
-| queens(10) exhaustive     | ~242ms  | ~31ms      | ~7.9x |
+| fib(24), deterministic    | ~18ms   | ~21ms      | **0.9x** |
+| queens(12) first solution | <1ms    | <1ms       | ~parity |
+| queens(9) exhaustive      | ~16ms   | ~7ms       | ~2.3x |
+| queens(10) exhaustive     | ~75ms   | ~31ms      | ~2.4x |
+| nrev(30) x2000            | ~107ms  | ~14ms      | ~7.5x |
 
-LAM uses WAM-style trail-based backtracking (choice points record trail
-positions; nothing is snapshotted), reference-counted structure-shared terms,
-flat-array variable bindings, and allocation-free failure paths. The
-remaining gap to SWI-Prolog comes from interpreting an instruction enum
-rather than executing flattened WAM bytecode with tagged words and
-first-argument clause indexing — the next optimization frontier.
+LAM reaches parity with SWI-Prolog on deterministic call/arithmetic
+workloads and is within ~2.5x on backtracking search, via: trail-based
+backtracking with pooled choice points, first-argument clause indexing,
+last-call optimization (constant-stack deep recursion), fused
+superinstructions (`ClauseHead`, `CallArgs`, `TailCallArgs`), load-time
+compiled arithmetic (`Compare`, `IsTerm`), Rc-shared structure-copying
+terms with interned functors, and per-call-site resolution caches.
+
+The remaining gap is concentrated in list/structure creation (`nrev`):
+LAM's boxed Rc terms and ever-growing binding store cost more per cons
+cell than a real WAM's tagged heap words, and nothing reclaims variable
+slots deterministically. A tagged-word heap with trail-truncation and GC
+is the next frontier.
 
 ---
 
