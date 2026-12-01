@@ -139,34 +139,76 @@ enum AExpr {
     Neg(Box<AExpr>),
 }
 
-/// First-argument index tag for one clause.
-#[derive(Debug, Clone, Copy, PartialEq)]
-enum IdxTag {
-    Any,
-    Atom(u32),
-    Int(i64),
-    List,
-    Struct(u32, u16),
+/// Source/target location for a flattened term micro-op.
+#[derive(Debug, Clone, Copy)]
+enum Loc {
+    Reg(u32),
+    /// Clause-relative variable slot (used for nested compounds, which are
+    /// lifted into hidden slots at flatten time).
+    Slot(u32),
 }
 
-impl IdxTag {
-    /// `arg` is the dereferenced first argument cell, if the register holds
-    /// one; `None` or an unbound REF matches every clause.
-    #[inline]
-    fn matches(self, arg: Option<Cell>) -> bool {
-        let c = match arg {
-            None => return true,
-            Some(c) => c,
-        };
-        match self {
-            IdxTag::Any => true,
-            _ if c.tag() == TAG_REF => true,
-            IdxTag::Atom(id) => c.tag() == TAG_ATM && c.addr() as u32 == id,
-            IdxTag::Int(n) => c.tag() == TAG_INT && c.int() == n,
-            IdxTag::List => c.tag() == TAG_LIS,
-            IdxTag::Struct(..) => c.tag() == TAG_STR, // functor checked by head
-        }
+/// One micro-op of a flattened head-match or argument-build stream.
+///
+/// Patterns and call arguments are compiled into flat `Copy` arrays of
+/// these (classic WAM get/unify/put/set instructions): matching and
+/// building run as a single linear loop with an explicit read/write mode —
+/// no recursion, no pointer-chasing through pattern trees.
+#[derive(Debug, Clone, Copy)]
+enum HOp {
+    // --- head: match a location against a pattern component ---
+    /// First occurrence of a variable: store the cell directly.
+    GetVar { off: u32, loc: Loc },
+    /// Repeat occurrence: full unification.
+    GetVal { off: u32, loc: Loc },
+    GetAtom { atom: u32, loc: Loc },
+    GetInt { val: i64, loc: Loc },
+    /// Enter list mode (read if bound, write if unbound); 2 U-ops follow.
+    GetList { loc: Loc },
+    /// Enter structure mode; `arity` U-ops follow.
+    GetStruct { fun: u32, arity: u32, loc: Loc },
+    // --- body: write a call-argument register ---
+    PutVar { off: u32, reg: u32 },
+    PutAtom { atom: u32, reg: u32 },
+    PutInt { val: i64, reg: u32 },
+    /// Build a list cell into `loc`; 2 U-ops follow in write mode.
+    PutList { loc: Loc },
+    PutStruct { fun: u32, arity: u32, loc: Loc },
+    // --- subterm ops under the active mode ---
+    /// read: store the next cell into the slot; write: emit a slot handle.
+    UVar { off: u32 },
+    /// read: unify the next cell with the slot; write: emit the slot's value.
+    UVal { off: u32 },
+    UAtom { atom: u32 },
+    UInt { val: i64 },
+}
+
+/// First-argument index keys: one u64 per clause, compared against the
+/// classified first call argument with a single equality test.
+///
+/// - `ANY_KEY` (all ones) matches every argument.
+/// - Atom/integer clauses use the argument cell's exact bit pattern.
+/// - Structure clauses use the FUN cell's bit pattern — precise
+///   functor/arity indexing for free.
+/// - List clauses use a reserved key that no real cell can produce.
+const ANY_KEY: u64 = u64::MAX;
+const LIS_KEY: u64 = (1 << TAG_BITS) | TAG_FWD; // FWD-tagged: never a value
+
+/// Classifies a dereferenced first argument. `None` (unbound or absent)
+/// matches every clause.
+#[inline(always)]
+fn arg_key(heap: &[Cell], d: Cell) -> Option<u64> {
+    match d.tag() {
+        TAG_ATM | TAG_INT => Some(d.0),
+        TAG_LIS => Some(LIS_KEY),
+        TAG_STR => Some(heap[d.addr()].0),
+        _ => None, // REF (unbound) or EMPTY
     }
+}
+
+#[inline(always)]
+fn key_matches(tag: u64, key: Option<u64>) -> bool {
+    tag == ANY_KEY || key.map_or(true, |k| tag == k)
 }
 
 /// Call destination, resolved at load time.
@@ -192,17 +234,18 @@ enum Builtin {
 /// clause addresses carry over unchanged.
 #[derive(Debug, Clone)]
 enum Op {
-    /// Fused clause head: allocate `nvars` fresh variables, then match each
-    /// pattern against its argument register.
-    Head { nvars: u32, patterns: Rc<[CTerm]> },
-    /// Fused call: materialize args into registers, then transfer.
-    Call { target: Target, args: Rc<[CTerm]> },
+    /// Fused clause head: allocate `nvars` fresh variables (natural +
+    /// hidden), then run the flattened match stream. `arity` is the number
+    /// of argument registers the head consumes.
+    Head { nvars: u32, arity: u32, hops: Rc<[HOp]> },
+    /// Fused call: run the flattened argument-build stream, then transfer.
+    Call { target: Target, hops: Rc<[HOp]> },
     /// Fused last call: like Call but pushes no frame.
-    TailCall { target: Target, args: Rc<[CTerm]> },
+    TailCall { target: Target, hops: Rc<[HOp]> },
     Compare { op: CmpOp, lhs: AExpr, rhs: AExpr },
     Is { target: CTerm, expr: AExpr },
-    /// Register a clause (preamble). Tag and width are precomputed.
-    Assert { pred: u32, addr: u32, tag: IdxTag, width: u32 },
+    /// Register a clause (preamble). Tag key and width are precomputed.
+    Assert { pred: u32, addr: u32, tag: u64, width: u32 },
     /// Query-output helpers.
     PutAtom { reg: u32, atom: u32 },
     PutVar { reg: u32, off: u32 },
@@ -216,7 +259,8 @@ enum Op {
 struct Pred {
     name: Rc<str>,
     clauses: Vec<u32>,
-    tags: Vec<IdxTag>,
+    /// First-argument index key per clause (see `ANY_KEY`).
+    tags: Vec<u64>,
     /// Argument registers a retry must restore (max head arity).
     width: u32,
 }
@@ -391,20 +435,157 @@ impl Loader {
     }
 }
 
-/// Index tag + head arity of a translated clause, read from its Head op.
-fn head_info(ops: &[Op], addr: usize) -> (IdxTag, u32) {
-    match ops.get(addr) {
-        Some(Op::Head { patterns, .. }) => {
-            let tag = match patterns.first() {
-                None | Some(CTerm::Var(_)) => IdxTag::Any,
-                Some(CTerm::Int(n)) => IdxTag::Int(*n),
-                Some(CTerm::Atom(a)) => IdxTag::Atom(*a),
-                Some(CTerm::List(..)) => IdxTag::List,
-                Some(CTerm::Struct(f, args)) => IdxTag::Struct(*f, args.len() as u16),
-            };
-            (tag, patterns.len() as u32)
+/// Per-clause flattening state: which variable offsets have occurred (for
+/// the first-occurrence GetVar/UVar fast path) and the next hidden slot.
+struct ClauseCtx {
+    seen: Vec<bool>,
+    hidden_next: u32,
+}
+
+impl ClauseCtx {
+    fn new(natural_nvars: u32) -> ClauseCtx {
+        ClauseCtx { seen: vec![false; natural_nvars as usize], hidden_next: natural_nvars }
+    }
+
+    fn first_occurrence(&mut self, off: u32) -> bool {
+        let i = off as usize;
+        if i >= self.seen.len() {
+            self.seen.resize(i + 1, false);
+        }
+        let first = !self.seen[i];
+        self.seen[i] = true;
+        first
+    }
+
+    fn hidden(&mut self) -> u32 {
+        let h = self.hidden_next;
+        self.hidden_next += 1;
+        if (h as usize) >= self.seen.len() {
+            self.seen.resize(h as usize + 1, false);
+        }
+        self.seen[h as usize] = true;
+        h
+    }
+}
+
+/// Flattens a head pattern matched against `loc` into `out`.
+fn flatten_match(ct: &CTerm, loc: Loc, out: &mut Vec<HOp>, ctx: &mut ClauseCtx) {
+    match ct {
+        CTerm::Var(off) => {
+            if ctx.first_occurrence(*off) {
+                out.push(HOp::GetVar { off: *off, loc });
+            } else {
+                out.push(HOp::GetVal { off: *off, loc });
+            }
         },
-        _ => (IdxTag::Any, u32::MAX),
+        CTerm::Int(n) => out.push(HOp::GetInt { val: *n, loc }),
+        CTerm::Atom(a) => out.push(HOp::GetAtom { atom: *a, loc }),
+        CTerm::List(h, t) => {
+            out.push(HOp::GetList { loc });
+            let mut pending: Vec<(u32, &CTerm)> = Vec::new();
+            flatten_sub(h, out, &mut pending, ctx);
+            flatten_sub(t, out, &mut pending, ctx);
+            for (hid, sub) in pending {
+                flatten_match(sub, Loc::Slot(hid), out, ctx);
+            }
+        },
+        CTerm::Struct(f, args) => {
+            out.push(HOp::GetStruct { fun: *f, arity: args.len() as u32, loc });
+            let mut pending: Vec<(u32, &CTerm)> = Vec::new();
+            for a in args.iter() {
+                flatten_sub(a, out, &mut pending, ctx);
+            }
+            for (hid, sub) in pending {
+                flatten_match(sub, Loc::Slot(hid), out, ctx);
+            }
+        },
+    }
+}
+
+/// Emits the subterm op for one component of a list/structure group.
+/// Nested compounds are captured into a hidden slot and matched afterwards.
+fn flatten_sub<'a>(
+    ct: &'a CTerm,
+    out: &mut Vec<HOp>,
+    pending: &mut Vec<(u32, &'a CTerm)>,
+    ctx: &mut ClauseCtx,
+) {
+    match ct {
+        CTerm::Var(off) => {
+            if ctx.first_occurrence(*off) {
+                out.push(HOp::UVar { off: *off });
+            } else {
+                out.push(HOp::UVal { off: *off });
+            }
+        },
+        CTerm::Int(n) => out.push(HOp::UInt { val: *n }),
+        CTerm::Atom(a) => out.push(HOp::UAtom { atom: *a }),
+        _ => {
+            let hid = ctx.hidden();
+            out.push(HOp::UVar { off: hid });
+            pending.push((hid, ct));
+        },
+    }
+}
+
+/// Flattens a call argument built into register `reg`. Nested compounds are
+/// built bottom-up into hidden slots.
+fn flatten_build(ct: &CTerm, reg: u32, out: &mut Vec<HOp>, ctx: &mut ClauseCtx) {
+    match ct {
+        CTerm::Var(off) => out.push(HOp::PutVar { off: *off, reg }),
+        CTerm::Int(n) => out.push(HOp::PutInt { val: *n, reg }),
+        CTerm::Atom(a) => out.push(HOp::PutAtom { atom: *a, reg }),
+        _ => flatten_build_into(ct, Loc::Reg(reg), out, ctx),
+    }
+}
+
+fn flatten_build_into(ct: &CTerm, loc: Loc, out: &mut Vec<HOp>, ctx: &mut ClauseCtx) {
+    // Children first (bottom-up), so their slots are ready when emitted.
+    let subs: Vec<&CTerm> = match ct {
+        CTerm::List(h, t) => vec![h, t],
+        CTerm::Struct(_, args) => args.iter().collect(),
+        _ => unreachable!("flatten_build_into is only called for compounds"),
+    };
+    let mut sub_ops: Vec<HOp> = Vec::with_capacity(subs.len());
+    for sub in subs {
+        match sub {
+            CTerm::Var(off) => sub_ops.push(HOp::UVal { off: *off }),
+            CTerm::Int(n) => sub_ops.push(HOp::UInt { val: *n }),
+            CTerm::Atom(a) => sub_ops.push(HOp::UAtom { atom: *a }),
+            _ => {
+                let hid = ctx.hidden();
+                flatten_build_into(sub, Loc::Slot(hid), out, ctx);
+                sub_ops.push(HOp::UVal { off: hid });
+            },
+        }
+    }
+    match ct {
+        CTerm::List(..) => out.push(HOp::PutList { loc }),
+        CTerm::Struct(f, args) => {
+            out.push(HOp::PutStruct { fun: *f, arity: args.len() as u32, loc })
+        },
+        _ => unreachable!(),
+    }
+    out.extend_from_slice(&sub_ops);
+}
+
+/// Index tag + head arity of a translated clause, read from its Head op.
+fn head_info(ops: &[Op], addr: usize) -> (u64, u32) {
+    match ops.get(addr) {
+        Some(Op::Head { arity, hops, .. }) => {
+            // The flattened stream begins with argument 0's top-level op.
+            let tag = match hops.first() {
+                Some(HOp::GetInt { val, loc: Loc::Reg(0) }) => Cell::immediate(*val).0,
+                Some(HOp::GetAtom { atom, loc: Loc::Reg(0) }) => Cell::atm(*atom).0,
+                Some(HOp::GetList { loc: Loc::Reg(0) }) => LIS_KEY,
+                Some(HOp::GetStruct { fun, arity, loc: Loc::Reg(0) }) => {
+                    Cell::fun(*fun, *arity as usize).0
+                },
+                _ => ANY_KEY,
+            };
+            (tag, *arity)
+        },
+        _ => (ANY_KEY, u32::MAX),
     }
 }
 
@@ -419,61 +600,157 @@ impl HeapMachine {
             pred_ids: FxHashMap::default(),
         };
 
-        let mut ops = Vec::with_capacity(code.len());
+        // Pass 1: translate instructions into term templates (1:1, so clause
+        // addresses carry over).
+        enum Pre {
+            Head { nvars: u32, patterns: Box<[CTerm]> },
+            Call { target: Target, args: Box<[CTerm]>, tail: bool },
+            Compare { op: CmpOp, lhs: AExpr, rhs: AExpr },
+            Is { target: CTerm, expr: AExpr },
+            Assert { pred: u32, addr: u32 },
+            PutAtom { reg: u32, atom: u32 },
+            PutVar { reg: u32, off: u32 },
+            Proceed,
+            Cut,
+            Fail,
+            Halt,
+        }
+        let mut pre = Vec::with_capacity(code.len());
         for instr in code {
-            let op = match instr {
+            let p = match instr {
                 Instruction::ClauseHead { nvars, patterns } => {
                     let pats: Option<Box<[CTerm]>> =
                         patterns.iter().map(|p| ld.cterm(p)).collect();
-                    Op::Head { nvars: *nvars as u32, patterns: Rc::from(pats?) }
+                    Pre::Head { nvars: *nvars as u32, patterns: pats? }
                 },
                 Instruction::CallArgs { predicate, args } => {
                     let cargs: Option<Box<[CTerm]>> = args.iter().map(|a| ld.cterm(a)).collect();
-                    Op::Call { target: ld.target(predicate), args: Rc::from(cargs?) }
+                    Pre::Call { target: ld.target(predicate), args: cargs?, tail: false }
                 },
                 Instruction::TailCallArgs { predicate, args } => {
                     let cargs: Option<Box<[CTerm]>> = args.iter().map(|a| ld.cterm(a)).collect();
-                    Op::TailCall { target: ld.target(predicate), args: Rc::from(cargs?) }
+                    Pre::Call { target: ld.target(predicate), args: cargs?, tail: true }
                 },
                 Instruction::Call { predicate } => {
-                    Op::Call { target: ld.target(predicate), args: Rc::from([]) }
+                    Pre::Call { target: ld.target(predicate), args: Box::from([]), tail: false }
                 },
-                Instruction::Compare { op, lhs, rhs } => Op::Compare {
-                    op: *op,
-                    lhs: ld.aexpr(lhs)?,
-                    rhs: ld.aexpr(rhs)?,
+                Instruction::Compare { op, lhs, rhs } => {
+                    Pre::Compare { op: *op, lhs: ld.aexpr(lhs)?, rhs: ld.aexpr(rhs)? }
                 },
-                Instruction::IsTerm { target, expr } => Op::Is {
-                    target: ld.cterm(target)?,
-                    expr: ld.aexpr(expr)?,
+                Instruction::IsTerm { target, expr } => {
+                    Pre::Is { target: ld.cterm(target)?, expr: ld.aexpr(expr)? }
                 },
                 Instruction::AssertClause { predicate, address } => {
-                    // Tag/width filled in a second pass (clause ops may not
-                    // be translated yet).
-                    Op::Assert {
-                        pred: ld.pred(predicate),
-                        addr: *address as u32,
-                        tag: IdxTag::Any,
-                        width: u32::MAX,
-                    }
+                    Pre::Assert { pred: ld.pred(predicate), addr: *address as u32 }
                 },
                 Instruction::PutStr { register, value } => {
-                    Op::PutAtom { reg: *register as u32, atom: ld.atom(value) }
+                    Pre::PutAtom { reg: *register as u32, atom: ld.atom(value) }
                 },
                 Instruction::PutVar { register, var_id, .. } => {
-                    Op::PutVar { reg: *register as u32, off: *var_id as u32 }
+                    Pre::PutVar { reg: *register as u32, off: *var_id as u32 }
                 },
-                Instruction::Proceed => Op::Proceed,
-                Instruction::Cut => Op::Cut,
-                Instruction::Fail => Op::Fail,
-                Instruction::Halt => Op::Halt,
+                Instruction::Proceed => Pre::Proceed,
+                Instruction::Cut => Pre::Cut,
+                Instruction::Fail => Pre::Fail,
+                Instruction::Halt => Pre::Halt,
                 // Anything else is the legacy tier.
                 _ => return None,
             };
-            ops.push(op);
+            pre.push(p);
         }
 
-        // Second pass: fill clause tags/widths now every op exists.
+        // Natural variable count of the entry segment (ops before the first
+        // clause head run at variable base 0).
+        let mut entry_natural = 0usize;
+        for p in &pre {
+            match p {
+                Pre::Head { .. } => break,
+                Pre::Call { args, .. } => {
+                    for a in args.iter() {
+                        entry_natural = entry_natural.max(max_var(a) + 1);
+                    }
+                },
+                Pre::Is { target, expr } => {
+                    entry_natural = entry_natural.max(max_var(target) + 1);
+                    entry_natural = entry_natural.max(max_avar(expr) + 1);
+                },
+                Pre::Compare { lhs, rhs, .. } => {
+                    entry_natural = entry_natural.max(max_avar(lhs) + 1);
+                    entry_natural = entry_natural.max(max_avar(rhs) + 1);
+                },
+                Pre::PutVar { off, .. } => {
+                    entry_natural = entry_natural.max(*off as usize + 1);
+                },
+                _ => {},
+            }
+        }
+
+        // Pass 2: flatten patterns/arguments into micro-op streams, tracking
+        // a per-clause context so nested compounds get hidden slots and the
+        // clause's variable count is patched to include them.
+        let mut ops: Vec<Op> = Vec::with_capacity(pre.len());
+        let mut ctx = ClauseCtx::new(entry_natural as u32);
+        // Index of the Head op the current context belongs to (None = entry).
+        let mut ctx_head: Option<usize> = None;
+        let mut entry_vars = entry_natural;
+
+        macro_rules! finish_ctx {
+            () => {
+                match ctx_head {
+                    Some(h) => {
+                        if let Op::Head { nvars, .. } = &mut ops[h] {
+                            *nvars = ctx.hidden_next;
+                        }
+                    },
+                    None => entry_vars = ctx.hidden_next as usize,
+                }
+            };
+        }
+
+        for p in pre {
+            let op = match p {
+                Pre::Head { nvars, patterns } => {
+                    finish_ctx!();
+                    ctx = ClauseCtx::new(nvars);
+                    ctx_head = Some(ops.len());
+                    let mut hops = Vec::new();
+                    for (i, pat) in patterns.iter().enumerate() {
+                        flatten_match(pat, Loc::Reg(i as u32), &mut hops, &mut ctx);
+                    }
+                    Op::Head {
+                        nvars,
+                        arity: patterns.len() as u32,
+                        hops: Rc::from(hops),
+                    }
+                },
+                Pre::Call { target, args, tail } => {
+                    let mut hops = Vec::new();
+                    for (i, a) in args.iter().enumerate() {
+                        flatten_build(a, i as u32, &mut hops, &mut ctx);
+                    }
+                    if tail {
+                        Op::TailCall { target, hops: Rc::from(hops) }
+                    } else {
+                        Op::Call { target, hops: Rc::from(hops) }
+                    }
+                },
+                Pre::Compare { op, lhs, rhs } => Op::Compare { op, lhs, rhs },
+                Pre::Is { target, expr } => Op::Is { target, expr },
+                Pre::Assert { pred, addr } => {
+                    Op::Assert { pred, addr, tag: ANY_KEY, width: u32::MAX }
+                },
+                Pre::PutAtom { reg, atom } => Op::PutAtom { reg, atom },
+                Pre::PutVar { reg, off } => Op::PutVar { reg, off },
+                Pre::Proceed => Op::Proceed,
+                Pre::Cut => Op::Cut,
+                Pre::Fail => Op::Fail,
+                Pre::Halt => Op::Halt,
+            };
+            ops.push(op);
+        }
+        finish_ctx!();
+
+        // Pass 3: fill clause tags/widths now every Head is flattened.
         for i in 0..ops.len() {
             if let Op::Assert { addr, .. } = ops[i] {
                 let (tag, width) = head_info(&ops, addr as usize);
@@ -486,34 +763,25 @@ impl HeapMachine {
 
         // Register file: widest op footprint.
         let mut nregs = 8usize;
-        // Entry-segment variables (ops before the first Head run at base 0).
-        let mut entry_vars = 0usize;
-        let mut seen_head = false;
         for op in &ops {
             match op {
-                Op::Head { patterns, .. } => {
-                    seen_head = true;
-                    nregs = nregs.max(patterns.len());
-                },
-                Op::Call { args, .. } | Op::TailCall { args, .. } => {
-                    nregs = nregs.max(args.len());
-                    if !seen_head {
-                        for a in args.iter() {
-                            entry_vars = entry_vars.max(max_var(a) + 1);
+                Op::Head { arity, .. } => nregs = nregs.max(*arity as usize),
+                Op::Call { hops, .. } | Op::TailCall { hops, .. } => {
+                    for h in hops.iter() {
+                        match h {
+                            HOp::PutVar { reg, .. }
+                            | HOp::PutAtom { reg, .. }
+                            | HOp::PutInt { reg, .. } => nregs = nregs.max(*reg as usize + 1),
+                            HOp::PutList { loc: Loc::Reg(r) }
+                            | HOp::PutStruct { loc: Loc::Reg(r), .. } => {
+                                nregs = nregs.max(*r as usize + 1)
+                            },
+                            _ => {},
                         }
                     }
                 },
-                Op::PutAtom { reg, .. } => nregs = nregs.max(*reg as usize + 1),
-                Op::PutVar { reg, off } => {
-                    nregs = nregs.max(*reg as usize + 1);
-                    if !seen_head {
-                        entry_vars = entry_vars.max(*off as usize + 1);
-                    }
-                },
-                Op::Is { target, .. } => {
-                    if !seen_head {
-                        entry_vars = entry_vars.max(max_var(target) + 1);
-                    }
+                Op::PutAtom { reg, .. } | Op::PutVar { reg, .. } => {
+                    nregs = nregs.max(*reg as usize + 1)
                 },
                 _ => {},
             }
@@ -580,8 +848,34 @@ impl HeapMachine {
     // -----------------------------------------------------------------
 
     fn unify(&mut self, a: Cell, b: Cell) -> bool {
+        // Fast path: variable/constant pairs need no stack.
+        let d1 = self.deref(a);
+        let d2 = self.deref(b);
+        if d1 == d2 {
+            return true;
+        }
+        match (d1.tag(), d2.tag()) {
+            (TAG_REF, TAG_REF) => {
+                if d1.addr() < d2.addr() {
+                    self.bind(d2.addr(), d1);
+                } else {
+                    self.bind(d1.addr(), d2);
+                }
+                return true;
+            },
+            (TAG_REF, _) => {
+                self.bind(d1.addr(), d2);
+                return true;
+            },
+            (_, TAG_REF) => {
+                self.bind(d2.addr(), d1);
+                return true;
+            },
+            (TAG_INT, _) | (TAG_ATM, _) => return false, // d1 != d2 established
+            _ => {},
+        }
         debug_assert!(self.unify_stack.is_empty());
-        self.unify_stack.push((a, b));
+        self.unify_stack.push((d1, d2));
         while let Some((a, b)) = self.unify_stack.pop() {
             let d1 = self.deref(a);
             let d2 = self.deref(b);
@@ -638,7 +932,7 @@ impl HeapMachine {
     /// Materializes a template as a cell, building structure on the heap.
     fn build(&mut self, t: &CTerm) -> Cell {
         match t {
-            CTerm::Var(off) => Cell::r#ref(self.var_base + *off as usize),
+            CTerm::Var(off) => self.deref(Cell::r#ref(self.var_base + *off as usize)),
             CTerm::Int(n) => Cell::immediate(*n),
             CTerm::Atom(a) => Cell::atm(*a),
             CTerm::List(h, tl) => {
@@ -659,67 +953,171 @@ impl HeapMachine {
         }
     }
 
-    /// Unifies a head pattern against a cell without materializing the
-    /// pattern (write mode builds only when the cell is unbound).
-    fn match_pattern(&mut self, t: &CTerm, cell: Cell) -> bool {
-        let d = self.deref(cell);
-        match t {
-            CTerm::Var(off) => {
-                let v = Cell::r#ref(self.var_base + *off as usize);
-                self.unify(v, d)
-            },
-            CTerm::Int(n) => match d.tag() {
-                TAG_INT => d.int() == *n,
-                TAG_REF => {
-                    self.bind(d.addr(), Cell::immediate(*n));
-                    true
+    /// Reads the cell at a micro-op location (registers hold cells; slots
+    /// are clause variables, read as handles).
+    #[inline(always)]
+    fn loc_cell(&self, loc: Loc) -> Cell {
+        match loc {
+            Loc::Reg(r) => self.regs[r as usize],
+            Loc::Slot(off) => Cell::r#ref(self.var_base + off as usize),
+        }
+    }
+
+    /// Runs a flattened match/build stream. Returns false on match failure.
+    ///
+    /// Mode discipline (guaranteed by the flattener): every GetList/
+    /// GetStruct/PutList/PutStruct is followed by exactly its component
+    /// count of U-ops; U-ops never appear outside a mode.
+    fn run_hops(&mut self, hops: &[HOp]) -> bool {
+        // Read mode: `rs` walks existing heap cells. Write mode: components
+        // are appended at the heap tail.
+        let mut rs: usize = 0;
+        let mut writing = false;
+        let base = self.var_base;
+        for &op in hops {
+            match op {
+                HOp::GetVar { off, loc } => {
+                    // First occurrence: the slot is fresh — store directly.
+                    let c = self.loc_cell(loc);
+                    self.heap[base + off as usize] = c;
                 },
-                _ => false,
-            },
-            CTerm::Atom(a) => match d.tag() {
-                TAG_ATM => d.addr() as u32 == *a,
-                TAG_REF => {
-                    self.bind(d.addr(), Cell::atm(*a));
-                    true
-                },
-                _ => false,
-            },
-            CTerm::List(h, tl) => match d.tag() {
-                TAG_LIS => {
-                    let a = d.addr();
-                    let (hc, tc) = (self.heap[a], self.heap[a + 1]);
-                    self.match_pattern(h, hc) && self.match_pattern(tl, tc)
-                },
-                TAG_REF => {
-                    let built = self.build(t);
-                    self.bind(d.addr(), built);
-                    true
-                },
-                _ => false,
-            },
-            CTerm::Struct(f, args) => match d.tag() {
-                TAG_STR => {
-                    let a = d.addr();
-                    let fun = self.heap[a];
-                    if fun.fun_atom() != *f || fun.fun_arity() != args.len() {
+                HOp::GetVal { off, loc } => {
+                    let c = self.loc_cell(loc);
+                    if !self.unify(Cell::r#ref(base + off as usize), c) {
                         return false;
                     }
-                    for (i, p) in args.iter().enumerate() {
-                        let c = self.heap[a + 1 + i];
-                        if !self.match_pattern(p, c) {
+                },
+                HOp::GetAtom { atom, loc } => {
+                    let d = self.deref(self.loc_cell(loc));
+                    match d.tag() {
+                        TAG_ATM if d.addr() as u32 == atom => {},
+                        TAG_REF => self.bind(d.addr(), Cell::atm(atom)),
+                        _ => return false,
+                    }
+                },
+                HOp::GetInt { val, loc } => {
+                    let d = self.deref(self.loc_cell(loc));
+                    match d.tag() {
+                        TAG_INT if d.int() == val => {},
+                        TAG_REF => self.bind(d.addr(), Cell::immediate(val)),
+                        _ => return false,
+                    }
+                },
+                HOp::GetList { loc } => {
+                    let d = self.deref(self.loc_cell(loc));
+                    match d.tag() {
+                        TAG_LIS => {
+                            rs = d.addr();
+                            writing = false;
+                        },
+                        TAG_REF => {
+                            let a = self.heap.len();
+                            self.bind(d.addr(), Cell::lis(a));
+                            writing = true;
+                        },
+                        _ => return false,
+                    }
+                },
+                HOp::GetStruct { fun, arity, loc } => {
+                    let d = self.deref(self.loc_cell(loc));
+                    match d.tag() {
+                        TAG_STR => {
+                            let a = d.addr();
+                            if self.heap[a] != Cell::fun(fun, arity as usize) {
+                                return false;
+                            }
+                            rs = a + 1;
+                            writing = false;
+                        },
+                        TAG_REF => {
+                            let fa = self.heap.len();
+                            self.heap.push(Cell::fun(fun, arity as usize));
+                            self.bind(d.addr(), Cell::str(fa));
+                            writing = true;
+                        },
+                        _ => return false,
+                    }
+                },
+                HOp::PutVar { off, reg } => {
+                    self.regs[reg as usize] = Cell::r#ref(base + off as usize);
+                },
+                HOp::PutAtom { atom, reg } => {
+                    self.regs[reg as usize] = Cell::atm(atom);
+                },
+                HOp::PutInt { val, reg } => {
+                    self.regs[reg as usize] = Cell::immediate(val);
+                },
+                HOp::PutList { loc } => {
+                    let c = Cell::lis(self.heap.len());
+                    match loc {
+                        Loc::Reg(r) => self.regs[r as usize] = c,
+                        // Hidden slot, fresh by construction.
+                        Loc::Slot(off) => self.heap[base + off as usize] = c,
+                    }
+                    writing = true;
+                },
+                HOp::PutStruct { fun, arity, loc } => {
+                    let fa = self.heap.len();
+                    self.heap.push(Cell::fun(fun, arity as usize));
+                    let c = Cell::str(fa);
+                    match loc {
+                        Loc::Reg(r) => self.regs[r as usize] = c,
+                        Loc::Slot(off) => self.heap[base + off as usize] = c,
+                    }
+                    writing = true;
+                },
+                HOp::UVar { off } => {
+                    if writing {
+                        self.heap.push(Cell::r#ref(base + off as usize));
+                    } else {
+                        let c = self.heap[rs];
+                        rs += 1;
+                        self.heap[base + off as usize] = c;
+                    }
+                },
+                HOp::UVal { off } => {
+                    if writing {
+                        let v = self.deref(Cell::r#ref(base + off as usize));
+                        self.heap.push(v);
+                    } else {
+                        let c = self.heap[rs];
+                        rs += 1;
+                        if !self.unify(Cell::r#ref(base + off as usize), c) {
                             return false;
                         }
                     }
-                    true
                 },
-                TAG_REF => {
-                    let built = self.build(t);
-                    self.bind(d.addr(), built);
-                    true
+                HOp::UAtom { atom } => {
+                    if writing {
+                        self.heap.push(Cell::atm(atom));
+                    } else {
+                        let c = self.heap[rs];
+                        rs += 1;
+                        let d = self.deref(c);
+                        match d.tag() {
+                            TAG_ATM if d.addr() as u32 == atom => {},
+                            TAG_REF => self.bind(d.addr(), Cell::atm(atom)),
+                            _ => return false,
+                        }
+                    }
                 },
-                _ => false,
-            },
+                HOp::UInt { val } => {
+                    if writing {
+                        self.heap.push(Cell::immediate(val));
+                    } else {
+                        let c = self.heap[rs];
+                        rs += 1;
+                        let d = self.deref(c);
+                        match d.tag() {
+                            TAG_INT if d.int() == val => {},
+                            TAG_REF => self.bind(d.addr(), Cell::immediate(val)),
+                            _ => return false,
+                        }
+                    }
+                },
+            }
         }
+        true
     }
 
     // -----------------------------------------------------------------
@@ -1053,15 +1451,20 @@ impl HeapMachine {
     /// clauses; more than one candidate leaves a choice point.
     fn enter_pred(&mut self, id: u32) -> Result<(), MachineError> {
         let pred = &self.preds[id as usize];
-        if pred.clauses.is_empty() {
-            return Err(MachineError::PredicateNotFound(pred.name.to_string()));
+        match pred.clauses.len() {
+            0 => return Err(MachineError::PredicateNotFound(pred.name.to_string())),
+            1 => {
+                self.pc = pred.clauses[0] as usize;
+                return Ok(());
+            },
+            _ => {},
         }
-        let arg0 = self.regs.first().map(|&c| self.deref(c)).filter(|c| c.tag() != TAG_EMPTY);
+        let key = arg_key(&self.heap, self.deref(self.regs[0]));
         let n = pred.clauses.len();
         let mut first = None;
         let mut second = None;
         for i in 0..n {
-            if pred.tags[i].matches(arg0) {
+            if key_matches(pred.tags[i], key) {
                 if first.is_none() {
                     first = Some(i);
                 } else {
@@ -1125,12 +1528,11 @@ impl HeapMachine {
 
             // Next candidate clause under the (restored) first argument.
             let pred = &self.preds[cp.pred as usize];
-            let arg0 =
-                self.regs.first().map(|&c| self.deref(c)).filter(|c| c.tag() != TAG_EMPTY);
+            let key = arg_key(&self.heap, self.deref(self.regs[0]));
             let mut i = cp.next as usize;
             let mut chosen = None;
             while i < pred.clauses.len() {
-                if pred.tags[i].matches(arg0) {
+                if key_matches(pred.tags[i], key) {
                     chosen = Some(i);
                     break;
                 }
@@ -1150,7 +1552,7 @@ impl HeapMachine {
                     let mut j = i + 1;
                     let mut more = false;
                     while j < pred.clauses.len() {
-                        if pred.tags[j].matches(arg0) {
+                        if key_matches(pred.tags[j], key) {
                             more = true;
                             break;
                         }
@@ -1255,7 +1657,7 @@ impl HeapMachine {
 
     fn execute(&mut self, op: &Op) -> Result<(), MachineError> {
         match op {
-            Op::Head { nvars, patterns } => {
+            Op::Head { nvars, arity: _, hops } => {
                 let nvars = *nvars;
                 let base = self.heap.len();
                 for i in 0..nvars as usize {
@@ -1263,25 +1665,20 @@ impl HeapMachine {
                 }
                 self.var_base = base;
                 self.cur_nvars = nvars as usize;
-                for (i, p) in patterns.iter().enumerate() {
-                    let c = self.regs[i];
-                    if c == Cell::EMPTY {
-                        let built = self.build(p);
-                        self.regs[i] = built;
-                    } else if !self.match_pattern(p, c) {
-                        return Err(MachineError::UnificationFailed(String::new()));
-                    }
+                let hops = Rc::clone(hops);
+                if self.run_hops(&hops) {
+                    Ok(())
+                } else {
+                    Err(MachineError::UnificationFailed(String::new()))
                 }
-                Ok(())
             },
-            Op::Call { target, args } => {
+            Op::Call { target, hops } => {
                 if self.heap.len() >= self.gc_threshold {
                     self.gc();
                 }
-                for (i, a) in args.iter().enumerate() {
-                    let c = self.build(a);
-                    self.regs[i] = c;
-                }
+                let hops = Rc::clone(hops);
+                // Build streams cannot fail (they only write).
+                let _ = self.run_hops(&hops);
                 match target {
                     Target::Builtin(b) => self.builtin(*b),
                     Target::Pred(id) => {
@@ -1294,14 +1691,12 @@ impl HeapMachine {
                     },
                 }
             },
-            Op::TailCall { target, args } => {
+            Op::TailCall { target, hops } => {
                 if self.heap.len() >= self.gc_threshold {
                     self.gc();
                 }
-                for (i, a) in args.iter().enumerate() {
-                    let c = self.build(a);
-                    self.regs[i] = c;
-                }
+                let hops = Rc::clone(hops);
+                let _ = self.run_hops(&hops);
                 match target {
                     Target::Builtin(b) => self.builtin(*b),
                     Target::Pred(id) => self.enter_pred(*id),
@@ -1365,6 +1760,20 @@ impl HeapMachine {
                 Ok(())
             },
         }
+    }
+}
+
+/// Highest variable offset mentioned in an arithmetic expression (0 if none).
+fn max_avar(e: &AExpr) -> usize {
+    match e {
+        AExpr::Int(_) => 0,
+        AExpr::Var(off) => *off as usize,
+        AExpr::Add(a, b)
+        | AExpr::Sub(a, b)
+        | AExpr::Mul(a, b)
+        | AExpr::Div(a, b)
+        | AExpr::Mod(a, b) => max_avar(a).max(max_avar(b)),
+        AExpr::Neg(a) => max_avar(a),
     }
 }
 

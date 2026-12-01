@@ -168,21 +168,24 @@ Indicative results (Apple Silicon, SWI-Prolog 11.0; startup baseline subtracted)
 
 | workload                  | LAM     | SWI-Prolog | ratio |
 |---------------------------|---------|------------|-------|
-| fib(24), deterministic    | ~7ms    | ~16ms      | **0.4-0.7x — faster** |
+| fib(24), deterministic    | ~12-13ms| ~18-22ms   | **0.6-0.7x — faster** |
 | queens(12) first solution | <1ms    | <1ms       | **parity** |
-| queens(9) exhaustive      | ~6-9ms  | ~5-9ms     | **1.0x — parity** |
-| queens(10) exhaustive     | ~30-39ms| ~28-38ms   | **1.0x — parity** |
-| nrev(30) x2000            | ~34ms   | ~14ms      | ~2.0x |
+| queens(9) exhaustive      | ~6-7ms  | ~6-8ms     | **0.8-1.0x — at/ahead** |
+| queens(10) exhaustive     | ~28-30ms| ~32-36ms   | **0.8-0.9x — faster** |
+| nrev(30) x2000            | ~23ms   | ~15-18ms   | ~1.4-1.5x |
 
 Compiled Prolog runs on LAM's **tagged-word heap engine**
 (`src/machine/heap.rs`): terms are single 64-bit cells on a flat heap,
 binding writes one word, the trail stores bare addresses, and backtracking
 truncates the heap — reclaiming every structure built since the choice
-point in O(1). Atoms and predicates are interned to integer ids at load
-time, so the interpreter loop performs no string hashing. Combined with
-first-argument indexing, last-call optimization, and load-time compiled
-arithmetic, this reaches parity with SWI-Prolog on backtracking search and
-runs well ahead of it on deterministic workloads.
+point in O(1). Head patterns and call arguments are compiled at load time
+into flat WAM-style micro-op streams (get/unify/put with read/write mode;
+nested compounds lifted into hidden slots), so matching and building run
+as linear loops with no recursion or pointer chasing. First-argument
+indexing compares one precomputed 64-bit key per clause (exact
+functor/arity for structures). Atoms and predicates are interned to
+integer ids; the interpreter performs no string hashing. The result runs
+at or ahead of SWI-Prolog on search and deterministic workloads.
 
 The engine also has a Cheney-style copying garbage collector that runs
 at call boundaries when the heap crosses a threshold, cooperating with
