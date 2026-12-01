@@ -168,11 +168,11 @@ Indicative results (Apple Silicon, SWI-Prolog 11.0; startup baseline subtracted)
 
 | workload                  | LAM     | SWI-Prolog | ratio |
 |---------------------------|---------|------------|-------|
-| fib(24), deterministic    | ~7ms    | ~16ms      | **0.4x — 2.3x faster** |
+| fib(24), deterministic    | ~7ms    | ~16ms      | **0.4-0.7x — faster** |
 | queens(12) first solution | <1ms    | <1ms       | **parity** |
-| queens(9) exhaustive      | ~6.4ms  | ~5.1ms     | ~1.3x |
-| queens(10) exhaustive     | ~30ms   | ~29ms      | **~1.1x — parity** |
-| nrev(30) x2000            | ~34ms   | ~13ms      | ~2.6x |
+| queens(9) exhaustive      | ~6-9ms  | ~5-9ms     | **1.0x — parity** |
+| queens(10) exhaustive     | ~30-39ms| ~28-38ms   | **1.0x — parity** |
+| nrev(30) x2000            | ~34ms   | ~14ms      | ~2.0x |
 
 Compiled Prolog runs on LAM's **tagged-word heap engine**
 (`src/machine/heap.rs`): terms are single 64-bit cells on a flat heap,
@@ -184,9 +184,13 @@ first-argument indexing, last-call optimization, and load-time compiled
 arithmetic, this reaches parity with SWI-Prolog on backtracking search and
 runs well ahead of it on deterministic workloads.
 
-The remaining gap (list-heavy deterministic code, `nrev`) is garbage
-collection: the heap only shrinks on backtracking, so long deterministic
-runs grow it monotonically. A heap GC is the final frontier.
+The engine also has a Cheney-style copying garbage collector that runs
+at call boundaries when the heap crosses a threshold, cooperating with
+live choice points (trail compaction, anchor rebasing). Deterministic
+runs therefore execute in constant memory — the 2000-iteration `nrev`
+benchmark peaks under 6MB of RSS. The remaining `nrev` gap is
+fine-grained WAM instruction selection (register-allocated temporary
+variables), not memory management.
 
 The legacy boxed-term machine (`src/machine/core.rs`) remains the
 reference implementation, runs hand-written `.lam` files, and serves as

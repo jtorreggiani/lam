@@ -30,6 +30,9 @@
 
 use std::rc::Rc;
 
+/// Heap cells before the first collection is considered (64K cells = 512KB).
+const GC_INITIAL_THRESHOLD: usize = 1 << 16;
+
 use crate::machine::core::FxHashMap;
 use crate::machine::error_handling::MachineError;
 use crate::machine::instruction::{CmpOp, Instruction};
@@ -49,6 +52,7 @@ const TAG_ATM: u64 = 3; // payload: atom id
 const TAG_INT: u64 = 4; // payload: 61-bit signed immediate
 const TAG_FUN: u64 = 5; // payload: atom id << 16 | arity (heap-only)
 const TAG_EMPTY: u64 = 6; // uninitialized register
+const TAG_FWD: u64 = 7; // GC forwarding pointer (only during collection)
 
 /// One tagged machine word.
 #[derive(Copy, Clone, PartialEq, Eq, Debug)]
@@ -98,6 +102,10 @@ impl Cell {
     #[inline(always)]
     fn fun_arity(self) -> usize {
         ((self.0 >> TAG_BITS) & 0xFFFF) as usize
+    }
+    #[inline(always)]
+    fn fwd(a: usize) -> Cell {
+        Cell(((a as u64) << TAG_BITS) | TAG_FWD)
     }
     const EMPTY: Cell = Cell(TAG_EMPTY);
 }
@@ -221,6 +229,8 @@ struct Pred {
 struct Frame {
     ret_pc: u32,
     var_base: u32,
+    /// Variable-block length of the suspended activation (GC root info).
+    nvars: u32,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -233,6 +243,8 @@ struct ChoicePoint {
     trail_len: u32,
     frame_len: u32,
     var_base: u32,
+    /// Variable-block length of the activation that made the call (GC root).
+    var_nvars: u32,
     /// Saved argument registers live in `arg_bank[arg_start..arg_start+arg_count]`.
     arg_start: u32,
     arg_count: u32,
@@ -267,6 +279,13 @@ pub struct HeapMachine {
     /// choice point exists (nothing needs trailing).
     hb: usize,
     var_base: usize,
+    /// Variable-block length of the current activation (GC root info).
+    cur_nvars: usize,
+    /// GC trigger: collect at the next choice-point-free call once the heap
+    /// reaches this many cells. Grows with the live set.
+    gc_threshold: usize,
+    /// Retired semispace, kept to reuse its capacity next collection.
+    spare_heap: Vec<Cell>,
 
     preds: Vec<Pred>,
     atoms: Vec<Rc<str>>,
@@ -519,6 +538,9 @@ impl HeapMachine {
             trail: Vec::with_capacity(256),
             hb: 0,
             var_base: 0,
+            cur_nvars: entry_vars,
+            gc_threshold: GC_INITIAL_THRESHOLD,
+            spare_heap: Vec::new(),
             preds: ld.preds,
             atoms: ld.atoms,
             unify_stack: Vec::with_capacity(32),
@@ -853,6 +875,176 @@ impl HeapMachine {
         }
     }
 
+
+    // -----------------------------------------------------------------
+    // Garbage collection
+    // -----------------------------------------------------------------
+    //
+    // A Cheney-style copying collector, run at call boundaries when the
+    // heap crosses a threshold. It works with live choice points:
+    //
+    // - Roots: registers, the variable blocks of every activation (current,
+    //   suspended frames, choice points' callers, and the frame snapshots
+    //   in the frame bank), and the choice points' saved argument cells.
+    // - The trail is compacted: entries whose cell survived are remapped,
+    //   entries whose cell died are dropped (nothing can observe their
+    //   undo), and each choice point's trail anchor is adjusted.
+    // - Every choice point's heap anchor (and `hb`) becomes the post-GC
+    //   heap top: backtracking then truncates only cells allocated after
+    //   the collection. Pre-GC cells a retry would have freed simply wait
+    //   for the next collection.
+    //
+    // Variable cells bound BELOW `hb` may be unbound again on backtracking,
+    // so their indirection cell is preserved; bindings at or above `hb` are
+    // permanent (no choice point can reference those cells) and are
+    // shortcut through, compressing chains for free.
+
+    /// Copies one cell value into to-space, returning its new value.
+    /// `hb` is the pre-collection choice-point heap boundary.
+    fn gc_translate(from: &mut [Cell], to: &mut Vec<Cell>, hb: usize, c: Cell) -> Cell {
+        match c.tag() {
+            TAG_REF => {
+                let a = c.addr();
+                let f = from[a];
+                if f.tag() == TAG_FWD {
+                    return Cell::r#ref(f.addr());
+                }
+                if f != c && a >= hb {
+                    // Permanently bound: shortcut through the binding.
+                    return Self::gc_translate(from, to, hb, f);
+                }
+                // Unbound, or bound but undoable: keep the cell.
+                let n = to.len();
+                to.push(if f == c { Cell::r#ref(n) } else { f });
+                from[a] = Cell::fwd(n);
+                Cell::r#ref(n)
+            },
+            TAG_LIS => {
+                let a = c.addr();
+                let f = from[a];
+                if f.tag() == TAG_FWD {
+                    return Cell::lis(f.addr());
+                }
+                let n = to.len();
+                to.push(from[a]);
+                to.push(from[a + 1]);
+                from[a] = Cell::fwd(n);
+                Cell::lis(n)
+            },
+            TAG_STR => {
+                let a = c.addr();
+                let f = from[a];
+                if f.tag() == TAG_FWD {
+                    return Cell::str(f.addr());
+                }
+                let n = to.len();
+                let arity = f.fun_arity();
+                to.extend_from_slice(&from[a..=a + arity]);
+                from[a] = Cell::fwd(n);
+                Cell::str(n)
+            },
+            // ATM / INT / EMPTY / FUN are immediate.
+            _ => c,
+        }
+    }
+
+    /// Copies an activation variable block (contiguously, so clause-relative
+    /// offsets stay valid) and returns its new base.
+    fn gc_block(from: &mut [Cell], to: &mut Vec<Cell>, base: usize, n: usize) -> usize {
+        if n == 0 {
+            return 0;
+        }
+        if from[base].tag() == TAG_FWD {
+            return from[base].addr(); // shared block, already moved
+        }
+        let nb = to.len();
+        to.extend_from_slice(&from[base..base + n]);
+        for i in 0..n {
+            from[base + i] = Cell::fwd(nb + i);
+        }
+        nb
+    }
+
+    /// Collects the heap.
+    fn gc(&mut self) {
+        if std::env::var_os("LAM_GC_DEBUG").is_some() {
+            eprintln!(
+                "gc: heap={} cps={} frames={} trail={}",
+                self.heap.len(),
+                self.cps.len(),
+                self.frames.len(),
+                self.trail.len()
+            );
+        }
+        let hb = self.hb;
+        let mut to = std::mem::take(&mut self.spare_heap);
+        to.clear();
+        to.reserve(self.heap.len() / 2);
+        let from = &mut self.heap[..];
+
+        // Phase 1: every activation block, so block-interior REFs forward
+        // correctly before any value translation.
+        self.var_base = Self::gc_block(from, &mut to, self.var_base, self.cur_nvars);
+        for f in self.frames.iter_mut() {
+            f.var_base = Self::gc_block(from, &mut to, f.var_base as usize, f.nvars as usize) as u32;
+        }
+        for f in self.frame_bank.iter_mut() {
+            f.var_base = Self::gc_block(from, &mut to, f.var_base as usize, f.nvars as usize) as u32;
+        }
+        for i in 0..self.cps.len() {
+            let (b, n) = (self.cps[i].var_base as usize, self.cps[i].var_nvars as usize);
+            self.cps[i].var_base = Self::gc_block(from, &mut to, b, n) as u32;
+        }
+
+        // Phase 2: cell roots.
+        for i in 0..self.regs.len() {
+            let c = self.regs[i];
+            self.regs[i] = Self::gc_translate(from, &mut to, hb, c);
+        }
+        for i in 0..self.arg_bank.len() {
+            let c = self.arg_bank[i];
+            self.arg_bank[i] = Self::gc_translate(from, &mut to, hb, c);
+        }
+
+        // Phase 3: Cheney scan of to-space.
+        let mut i = 0;
+        while i < to.len() {
+            let c = to[i];
+            let t = Self::gc_translate(from, &mut to, hb, c);
+            to[i] = t;
+            i += 1;
+        }
+
+        // Phase 4: compact the trail (drop entries for dead cells, remap the
+        // rest) and adjust each choice point's trail anchor.
+        let mut new_trail: Vec<u32> = Vec::with_capacity(self.trail.len());
+        let mut cp_idx = 0;
+        for (idx, &a) in self.trail.iter().enumerate() {
+            while cp_idx < self.cps.len() && self.cps[cp_idx].trail_len as usize == idx {
+                self.cps[cp_idx].trail_len = new_trail.len() as u32;
+                cp_idx += 1;
+            }
+            let f = from[a as usize];
+            if f.tag() == TAG_FWD {
+                new_trail.push(f.addr() as u32);
+            }
+        }
+        while cp_idx < self.cps.len() {
+            self.cps[cp_idx].trail_len = new_trail.len() as u32;
+            cp_idx += 1;
+        }
+        self.trail = new_trail;
+
+        // Phase 5: swap spaces; all heap anchors move to the new top.
+        self.spare_heap = std::mem::replace(&mut self.heap, to);
+        let top = self.heap.len() as u32;
+        for cp in self.cps.iter_mut() {
+            cp.heap_len = top;
+        }
+        self.hb = if self.cps.is_empty() { 0 } else { top as usize };
+        self.gc_threshold = (self.heap.len() * 4).max(GC_INITIAL_THRESHOLD);
+    }
+
     // -----------------------------------------------------------------
     // Control
     // -----------------------------------------------------------------
@@ -899,6 +1091,7 @@ impl HeapMachine {
                     trail_len: self.trail.len() as u32,
                     frame_len: self.frames.len() as u32,
                     var_base: self.var_base as u32,
+                    var_nvars: self.cur_nvars as u32,
                     arg_start,
                     arg_count: width as u32,
                     frame_start,
@@ -926,6 +1119,7 @@ impl HeapMachine {
             self.frames.clear();
             self.frames.extend_from_slice(&self.frame_bank[fs..fs + fl]);
             self.var_base = cp.var_base as usize;
+            self.cur_nvars = cp.var_nvars as usize;
             let (s, n) = (cp.arg_start as usize, cp.arg_count as usize);
             self.regs[..n].copy_from_slice(&self.arg_bank[s..s + n]);
 
@@ -1068,6 +1262,7 @@ impl HeapMachine {
                     self.heap.push(Cell::r#ref(base + i));
                 }
                 self.var_base = base;
+                self.cur_nvars = nvars as usize;
                 for (i, p) in patterns.iter().enumerate() {
                     let c = self.regs[i];
                     if c == Cell::EMPTY {
@@ -1080,6 +1275,9 @@ impl HeapMachine {
                 Ok(())
             },
             Op::Call { target, args } => {
+                if self.heap.len() >= self.gc_threshold {
+                    self.gc();
+                }
                 for (i, a) in args.iter().enumerate() {
                     let c = self.build(a);
                     self.regs[i] = c;
@@ -1090,12 +1288,16 @@ impl HeapMachine {
                         self.frames.push(Frame {
                             ret_pc: self.pc as u32,
                             var_base: self.var_base as u32,
+                            nvars: self.cur_nvars as u32,
                         });
                         self.enter_pred(*id)
                     },
                 }
             },
             Op::TailCall { target, args } => {
+                if self.heap.len() >= self.gc_threshold {
+                    self.gc();
+                }
                 for (i, a) in args.iter().enumerate() {
                     let c = self.build(a);
                     self.regs[i] = c;
@@ -1142,6 +1344,7 @@ impl HeapMachine {
                 if let Some(f) = self.frames.pop() {
                     self.pc = f.ret_pc as usize;
                     self.var_base = f.var_base as usize;
+                    self.cur_nvars = f.nvars as usize;
                 }
                 Ok(())
             },
