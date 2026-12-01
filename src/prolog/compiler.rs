@@ -141,11 +141,11 @@ fn call_target(name: &str, arity: usize) -> String {
 /// call (not a builtin, not a control construct, not arithmetic).
 fn user_call_target(goal: &Term) -> Option<String> {
     match goal {
-        Term::Atom(s) if s == "true" || s == "fail" || s == "false" || s == "!" => None,
+        Term::Atom(s) if s == "true" || s == "fail" || s == "false" || s == "!" || s == "repeat" => None,
         Term::Atom(s) if is_builtin(s, 0) => None,
         Term::Atom(s) => Some(mangle(s, 0)),
         Term::Compound(f, args) => {
-            if is_builtin(f, args.len()) || CmpOp::from_symbol(f).is_some() || f == "is" {
+            if is_builtin(f, args.len()) || CmpOp::from_symbol(f).is_some() || matches!(f.as_str(), "is" | "," | ";" | "->" | "\\+") {
                 None
             } else {
                 Some(mangle(f, args.len()))
@@ -155,17 +155,87 @@ fn user_call_target(goal: &Term) -> Option<String> {
     }
 }
 
+/// Patch an instruction-local relative branch after its destination is known.
+fn branch_to(block: &mut [Instruction], from: usize, to: usize) {
+    let offset = to as isize - from as isize - 1;
+    match &mut block[from] {
+        Instruction::JumpRelative { offset: o } | Instruction::ChoiceRelative { offset: o } => *o = offset,
+        _ => unreachable!("compiler branch patch"),
+    }
+}
+fn compile_goal(block: &mut Vec<Instruction>, vars: &mut VarAllocator, goal: &Term) -> Result<(), Box<dyn Error>> {
+    compile_scoped_goal(block, vars, goal, None)
+}
+/// A cut inside a condition or negation may prune only that goal's choices.
+fn compile_condition(block: &mut Vec<Instruction>, vars: &mut VarAllocator, cond: &Term, yes: &Term, no: &Term, cut_scope: Option<usize>) -> Result<(), Box<dyn Error>> {
+    let before = vars.id_for("_");
+    let inner = vars.id_for("_");
+    block.push(Instruction::SaveChoice { var_id: before });
+    let alternative = block.len();
+    block.push(Instruction::ChoiceRelative { offset: 0 });
+    block.push(Instruction::SaveChoice { var_id: inner });
+    compile_scoped_goal(block, vars, cond, Some(inner))?;
+    block.push(Instruction::CutTo { var_id: before });
+    compile_scoped_goal(block, vars, yes, cut_scope)?;
+    let done = block.len();
+    block.push(Instruction::JumpRelative { offset: 0 });
+    let else_start = block.len();
+    branch_to(block, alternative, else_start);
+    compile_scoped_goal(block, vars, no, cut_scope)?;
+    let end = block.len();
+    branch_to(block, done, end);
+    Ok(())
+}
+fn contains_cut(term: &Term) -> bool {
+    match term {
+        Term::Atom(s) => s == "!",
+        Term::Compound(_, args) => args.iter().any(contains_cut),
+        _ => false,
+    }
+}
+
 /// Compiles one body goal into `block`.
-fn compile_goal(
+fn compile_scoped_goal(
     block: &mut Vec<Instruction>,
     vars: &mut VarAllocator,
     goal: &Term,
+    cut_scope: Option<usize>,
 ) -> Result<(), Box<dyn Error>> {
     match goal {
         // Control constructs.
         Term::Atom(s) if s == "true" => {},
         Term::Atom(s) if s == "fail" || s == "false" => block.push(Instruction::Fail),
-        Term::Atom(s) if s == "!" => block.push(Instruction::Cut),
+        Term::Atom(s) if s == "!" => block.push(match cut_scope {
+            Some(var_id) => Instruction::CutTo { var_id }, None => Instruction::Cut,
+        }),
+        Term::Atom(s) if s == "repeat" => block.push(Instruction::ChoiceRelative { offset: -1 }),
+        Term::Compound(f, args) if f == "," && args.len() == 2 => {
+            for arg in args { compile_scoped_goal(block, vars, arg, cut_scope)?; }
+        },
+        Term::Compound(f, args) if f == ";" && args.len() == 2 => {
+            if let Term::Compound(if_op, condition) = &args[0] {
+                if if_op == "->" && condition.len() == 2 {
+                    return compile_condition(block, vars, &condition[0], &condition[1], &args[1], cut_scope);
+                }
+            }
+            let alternative = block.len();
+            block.push(Instruction::ChoiceRelative { offset: 0 });
+            compile_scoped_goal(block, vars, &args[0], cut_scope)?;
+            let done = block.len();
+            block.push(Instruction::JumpRelative { offset: 0 });
+            let else_start = block.len();
+            branch_to(block, alternative, else_start);
+            compile_scoped_goal(block, vars, &args[1], cut_scope)?;
+            let end = block.len();
+            branch_to(block, done, end);
+        },
+        Term::Compound(f, args) if f == "->" && args.len() == 2 => {
+            compile_condition(block, vars, &args[0], &args[1], &Term::Atom("fail".into()), cut_scope)?;
+        },
+        Term::Compound(f, args) if f == "\\+" && args.len() == 1 => {
+            // Negation is an opaque condition with inverted outcomes.
+            compile_condition(block, vars, &args[0], &Term::Atom("fail".into()), &Term::Atom("true".into()), cut_scope)?;
+        },
         // Zero-arity goal: builtin or user predicate.
         Term::Atom(s) => block.push(Instruction::Call { predicate: call_target(s, 0) }),
         // `=` stays on the two-register builtin protocol via a fused call.
@@ -291,7 +361,7 @@ pub fn compile_prolog(
             _ => continue,
         };
         defined.insert(key.clone());
-        if body.iter().any(|g| matches!(g, Term::Atom(s) if s == "!")) {
+        if body.iter().any(contains_cut) {
             has_cut.insert(key);
         }
     }

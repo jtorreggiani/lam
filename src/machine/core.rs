@@ -298,7 +298,8 @@ impl Machine {
         for instr in code {
             match instr {
                 Instruction::PutVar { var_id, .. }
-                | Instruction::GetVar { var_id, .. } => note(Some(*var_id)),
+                | Instruction::GetVar { var_id, .. }
+                | Instruction::SaveChoice { var_id } | Instruction::CutTo { var_id } => note(Some(*var_id)),
                 Instruction::PutTerm { term, .. }
                 | Instruction::GetTerm { term, .. }
                 | Instruction::SetLocal { value: term, .. } => note(max_var_in_term(term)),
@@ -637,6 +638,10 @@ impl Machine {
                 let alt = *alternative;
                 self.execute_choice(alt)
             },
+            Instruction::JumpRelative { offset } => { let offset = *offset; self.execute_jump_relative(offset) },
+            Instruction::ChoiceRelative { offset } => { let offset = *offset; self.execute_choice_relative(offset) },
+            Instruction::SaveChoice { var_id } => { let id = *var_id; self.execute_save_choice(id) },
+            Instruction::CutTo { var_id } => { let id = *var_id; self.execute_cut_to(id) },
             Instruction::Allocate { n } => {
                 let n = *n;
                 self.execute_allocate(n)

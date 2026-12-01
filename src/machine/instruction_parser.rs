@@ -122,6 +122,18 @@ pub fn parse_instructions(input: &str) -> Result<Vec<Instruction>, String> {
                     .map_err(|e| format!("Line {}: failed to parse alternative in CHOICE: {}", line_num + 1, e))?;
                 Instruction::Choice { alternative }
             }
+            "JUMP_REL" | "CHOICE_REL" => {
+                if params.len() != 1 { return Err(format!("{} expects one offset", mnemonic)); }
+                let offset = params[0].parse::<isize>().map_err(|e| e.to_string())?;
+                if mnemonic == "JUMP_REL" { Instruction::JumpRelative { offset } }
+                else { Instruction::ChoiceRelative { offset } }
+            },
+            "SAVE_CHOICE" | "CUT_TO" => {
+                if params.len() != 1 { return Err(format!("{} expects one variable offset", mnemonic)); }
+                let var_id = params[0].parse::<usize>().map_err(|e| e.to_string())?;
+                if mnemonic == "SAVE_CHOICE" { Instruction::SaveChoice { var_id } }
+                else { Instruction::CutTo { var_id } }
+            },
             "ALLOCATE" => {
                 if params.len() != 1 {
                     return Err(format!(

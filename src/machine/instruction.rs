@@ -81,6 +81,12 @@ pub enum Instruction {
     Call { predicate: String },
     Proceed,
     Choice { alternative: usize },
+    /// Offsets are measured from the next instruction (relocation independent).
+    JumpRelative { offset: isize },
+    ChoiceRelative { offset: isize },
+    /// Save/prune a choice-stack boundary in a clause-relative private variable.
+    SaveChoice { var_id: usize },
+    CutTo { var_id: usize },
     Allocate { n: usize },
     Deallocate,
     ArithmeticIs { target: usize, expression: Expression },
@@ -136,6 +142,10 @@ impl Instruction {
             Instruction::Call { predicate } => machine.execute_call(predicate.clone()),
             Instruction::Proceed => machine.execute_proceed(),
             Instruction::Choice { alternative } => machine.execute_choice(*alternative),
+            Instruction::JumpRelative { offset } => machine.execute_jump_relative(*offset),
+            Instruction::ChoiceRelative { offset } => machine.execute_choice_relative(*offset),
+            Instruction::SaveChoice { var_id } => machine.execute_save_choice(*var_id),
+            Instruction::CutTo { var_id } => machine.execute_cut_to(*var_id),
             Instruction::Allocate { n } => machine.execute_allocate(*n),
             Instruction::Deallocate => machine.execute_deallocate(),
             Instruction::ArithmeticIs { target, expression } => machine.execute_arithmetic_is(*target, expression.clone()),
@@ -214,6 +224,10 @@ impl fmt::Display for Instruction {
                 write!(f, "PROCEED"),
             Instruction::Choice { alternative } =>
                 write!(f, "CHOICE    {}", alternative),
+            Instruction::JumpRelative { offset } => write!(f, "JUMP_REL {}", offset),
+            Instruction::ChoiceRelative { offset } => write!(f, "CHOICE_REL {}", offset),
+            Instruction::SaveChoice { var_id } => write!(f, "SAVE_CHOICE {}", var_id),
+            Instruction::CutTo { var_id } => write!(f, "CUT_TO {}", var_id),
             Instruction::Allocate { n } =>
                 write!(f, "ALLOCATE  {}", n),
             Instruction::Deallocate =>

@@ -43,6 +43,8 @@ pub enum MachineError {
     ArithmeticError(String),
     #[error("Comparison failed: {0}")]
     ComparisonFailed(String),
+    #[error("Invalid control state: {0}")]
+    InvalidControlState(String),
 }
 
 impl MachineError {

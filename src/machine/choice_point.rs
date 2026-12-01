@@ -1,11 +1,9 @@
 // src/machine/choice_point.rs
 //! Choice point structure for backtracking in the LAM.
 //!
-//! A choice point no longer snapshots machine state. Instead it records
-//! positions in the machine's change trail and the union–find trail; on
-//! backtracking, the machine unwinds both trails to those positions, which
-//! restores registers, the control stack, the environment stack, and the
-//! variable-base bookkeeping in O(changes since the choice point).
+//! A choice point saves register handles, control frames, and variable-scope
+//! bookkeeping, together with change-trail and union-find-trail positions.
+//! Backtracking restores those snapshots and unwinds reversible mutations.
 
 use std::rc::Rc;
 
@@ -25,7 +23,7 @@ pub struct ChoicePoint {
     /// is an O(registers) copy of refcounted handles, not of term trees).
     /// Restoring registers from here is cheaper than trailing every write.
     pub saved_registers: Vec<Option<Term>>,
-    /// Snapshot of the control stack (frames are a single word each);
+    /// Snapshot of the control stack (return addresses and cut boundaries);
     /// restoring from here beats trailing every push/pop under the choice
     /// point.
     pub saved_control_stack: Vec<Frame>,
@@ -40,6 +38,6 @@ pub struct ChoicePoint {
     /// Union–find trail length at creation.
     pub uf_trail_len: usize,
     /// The call level (control-stack depth) when this choice point was
-    /// created; used by Cut to prune choice points of the current call.
+    /// created; retained for diagnostics. Cut uses the frame invocation boundary.
     pub call_level: usize,
 }

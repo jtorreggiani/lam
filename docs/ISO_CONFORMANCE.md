@@ -56,7 +56,7 @@ area has passed a conformance audit.
 |---|---|---|
 | Text, tokens, syntax (clause 6) | Partial | Facts, rules, lists, basic operators, signed integers, decimal/exponent floats, line/block comments. Full operator table, `op/3`, escapes, alternate integer notation, character-code constants, double-quoted text, and lexical edge cases remain. |
 | Terms and variable scope (clause 7) | Partial | Variables renamed per clause activation; anonymous variables fresh; batch queries now have independent variables and choice points. Full cyclic-term behavior remains unaudited. |
-| Execution and control | Partial | Conjunction as a goal sequence, source-order clauses, recursion, backtracking, true/false/fail, cut. Disjunction, if-then-else, negation, variable goals, `call/1` and `call/2-8` remain. Cut transparency and meta-call boundaries need conformance cases. |
+| Execution and control | Partial | Static conjunction/disjunction, if-then-else, negation, repeat, source-order clauses, recursion, backtracking, true/false/fail, and scoped cut. Condition/negation cut opacity and preservation of earlier calls are regression-tested. Variable goals, `call/1` and `call/2-8` remain. |
 | Errors and exceptions | Incomplete | Arithmetic faults are hard errors. ISO `error(Formal, Context)` terms, exact error precedence, `catch/3`, `throw/1`, and recovery remain. Current error strings are not ISO exception terms. |
 | Unification | Partial | Ordinary unification and rollback; occurs-check unification, non-unifiability, and `subsumes_term/2` remain. |
 | Type tests | Partial | `var/1`, `nonvar/1`, `integer/1`, `float/1`, `number/1`, `atom/1`, `atomic/1`, `compound/1`, `callable/1`. `ground/1`, `acyclic_term/1`, and cyclic-term validation remain. |
@@ -97,13 +97,21 @@ that intentionally need integer division must use `//`. Integer register
 
 ## Verification and milestones
 
-1. **Numeric/parser foundation (this change):** typed floats, explicit
+1. **Numeric/parser foundation:** typed floats, explicit
    division operations, type tests, builtin arity lookup, isolated batch
    queries, and explicit loader fallback. `tests/test_iso_foundation.rs`
    checks direct and compiled-file execution, numerical boundaries, and
    representation distinctions. Existing integer fuzz tests now use `//`.
-2. **Language semantics:** full token/operator parser, standard directives,
-   control constructs and meta-calls, structured exceptions and recovery.
+2. **Language semantics (in progress):** static control constructs now lower
+   into reusable relative branch and scoped choice-pruning instructions.
+   `tests/test_iso_control.rs` checks ordered answers, binding rollback,
+   cut scopes, hard errors, and instruction serialization through direct and
+   compiled-file execution. Generated finite control trees are compared with
+   an independent answer-sequence model; this is testing, not a formal proof.
+   These control instructions currently use the reference engine. Predicate
+   cut boundaries were also corrected in both engines. Full token/operator
+   syntax, standard directives, meta-calls, structured exceptions and recovery
+   remain.
 3. **Core library:** term operations/order, all-solutions, dynamic database,
    flags, atom/number conversion, and stream I/O.
 4. **Conformance audit:** expand this inventory to every normative clause;
@@ -115,7 +123,7 @@ Run `cargo test` for regressions. Run the release suites explicitly with:
 
 ```sh
 LAM_FUZZ_SEED=42 LAM_FUZZ_CASES=100000 cargo test --release \
-  --test test_iso_foundation --test test_numeric_properties --test test_numeric_semantics
+  --test test_iso_control --test test_iso_foundation --test test_numeric_properties --test test_numeric_semantics
 ```
 
 Only claim a completed milestone after its checks pass. Do not label this

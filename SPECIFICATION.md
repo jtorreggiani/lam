@@ -85,7 +85,7 @@ Below is the specification of each instruction in the LAM instruction set.
       - Invokes the corresponding built-in function.
   - If the predicate is user-defined:
       1. Pushes a control frame onto the control stack (saving the current PC as the return address).
-      2. If the predicate has more than one clause, saves a choice point recording the current change-trail and union-find-trail positions, the call level, and the predicate's clause list (shared, in source order). Nothing is snapshotted; all reversible mutations are recorded on the change trail while a choice point exists. Single-clause predicates create no choice point.
+      2. If the predicate has more than one clause, saves a choice point recording the current change-trail and union-find-trail positions, the call level, and the predicate's clause list (shared, in source order). Register handles, control frames, and variable-scope bookkeeping are snapshotted; other reversible mutations use the trails. Single-clause predicates create no choice point.
       3. Sets the PC to the first clause address for predicate.
 
 ---
@@ -278,9 +278,8 @@ capabilities, not a claim of complete ISO language conformance.
 - Precondition:
   - The machine may have one or more choice points.
 - Effect:
-  - Removes from the choice stack all choice points that were created at the current call level or deeper 
-    (i.e., those with a call level greater than or equal to the current control stack length).
-  - This pruning prevents backtracking to alternative clauses from the current predicate call.
+  - Truncates the choice stack to the boundary saved on entry to the current predicate, before that predicate's own alternatives are pushed. At top level the boundary is zero.
+  - This removes alternatives created during the current invocation, while preserving alternatives from earlier calls even when they had the same control-stack depth. Both engines use this boundary; a tail transfer refreshes it for the callee.
   - Other state (registers, environment, etc.) remains unchanged.
 
 ---
@@ -383,7 +382,7 @@ capabilities, not a claim of complete ISO language conformance.
 ### 32. TailCallArgs { predicate, args }
 - Effect:
   - Last-call optimization: materializes the arguments, ends the current clause activation (restoring the caller's variable base), and transfers to the predicate WITHOUT pushing a control frame; the callee returns through the caller's frame. Deep determinate recursion therefore runs in constant control-stack space.
-  - The compiler emits this only for targets defined in the same program that contain no cuts (a cut in a tail-called clause would prune the caller's choice points, since tail calls share the caller's control depth).
+  - The compiler conservatively emits this only for targets defined in the same program that contain no cuts, including cuts nested in control constructs. The reused frame receives the callee's invocation boundary.
 
 ---
 
@@ -393,6 +392,18 @@ capabilities, not a claim of complete ISO language conformance.
 - Effect:
   - Stops execution by setting the PC to the end of the program.
   - No further instructions are executed.
+
+---
+
+### 34. Relative branches and scoped choice pruning
+
+- `JumpRelative { offset }` (`JUMP_REL`) transfers to the next PC plus the signed offset.
+- `ChoiceRelative { offset }` (`CHOICE_REL`) saves a normal backtracking choice whose alternative is the next PC plus the signed offset.
+- Targets must be in `0..=code.len()`; an invalid target is a hard `InvalidControlState` error.
+- `SaveChoice { var_id }` (`SAVE_CHOICE`) binds a compiler-reserved clause-relative variable to the current choice-stack length. The marker follows normal variable scoping and rollback.
+- `CutTo { var_id }` (`CUT_TO`) truncates choices to that marker. A missing, noninteger, negative, or out-of-range marker is a hard `InvalidControlState` error.
+- The Prolog compiler uses these primitives for disjunction, if-then-else, negation, and repeat. Condition and negation cuts are scoped; disjunction and then/else cuts retain the enclosing cut scope.
+- These instructions currently select the reference engine before execution. They are not implemented in the tagged heap engine.
 
 ---
 

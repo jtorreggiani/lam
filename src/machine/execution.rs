@@ -172,7 +172,7 @@ impl Machine {
     /// `push_choice_point`); `usize::MAX` when unknown.
     pub(crate) fn call_user_predicate(&mut self, clauses: Rc<Vec<usize>>, tags: Rc<Vec<ClauseTag>>, width: usize) -> Result<(), MachineError> {
         let (jump_to, choice) = self.select_clauses(clauses, tags)?;
-        self.push_frame(Frame { return_pc: self.pc });
+        self.push_frame(Frame { return_pc: self.pc, cut_boundary: self.choice_stack.len() });
         if let Some((alternatives, next_alternative)) = choice {
             self.push_choice_point(alternatives, next_alternative, width);
         }
@@ -438,6 +438,7 @@ impl Machine {
             let clauses = Rc::clone(&entry.clauses);
             let tags = Rc::clone(&entry.tags);
             let (jump_to, choice) = self.select_clauses(clauses, tags)?;
+            if let Some(frame) = self.control_stack.last_mut() { frame.cut_boundary = self.choice_stack.len(); }
             if let Some((alternatives, next_alternative)) = choice {
                 self.push_choice_point(alternatives, next_alternative, usize::MAX);
             }
@@ -477,8 +478,8 @@ impl Machine {
     }
 
     pub fn execute_cut(&mut self) -> Result<(), MachineError> {
-        let current_call_level = self.control_stack.len();
-        self.choice_stack.retain(|cp| cp.call_level < current_call_level);
+        let boundary = self.control_stack.last().map_or(0, |f| f.cut_boundary);
+        self.choice_stack.truncate(boundary);
         if self.choice_stack.is_empty() {
             self.clear_trails();
         }
@@ -656,6 +657,7 @@ impl Machine {
     /// (tail-call protocol).
     pub(crate) fn tail_transfer(&mut self, clauses: Rc<Vec<usize>>, tags: Rc<Vec<ClauseTag>>, width: usize) -> Result<(), MachineError> {
         let (jump_to, choice) = self.select_clauses(clauses, tags)?;
+        if let Some(frame) = self.control_stack.last_mut() { frame.cut_boundary = self.choice_stack.len(); }
         if let Some((alternatives, next_alternative)) = choice {
             self.push_choice_point(alternatives, next_alternative, width);
         }
@@ -684,5 +686,35 @@ impl Machine {
             args.push(term);
         }
         self.set_register(target, Some(Term::compound(functor, args)))
+    }
+}
+
+impl Machine {
+    fn relative_target(&self, offset: isize) -> Result<usize, MachineError> {
+        self.pc.checked_add_signed(offset).filter(|pc| *pc <= self.code.len())
+            .ok_or_else(|| MachineError::InvalidControlState("Relative branch is outside the program".into()))
+    }
+    pub fn execute_jump_relative(&mut self, offset: isize) -> Result<(), MachineError> {
+        self.pc = self.relative_target(offset)?;
+        Ok(())
+    }
+    pub fn execute_choice_relative(&mut self, offset: isize) -> Result<(), MachineError> {
+        let target = self.relative_target(offset)?;
+        self.execute_choice(target)
+    }
+    pub fn execute_save_choice(&mut self, var_id: usize) -> Result<(), MachineError> {
+        // Compiler-reserved variables use the same scope and rollback rules
+        // as ordinary clause variables; no separate mutable mark stack.
+        self.uf.bind_owned(self.var_base + var_id, Term::Const(self.choice_stack.len() as i64))
+    }
+    pub fn execute_cut_to(&mut self, var_id: usize) -> Result<(), MachineError> {
+        let mark = Term::Var(self.var_base + var_id);
+        let depth = match self.uf.resolve_ref(&mark) {
+            Term::Const(n) if *n >= 0 && (*n as usize) <= self.choice_stack.len() => *n as usize,
+            _ => return Err(MachineError::InvalidControlState("Invalid choice-point marker".into())),
+        };
+        self.choice_stack.truncate(depth);
+        if self.choice_stack.is_empty() { self.clear_trails(); }
+        Ok(())
     }
 }

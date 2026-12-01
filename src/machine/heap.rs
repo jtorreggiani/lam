@@ -273,6 +273,7 @@ struct Pred {
 #[derive(Debug, Clone, Copy)]
 struct Frame {
     ret_pc: u32,
+    cut_boundary: usize,
     var_base: u32,
     /// Variable-block length of the suspended activation (GC root info).
     nvars: u32,
@@ -297,8 +298,6 @@ struct ChoicePoint {
     /// (`frame_len` entries). Truncation alone cannot restore frames that
     /// were popped by Proceed after the choice point was created.
     frame_start: u32,
-    /// Control-stack depth at creation; Cut prunes deeper choice points.
-    call_level: u32,
 }
 
 /// The tagged-heap machine.
@@ -1483,7 +1482,6 @@ impl HeapMachine {
                     arg_start,
                     arg_count: width as u32,
                     frame_start,
-                    call_level: self.frames.len() as u32,
                 });
                 self.hb = self.heap.len();
                 self.pc = self.preds[id as usize].clauses[i] as usize;
@@ -1669,6 +1667,7 @@ impl HeapMachine {
                     Target::Pred(id) => {
                         self.frames.push(Frame {
                             ret_pc: self.pc as u32,
+                            cut_boundary: self.cps.len(),
                             var_base: self.var_base as u32,
                             nvars: self.cur_nvars as u32,
                         });
@@ -1684,7 +1683,10 @@ impl HeapMachine {
                 let _ = self.run_hops(&hops);
                 match target {
                     Target::Builtin(b) => self.builtin(*b),
-                    Target::Pred(id) => self.enter_pred(*id),
+                    Target::Pred(id) => {
+                        if let Some(frame) = self.frames.last_mut() { frame.cut_boundary = self.cps.len(); }
+                        self.enter_pred(*id)
+                    },
                 }
             },
             Op::Compare { op, lhs, rhs } => {
@@ -1729,8 +1731,8 @@ impl HeapMachine {
                 Ok(())
             },
             Op::Cut => {
-                let level = self.frames.len() as u32;
-                self.cps.retain(|cp| cp.call_level < level);
+                let boundary = self.frames.last().map_or(0, |f| f.cut_boundary);
+                self.cps.truncate(boundary);
                 self.hb = self.cps.last().map_or(0, |c| c.heap_len as usize);
                 if self.cps.is_empty() {
                     self.trail.clear();

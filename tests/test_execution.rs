@@ -157,7 +157,7 @@ mod tests {
     #[test]
     fn test_execute_proceed() {
         let mut machine = Machine::new(1, vec![]);
-        machine.control_stack.push(Frame { return_pc: 42 });
+        machine.control_stack.push(Frame { return_pc: 42, cut_boundary: 0 });
         machine.execute_proceed().unwrap();
         assert_eq!(machine.pc, 42);
         assert!(machine.control_stack.is_empty());
@@ -609,8 +609,8 @@ mod tests {
     fn test_execute_cut() {
         let mut machine = Machine::new(1, vec![]);
         // Simulate a control stack of length 2.
-        machine.control_stack.push(Frame { return_pc: 10 });
-        machine.control_stack.push(Frame { return_pc: 20 });
+        machine.control_stack.push(Frame { return_pc: 10, cut_boundary: 0 });
+        machine.control_stack.push(Frame { return_pc: 20, cut_boundary: 1 });
         // Add two choice points with different call levels.
         let cp1 = ChoicePoint {
             alternatives: std::rc::Rc::new(vec![5]),
@@ -639,7 +639,7 @@ mod tests {
         machine.choice_stack.push(Box::new(cp1));
         machine.choice_stack.push(Box::new(cp2));
         machine.execute_cut().unwrap();
-        // Only choice points with call_level < current (2) should remain.
+        // The saved invocation boundary retains the first choice point.
         assert_eq!(machine.choice_stack.len(), 1);
         let remaining_cp = &machine.choice_stack[0];
         assert_eq!(remaining_cp.call_level, 1);

@@ -11,6 +11,7 @@
 //! - Single-quoted atoms (`'Hello world'`)
 //! - Operators (by priority): `is`, `=`, `<`, `>`, `=<`, `>=`, `=:=`, `=\=`
 //!   below `+`, `-` below `*`, `/`, `//`, `div`, `mod`, `rem` — all parsed into compound terms
+//! - Conjunction, disjunction (`;`), if-then (`->`), and negation (`\\+`)
 //! - Cut (`!`), parsed as the atom `!`
 //! - Comments: `%` to end of line and `/* ... */` (outside quotes)
 //!
@@ -55,7 +56,7 @@ fn tokenize(input: &str) -> Result<Vec<Token>, ParseError> {
     let n = chars.len();
 
     // Multi-character symbolic operators, longest first.
-    const SYMBOLIC_OPS: [&str; 10] = [":-", "?-", "=:=", "=\\=", "=<", ">=", "=", "<", ">", "|"];
+    const SYMBOLIC_OPS: [&str; 11] = ["\\+", ":-", "?-", "=:=", "=\\=", "=<", ">=", "=", "<", ">", "|"];
 
     while i < n {
         let c = chars[i];
@@ -75,7 +76,11 @@ fn tokenize(input: &str) -> Result<Vec<Token>, ParseError> {
                 if chars.get(i+1) == Some(&'/') { tokens.push(Token::Op("//".into())); i += 2; }
                 else { tokens.push(Token::Op("/".into())); i += 1; }
             },
-            '-' => { tokens.push(Token::Op("-".to_string())); i += 1; },
+            ';' => { tokens.push(Token::Op(";".into())); i += 1; },
+            '-' => {
+                if chars.get(i+1) == Some(&'>') { tokens.push(Token::Op("->".into())); i += 2; }
+                else { tokens.push(Token::Op("-".into())); i += 1; }
+            },
             '\'' => {
                 // Quoted atom.
                 let mut value = String::new();
@@ -196,14 +201,47 @@ impl Parser {
         }
     }
 
-    /// goals := expr (',' expr)*
+    /// Goal operators, weakest to strongest: ;, ->, comma, negation.
+    /// Keep the existing AST's top-level conjunction vector for callers.
     fn parse_goals(&mut self) -> Result<Vec<Term>, ParseError> {
-        let mut goals = vec![self.parse_expr()?];
-        while matches!(self.peek(), Some(Token::Comma)) {
-            self.advance();
-            goals.push(self.parse_expr()?);
+        fn flatten(term: Term, goals: &mut Vec<Term>) {
+            match term {
+                Term::Compound(f, args) if f == "," && args.len() == 2 => {
+                    for arg in args { flatten(arg, goals); }
+                },
+                other => goals.push(other),
+            }
         }
+        let mut goals = Vec::new();
+        flatten(self.parse_disjunction()?, &mut goals);
         Ok(goals)
+    }
+    fn parse_disjunction(&mut self) -> Result<Term, ParseError> {
+        let left = self.parse_if_then()?;
+        if matches!(self.peek(), Some(Token::Op(s)) if s == ";") {
+            self.advance();
+            Ok(Term::Compound(";".into(), vec![left, self.parse_disjunction()?]))
+        } else { Ok(left) }
+    }
+    fn parse_if_then(&mut self) -> Result<Term, ParseError> {
+        let left = self.parse_conjunction()?;
+        if matches!(self.peek(), Some(Token::Op(s)) if s == "->") {
+            self.advance();
+            Ok(Term::Compound("->".into(), vec![left, self.parse_if_then()?]))
+        } else { Ok(left) }
+    }
+    fn parse_conjunction(&mut self) -> Result<Term, ParseError> {
+        let left = self.parse_control_atom()?;
+        if matches!(self.peek(), Some(Token::Comma)) {
+            self.advance();
+            Ok(Term::Compound(",".into(), vec![left, self.parse_conjunction()?]))
+        } else { Ok(left) }
+    }
+    fn parse_control_atom(&mut self) -> Result<Term, ParseError> {
+        if matches!(self.peek(), Some(Token::Op(s)) if s == "\\+") {
+            self.advance();
+            Ok(Term::Compound("\\+".into(), vec![self.parse_control_atom()?]))
+        } else { self.parse_expr() }
     }
 
     /// expr := additive (comparison-op additive)?
@@ -265,7 +303,7 @@ impl Parser {
             Some(Token::Atom(name)) => self.parse_named_term(name),
             Some(Token::Op(name)) if matches!(self.peek(), Some(Token::LParen)) => self.parse_named_term(name),
             Some(Token::LParen) => {
-                let inner = self.parse_expr()?;
+                let inner = self.parse_disjunction()?;
                 match self.advance() {
                     Some(Token::RParen) => Ok(inner),
                     other => Err(ParseError::UnexpectedToken(format!(
@@ -477,7 +515,7 @@ pub fn parse_term(input: &str) -> Result<Term, ParseError> {
     }
     let tokens = tokenize(s)?;
     let mut parser = Parser::new(tokens);
-    let term = parser.parse_expr()?;
+    let term = parser.parse_disjunction()?;
     parser.expect_end()?;
     validate_numbers(&term)?;
     Ok(term)
