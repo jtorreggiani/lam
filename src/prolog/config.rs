@@ -27,6 +27,7 @@ pub(crate) fn defaults() -> BTreeMap<String, Term> {
 }
 pub(crate) fn supported(n: &str, a: usize) -> bool {
     match n {
+        "halt" => a <= 1,
         "op" | "current_op" => a == 3,
         "current_prolog_flag"
         | "set_prolog_flag"
@@ -57,6 +58,17 @@ impl Machine {
     pub(crate) fn config_library(&mut self, name: &str, args: &[Term]) -> Result<()> {
         let a: Vec<_> = args.iter().map(|a| self.uf.resolve(a)).collect();
         match name {
+            "halt" => {
+                let status = match a.first() {
+                    None => 0,
+                    Some(Term::Const(n)) => *n,
+                    Some(Term::Var(_)) => return Err(instantiation()),
+                    Some(value) => return Err(type_error("integer", value)),
+                };
+                self.flush_prolog_streams()?;
+                Err(MachineError::Halt(status))
+            }
+
             "char_conversion" | "current_char_conversion" => {
                 fn character(t: &Term, allow_var: bool) -> Result<Option<char>> {
                     if matches!(t, Term::Var(_)) {
@@ -154,6 +166,9 @@ impl Machine {
                         "flag_value",
                         &Term::compound("+", vec![a[0].clone(), a[1].clone()]),
                     ));
+                }
+                if flag.as_ref() == "debug" {
+                    self.prolog_debug = matches!(&a[1], Term::Str(s) if s.as_ref()=="on");
                 }
                 self.prolog_flags.insert(flag.to_string(), a[1].clone());
                 Ok(())

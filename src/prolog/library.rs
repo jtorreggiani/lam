@@ -17,7 +17,7 @@ pub(crate) fn supported(name: &str, arity: usize) -> bool {
         return true;
     }
     match name {
-        "ground" | "acyclic_term" => arity == 1,
+        "ground" | "acyclic_term" | "once" => arity == 1,
         "=="
         | "\\=="
         | "\\="
@@ -227,6 +227,10 @@ impl Machine {
         copy(self, term, &mut HashMap::new())
     }
     pub(crate) fn term_library(&mut self, name: &str, args: &[Term]) -> Result<()> {
+        if name == "once" {
+            let call = Term::compound("call", vec![args[0].clone()]);
+            return self.invoke_prolog(vec![Term::compound("->", vec![call, Term::str("true")])]);
+        }
         if super::term_io::supported(name, args.len()) {
             return self.term_io_library(name, args);
         }

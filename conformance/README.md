@@ -1,0 +1,115 @@
+# Measuring general-core conformance
+
+The machine-readable source of truth is `requirements.json`. Version 0.2.0
+is a **partial inventory**, not the denominator of the complete standard.
+It currently focuses on stream/term I/O and character conversion, with
+explicit unresolved audits for the rest. Predicate names and clause-level
+headings are not exhaustive lists of the obligations within those clauses.
+
+The target is ISO/IEC 13211-1:1995 and all three corrigenda (2007, 2012,
+2017). Modules and DCGs are not part of this target. Clause locations were
+cross-checked with the published edition's public table of contents. The
+full normative text has not yet been reviewed. No entry is marked verified.
+
+## Commands
+
+From the repository root, using Python 3.10+ and the Rust toolchain:
+
+```sh
+python3 -m unittest discover -s scripts -p 'test_*.py' -v
+python3 scripts/conformance.py                         # validate/report without evidence
+python3 scripts/conformance.py --run                   # execute mapped tests, both profiles
+python3 scripts/conformance.py --evidence target/conformance/evidence.json --require-local-tests
+python3 scripts/conformance.py --evidence target/conformance/evidence.json --require-complete
+```
+
+The last command deliberately exits **1** while completion is blocked.
+Normal CI runs `--run`: failures, skipped tests, missing results and timeouts
+fail CI, while known implementation gaps remain visible in the report.
+Invalid ledger data exits 2. Do not make the completion gate pass by dropping
+requirements, relaxing the target, suppressing failures or relabeling gaps
+as nonapplicable.
+
+Outputs live under `target/conformance/`: Markdown and JSON reports,
+per-target/profile logs and machine-readable evidence. CI publishes the
+report in its job summary and retains all these files as artifacts. Evidence
+records the commit, dirty state, source-content digest, ledger digest,
+platform, compiler, generation seeds and actual named-test outcomes. A
+source or ledger change invalidates old evidence. Merely having a test
+function in the repository does not count as a passing run.
+
+Linux x86_64 and macOS arm64 are the declared platforms. The
+`--require-local-tests` gate checks only current-host execution evidence;
+it does not require or imply normative completion. Local Mac results do not
+discharge the Linux gate, and Linux results do not discharge the Mac gate.
+Additional platforms must be declared explicitly and provide both debug and
+release results. Pass multiple `--evidence` arguments to combine results
+from different platforms with matching source and ledger digests.
+
+## Requirement lifecycle
+
+- `unreviewed`: an identified requirement or audit placeholder awaiting analysis.
+- `missing`: a known required behavior is absent.
+- `implemented`: code exists, but supporting tests are not yet linked.
+- `tested`: behavior has test mappings; current execution results are reported separately.
+- `verified`: reviewed against the normative text, with a reviewer, date and evidence note.
+- `not_applicable`: a documented, normatively reviewed exclusion, not an unimplemented feature.
+
+Each requirement has a stable ID, references to the standard/corrigenda,
+a concrete behavioral statement, implementation paths, named tests and
+review metadata. Split audit placeholders into individual obligations as
+the published text is examined. Keep IDs stable; bump `inventory_version`
+when the inventory changes and document splits/removals in its history.
+Never silently replace an old denominator with a newly favorable one.
+
+A verified declaration alone does not complete an entry: every mapped test
+must also pass on every declared platform in both profiles. The overall
+gate additionally requires complete area/document audits, a complete
+inventory, no open deviations, and complete independent-suite coverage.
+The gate tests include synthetic complete fixtures to verify that it can
+both pass valid evidence and reject misleading evidence; those fixtures
+are not normative reviews of this implementation.
+
+## Reading progress
+
+The report exposes these separately:
+
+1. Tracked items by lifecycle status.
+2. Tracked items with current passing evidence, by platform.
+3. Normatively verified items with required execution evidence.
+4. Open deviations and explicit completion blockers.
+5. Global verified percentage, **unknown** until the inventory is complete.
+
+Audit placeholders are present for visibility, not counted as reviewed
+standard obligations. Do not interpret the passing tracked fraction as an
+estimate of overall ISO compliance. Generated tests and cross-engine
+agreement are regression evidence, not substitutes for normative review.
+
+## Independent evidence
+
+`test_iso_external` adapts twelve WG17 syntax cases (5, 6, 7, 9, 10, 11,
+16, 17, 101, 102, 104, 108),
+recording provenance in the test and ledger. They run through read/2 and
+call/1 in both source and serialized execution. The external-suite record
+is explicitly incomplete. Expansion must preserve each case's identity,
+expected result, prerequisites and interpretation of EOF versus interactive
+waiting. A passing subset does not mean the complete WG17 suite passes.
+
+Sources:
+
+- [ISO target](https://www.iso.org/standard/21413.html)
+- [Published table-of-contents preview](https://webstore.ansi.org/preview-pages/ISO/preview_ISO%2BIEC%2B13211-1-1995.pdf)
+- [WG17 syntax cases](https://www.complang.tuwien.ac.at/ulrich/iso-prolog/conformity_testing)
+- [WG17 corrections and work index](https://www.complang.tuwien.ac.at/ulrich/iso-prolog/)
+
+## Inventory history
+
+- **0.1.0:** initial partial ledger, stream/term I/O and conversion mappings,
+  four external reader cases, explicit remaining audit placeholders;
+  fixed curly-bracket parsing and processor termination with exit status.
+
+- **0.2.0:** retained all 0.1.0 IDs and audit placeholders; added source-loading,
+  once/1, flag-validation and eight external lexical requirements. Debug tracing
+  now has execution evidence. Added the Mac platform and a separately named
+  local-test gate. These additions change the tracked denominator, not an
+  overall compliance estimate.

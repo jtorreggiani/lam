@@ -113,6 +113,7 @@ pub struct Machine {
     /// Non-backtrackable I/O state shared with Prolog answer collectors.
     pub(crate) prolog_streams: Rc<std::cell::RefCell<crate::prolog::streams::Streams>>,
     pub(crate) prolog_char_conversion: std::collections::BTreeMap<char, char>,
+    pub(crate) prolog_debug: bool,
     pub(crate) prolog_flags: std::collections::BTreeMap<String,Term>,
     pub(crate) prolog_operators: crate::prolog::operators::Operators,
     pub(crate) clause_sources: HashMap<usize,(Term,Term)>,
@@ -176,6 +177,7 @@ impl Machine {
             meta_templates: HashMap::new(),
             clause_sources: HashMap::new(),
             prolog_flags: crate::prolog::config::defaults(),
+            prolog_debug: false,
             prolog_char_conversion: Default::default(),
             prolog_streams: Rc::new(std::cell::RefCell::new(Default::default())),
             prolog_operators: Default::default(),
@@ -829,6 +831,9 @@ impl Machine {
     /// failure is returned to the caller. Hard errors are returned immediately.
     pub fn run(&mut self) -> Result<(), MachineError> {
         while self.pc < self.code.len() {
+            if self.prolog_debug {
+                eprintln!("[lam debug pc={}] {}", self.pc, self.code[self.pc]);
+            }
             if let Some(Instruction::Halt) = self.code.get(self.pc) {
                 debug!("Halt: Stopping execution");
                 break;

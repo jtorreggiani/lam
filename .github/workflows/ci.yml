@@ -43,7 +43,32 @@ jobs:
           LAM_FUZZ_CASES: "10000"
           LAM_STREAM_CASES: "64"
           LAM_TERM_CASES: "512"
-        run: cargo test --release --test test_iso_control --test test_iso_meta --test test_iso_exceptions --test test_iso_foundation --test test_iso_terms --test test_iso_errors --test test_iso_library --test test_iso_database --test test_iso_syntax --test test_iso_streams --test test_iso_term_io --test test_iso_char_conversion --test test_numeric_properties --test test_numeric_semantics
+        run: cargo test --release --test test_iso_control --test test_iso_meta --test test_iso_exceptions --test test_iso_foundation --test test_iso_terms --test test_iso_errors --test test_iso_library --test test_iso_database --test test_iso_syntax --test test_iso_streams --test test_iso_term_io --test test_iso_char_conversion --test test_iso_external --test test_iso_halt --test test_iso_loading --test test_iso_once --test test_iso_flags --test test_numeric_properties --test test_numeric_semantics
+
+      - name: Validate conformance gate
+        run: python3 -m unittest discover -s scripts -p 'test_*.py' -v
+
+      - name: Collect requirement evidence and report
+        env:
+          LAM_FUZZ_SEED: "20261203"
+          LAM_STREAM_CASES: "64"
+          LAM_TERM_CASES: "512"
+        run: python3 scripts/conformance.py --run --require-local-tests
+
+      - name: Publish conformance summary
+        if: always()
+        run: |
+          if test -f target/conformance/report.md; then
+            cat target/conformance/report.md >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Retain conformance evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: iso-conformance-linux-x86_64
+          path: target/conformance/
+          if-no-files-found: warn
 
       # 5. Install cargo-tarpaulin.
       # - name: Install cargo-tarpaulin

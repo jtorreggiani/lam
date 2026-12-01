@@ -1,0 +1,1615 @@
+{
+  "schema_version": 1,
+  "inventory_version": "0.2.0",
+  "target": "ISO/IEC 13211-1:1995 + Cor 1:2007 + Cor 2:2012 + Cor 3:2017",
+  "inventory_complete": false,
+  "documents": [
+    {
+      "id": "iso-1995",
+      "review_complete": false,
+      "review": null,
+      "availability": "Public preview or supplemental material only; full normative review pending."
+    },
+    {
+      "id": "cor-2007",
+      "review_complete": false,
+      "review": null,
+      "availability": "Public preview or supplemental material only; full normative review pending."
+    },
+    {
+      "id": "cor-2012",
+      "review_complete": false,
+      "review": null,
+      "availability": "Public preview or supplemental material only; full normative review pending."
+    },
+    {
+      "id": "cor-2017",
+      "review_complete": false,
+      "review": null,
+      "availability": "Public preview or supplemental material only; full normative review pending."
+    }
+  ],
+  "areas": [
+    {
+      "id": "compliance",
+      "review_complete": false,
+      "review": null
+    },
+    {
+      "id": "syntax",
+      "review_complete": false,
+      "review": null
+    },
+    {
+      "id": "semantics",
+      "review_complete": false,
+      "review": null
+    },
+    {
+      "id": "builtins",
+      "review_complete": false,
+      "review": null
+    },
+    {
+      "id": "arithmetic",
+      "review_complete": false,
+      "review": null
+    },
+    {
+      "id": "corrigenda",
+      "review_complete": false,
+      "review": null
+    }
+  ],
+  "required_profiles": [
+    "debug",
+    "release"
+  ],
+  "supported_platforms": [
+    "linux-x86_64",
+    "darwin-arm64"
+  ],
+  "requirements": [
+    {
+      "id": "stream.current-input",
+      "references": [
+        {
+          "document": "iso-1995",
+          "clause": "8.11.1"
+        }
+      ],
+      "behavior": "Retrieve the current input handle.",
+      "status": "tested",
+      "implementation": [
+        "src/prolog/streams.rs"
+      ],
+      "tests": [
+        {
+          "target": "test_iso_streams",
+          "name": "standard_streams_and_properties_do_not_consume_input"
+        }
+      ],
+      "review": null
+    },
+    {
+      "id": "stream.current-output",
+      "references": [
+        {
+          "document": "iso-1995",
+          "clause": "8.11.2"
+        }
+      ],
+      "behavior": "Retrieve the current output handle.",
+      "status": "tested",
+      "implementation": [
+        "src/prolog/streams.rs"
+      ],
+      "tests": [
+        {
+          "target": "test_iso_streams",
+          "name": "standard_streams_and_properties_do_not_consume_input"
+        }
+      ],
+      "review": null
+    },
+    {
+      "id": "stream.select-input",
+      "references": [
+        {
+          "document": "iso-1995",
+          "clause": "8.11.3"
+        }
+      ],
+      "behavior": "Select an input stream by handle or alias.",
+      "status": "tested",
+      "implementation": [
+        "src/prolog/streams.rs"
+      ],
+      "tests": [
+        {
+          "target": "test_iso_streams",
+          "name": "open_alias_current_selection_and_close_reset"
+        }
+      ],
+      "review": null
+    },
+    {
+      "id": "stream.select-output",
+      "references": [
+        {
+          "document": "iso-1995",
+          "clause": "8.11.4"
+        }
+      ],
+      "behavior": "Route implicit output to the selected stream.",
+      "status": "tested",
+      "implementation": [
+        "src/prolog/streams.rs"
+      ],
+      "tests": [
+        {
+          "target": "test_iso_streams",
+          "name": "write_append_flush_and_current_output_routing"
+        }
+      ],
+      "review": null
+    },
+    {
+      "id": "stream.open-output",
+      "references": [
+        {
+          "document": "iso-1995",
+          "clause": "8.11.5"
+        }
+      ],
+      "behavior": "Reject an instantiated output argument without truncating a file.",
+      "status": "tested",
+      "implementation": [
+        "src/prolog/streams.rs"
+      ],
+      "tests": [
+        {
+          "target": "test_iso_streams",
+          "name": "invalid_open_arguments_do_not_truncate_or_replace_aliases"
+        }
+      ],
+      "review": null
+    },
+    {
+      "id": "stream.open-options",
+      "references": [
+        {
+          "document": "iso-1995",
+          "clause": "8.11.5"
+        }
+      ],
+      "behavior": "Validate options before opening a file.",
+      "status": "tested",
+      "implementation": [
+        "src/prolog/streams.rs"
+      ],
+      "tests": [
+        {
+          "target": "test_iso_streams",
+          "name": "invalid_open_arguments_do_not_truncate_or_replace_aliases"
+        }
+      ],
+      "review": null
+    },
+    {
+      "id": "stream.close-alias",
+      "references": [
+        {
+          "document": "iso-1995",
+          "clause": "8.11.6"
+        }
+      ],
+      "behavior": "Release aliases when their stream closes.",
+      "status": "tested",
+      "implementation": [
+        "src/prolog/streams.rs"
+      ],
+      "tests": [
+        {
+          "target": "test_iso_streams",
+          "name": "close_releases_alias_and_all_solutions_share_output_changes"
+        }
+      ],
+      "review": null
+    },
+    {
+      "id": "stream.close-options",
+      "references": [
+        {
+          "document": "iso-1995",
+          "clause": "8.11.6"
+        }
+      ],
+      "behavior": "Reject invalid close options without closing the stream.",
+      "status": "tested",
+      "implementation": [
+        "src/prolog/streams.rs"
+      ],
+      "tests": [
+        {
+          "target": "test_iso_streams",
+          "name": "property_types_stable_positions_and_close_validation"
+        }
+      ],
+      "review": null
+    },
+    {
+      "id": "stream.flush",
+      "references": [
+        {
+          "document": "iso-1995",
+          "clause": "8.11.7"
+        }
+      ],
+      "behavior": "Flush the selected or explicit output stream.",
+      "status": "tested",
+      "implementation": [
+        "src/prolog/streams.rs"
+      ],
+      "tests": [
+        {
+          "target": "test_iso_streams",
+          "name": "write_append_flush_and_current_output_routing"
+        }
+      ],
+      "review": null
+    },
+    {
+      "id": "stream.eof-state",
+      "references": [
+        {
+          "document": "iso-1995",
+          "clause": "8.11.8"
+        }
+      ],
+      "behavior": "Distinguish at-end and past-end states while reading.",
+      "status": "tested",
+      "implementation": [
+        "src/prolog/streams.rs"
+      ],
+      "tests": [
+        {
+          "target": "test_iso_streams",
+          "name": "utf8_peeking_positions_and_eof_states"
+        }
+      ],
+      "review": null
+    },
+    {
+      "id": "stream.eof-actions",
+      "references": [
+        {
+          "document": "iso-1995",
+          "clause": "7.10.2"
+        }
+      ],
+      "behavior": "Apply the selected action to reads past EOF.",
+      "status": "tested",
+      "implementation": [
+        "src/prolog/streams.rs"
+      ],
+      "tests": [
+        {
+          "target": "test_iso_streams",
+          "name": "eof_code_and_reset_options_allow_repeated_eof_reads"
+        }
+      ],
+      "review": null
+    },
+    {
+      "id": "stream.position",
+      "references": [
+        {
+          "document": "iso-1995",
+          "clause": "8.11.9"
+        }
+      ],
+      "behavior": "Restore a saved stream position after lookahead and reads.",
+      "status": "tested",
+      "implementation": [
+        "src/prolog/streams.rs"
+      ],
+      "tests": [
+        {
+          "target": "test_iso_streams",
+          "name": "utf8_peeking_positions_and_eof_states"
+        }
+      ],
+      "review": null
+    },
+    {
+      "id": "char.get",
+      "references": [
+        {
+          "document": "iso-1995",
+          "clause": "8.12.1"
+        }
+      ],
+      "behavior": "Read characters and codes from text streams.",
+      "status": "tested",
+      "implementation": [
+        "src/prolog/streams.rs"
+      ],
+      "tests": [
+        {
+          "target": "test_iso_streams",
+          "name": "utf8_peeking_positions_and_eof_states"
+        }
+      ],
+      "review": null
+    },
+    {
+      "id": "char.peek",
+      "references": [
+        {
+          "document": "iso-1995",
+          "clause": "8.12.2"
+        }
+      ],
+      "behavior": "Peek without consuming input.",
+      "status": "tested",
+      "implementation": [
+        "src/prolog/streams.rs"
+      ],
+      "tests": [
+        {
+          "target": "test_iso_streams",
+          "name": "utf8_peeking_positions_and_eof_states"
+        }
+      ],
+      "review": null
+    },
+    {
+      "id": "char.put",
+      "references": [
+        {
+          "document": "iso-1995",
+          "clause": "8.12.3"
+        }
+      ],
+      "behavior": "Write characters, codes and newlines to a text stream.",
+      "status": "tested",
+      "implementation": [
+        "src/prolog/streams.rs"
+      ],
+      "tests": [
+        {
+          "target": "test_iso_streams",
+          "name": "write_append_flush_and_current_output_routing"
+        }
+      ],
+      "review": null
+    },
+    {
+      "id": "byte.get",
+      "references": [
+        {
+          "document": "iso-1995",
+          "clause": "8.13.1"
+        }
+      ],
+      "behavior": "Read bytes and the EOF marker from binary streams.",
+      "status": "tested",
+      "implementation": [
+        "src/prolog/streams.rs"
+      ],
+      "tests": [
+        {
+          "target": "test_iso_streams",
+          "name": "binary_bytes_and_mode_permissions"
+        }
+      ],
+      "review": null
+    },
+    {
+      "id": "byte.peek",
+      "references": [
+        {
+          "document": "iso-1995",
+          "clause": "8.13.2"
+        }
+      ],
+      "behavior": "Peek at the next byte without consuming it.",
+      "status": "tested",
+      "implementation": [
+        "src/prolog/streams.rs"
+      ],
+      "tests": [
+        {
+          "target": "test_iso_streams",
+          "name": "binary_bytes_and_mode_permissions"
+        }
+      ],
+      "review": null
+    },
+    {
+      "id": "byte.put",
+      "references": [
+        {
+          "document": "iso-1995",
+          "clause": "8.13.3"
+        }
+      ],
+      "behavior": "Write valid bytes to binary streams.",
+      "status": "tested",
+      "implementation": [
+        "src/prolog/streams.rs"
+      ],
+      "tests": [
+        {
+          "target": "test_iso_streams",
+          "name": "binary_bytes_and_mode_permissions"
+        }
+      ],
+      "review": null
+    },
+    {
+      "id": "read.variables",
+      "references": [
+        {
+          "document": "iso-1995",
+          "clause": "7.10.3"
+        }
+      ],
+      "behavior": "Return reader variables in occurrence order with anonymous variables fresh.",
+      "status": "tested",
+      "implementation": [
+        "src/prolog/term_io.rs"
+      ],
+      "tests": [
+        {
+          "target": "test_iso_term_io",
+          "name": "read_options_preserve_variable_identity_order_and_anonymous_freshness"
+        }
+      ],
+      "review": null
+    },
+    {
+      "id": "read.variable-names",
+      "references": [
+        {
+          "document": "iso-1995",
+          "clause": "7.10.3"
+        }
+      ],
+      "behavior": "Return named reader variables with their original names.",
+      "status": "tested",
+      "implementation": [
+        "src/prolog/term_io.rs"
+      ],
+      "tests": [
+        {
+          "target": "test_iso_term_io",
+          "name": "read_options_preserve_variable_identity_order_and_anonymous_freshness"
+        }
+      ],
+      "review": null
+    },
+    {
+      "id": "read.singletons",
+      "references": [
+        {
+          "document": "iso-1995",
+          "clause": "7.10.3"
+        }
+      ],
+      "behavior": "Return named variables occurring once.",
+      "status": "tested",
+      "implementation": [
+        "src/prolog/term_io.rs"
+      ],
+      "tests": [
+        {
+          "target": "test_iso_term_io",
+          "name": "read_options_preserve_variable_identity_order_and_anonymous_freshness"
+        }
+      ],
+      "review": null
+    },
+    {
+      "id": "read.eof",
+      "references": [
+        {
+          "document": "iso-1995",
+          "clause": "8.14.1"
+        }
+      ],
+      "behavior": "Return end_of_file and empty variable option lists at EOF.",
+      "status": "tested",
+      "implementation": [
+        "src/prolog/term_io.rs"
+      ],
+      "tests": [
+        {
+          "target": "test_iso_term_io",
+          "name": "eof_read_options_are_empty_and_eof_code_repeats"
+        }
+      ],
+      "review": null
+    },
+    {
+      "id": "read.failed-unification",
+      "references": [
+        {
+          "document": "iso-1995",
+          "clause": "8.14.1"
+        }
+      ],
+      "behavior": "Retain input consumption when result unification fails.",
+      "status": "tested",
+      "implementation": [
+        "src/prolog/term_io.rs"
+      ],
+      "tests": [
+        {
+          "target": "test_iso_term_io",
+          "name": "failed_read_option_unification_rolls_back_bindings_but_not_input"
+        }
+      ],
+      "review": null
+    },
+    {
+      "id": "read.runtime-settings",
+      "references": [
+        {
+          "document": "iso-1995",
+          "clause": "8.14.1"
+        }
+      ],
+      "behavior": "Use current operators and double-quote mode.",
+      "status": "tested",
+      "implementation": [
+        "src/prolog/term_io.rs"
+      ],
+      "tests": [
+        {
+          "target": "test_iso_term_io",
+          "name": "runtime_operators_and_double_quote_flags_control_reading"
+        }
+      ],
+      "review": null
+    },
+    {
+      "id": "write.quoted",
+      "references": [
+        {
+          "document": "iso-1995",
+          "clause": "7.10.4"
+        }
+      ],
+      "behavior": "Quote atom text when needed for reading.",
+      "status": "tested",
+      "implementation": [
+        "src/prolog/term_io.rs"
+      ],
+      "tests": [
+        {
+          "target": "test_iso_term_io",
+          "name": "writers_round_trip_operators_quoting_lists_numbers_and_sharing"
+        }
+      ],
+      "review": null
+    },
+    {
+      "id": "write.ignore-ops",
+      "references": [
+        {
+          "document": "iso-1995",
+          "clause": "7.10.4"
+        }
+      ],
+      "behavior": "Use functional notation when operator rendering is disabled.",
+      "status": "tested",
+      "implementation": [
+        "src/prolog/term_io.rs"
+      ],
+      "tests": [
+        {
+          "target": "test_iso_term_io",
+          "name": "writing_options_and_numbered_variables"
+        }
+      ],
+      "review": null
+    },
+    {
+      "id": "write.numbervars",
+      "references": [
+        {
+          "document": "iso-1995",
+          "clause": "7.10.4"
+        }
+      ],
+      "behavior": "Render numbered variable structures when requested.",
+      "status": "tested",
+      "implementation": [
+        "src/prolog/term_io.rs"
+      ],
+      "tests": [
+        {
+          "target": "test_iso_term_io",
+          "name": "writing_options_and_numbered_variables"
+        }
+      ],
+      "review": null
+    },
+    {
+      "id": "write.defaults",
+      "references": [
+        {
+          "document": "iso-1995",
+          "clause": "8.14.2"
+        }
+      ],
+      "behavior": "Use standard write defaults for implicit and explicit streams.",
+      "status": "tested",
+      "implementation": [
+        "src/prolog/term_io.rs"
+      ],
+      "tests": [
+        {
+          "target": "test_iso_term_io",
+          "name": "write_uses_standard_defaults_and_current_operators"
+        }
+      ],
+      "review": null
+    },
+    {
+      "id": "write.engine-agreement",
+      "references": [
+        {
+          "document": "iso-1995",
+          "clause": "8.14.2"
+        }
+      ],
+      "behavior": "Keep heap and reference output semantics consistent.",
+      "status": "tested",
+      "implementation": [
+        "src/prolog/term_io.rs"
+      ],
+      "tests": [
+        {
+          "target": "test_iso_term_io",
+          "name": "heap_and_reference_share_standard_write_semantics"
+        }
+      ],
+      "review": null
+    },
+    {
+      "id": "conversion.replace",
+      "references": [
+        {
+          "document": "iso-1995",
+          "clause": "8.14.5"
+        }
+      ],
+      "behavior": "Replace and remove mappings.",
+      "status": "tested",
+      "implementation": [
+        "src/prolog/config.rs"
+      ],
+      "tests": [
+        {
+          "target": "test_iso_char_conversion",
+          "name": "mappings_replace_remove_and_enumerate_without_identity_pairs"
+        }
+      ],
+      "review": null
+    },
+    {
+      "id": "conversion.reader",
+      "references": [
+        {
+          "document": "iso-1995",
+          "clause": "8.14.5"
+        }
+      ],
+      "behavior": "Convert unquoted input once while preserving quoted text.",
+      "status": "tested",
+      "implementation": [
+        "src/prolog/config.rs"
+      ],
+      "tests": [
+        {
+          "target": "test_iso_char_conversion",
+          "name": "reader_converts_once_but_preserves_quotes_codes_and_raw_reads"
+        }
+      ],
+      "review": null
+    },
+    {
+      "id": "conversion.source",
+      "references": [
+        {
+          "document": "iso-1995",
+          "clause": "8.14.5"
+        }
+      ],
+      "behavior": "Apply conversion directives to subsequent source input.",
+      "status": "tested",
+      "implementation": [
+        "src/prolog/config.rs"
+      ],
+      "tests": [
+        {
+          "target": "test_iso_char_conversion",
+          "name": "source_directives_change_subsequent_source_scanning"
+        }
+      ],
+      "review": null
+    },
+    {
+      "id": "conversion.snapshot",
+      "references": [
+        {
+          "document": "iso-1995",
+          "clause": "8.14.6"
+        }
+      ],
+      "behavior": "Keep query answers stable across later mapping changes.",
+      "status": "tested",
+      "implementation": [
+        "src/prolog/config.rs"
+      ],
+      "tests": [
+        {
+          "target": "test_iso_char_conversion",
+          "name": "mapping_queries_snapshot_answers_across_mutation"
+        }
+      ],
+      "review": null
+    },
+    {
+      "id": "syntax.braces",
+      "references": [
+        {
+          "document": "iso-1995",
+          "clause": "6.3.6"
+        }
+      ],
+      "behavior": "Read empty braces as an atom and enclosed terms as the unary brace functor.",
+      "status": "tested",
+      "implementation": [
+        "src/prolog/parser.rs"
+      ],
+      "tests": [
+        {
+          "target": "test_iso_syntax",
+          "name": "curly_bracket_terms_and_atom"
+        }
+      ],
+      "review": null
+    },
+    {
+      "id": "external.octal-escape",
+      "references": [
+        {
+          "document": "iso-1995",
+          "clause": "6.4.2"
+        }
+      ],
+      "behavior": "Read a terminated octal character escape.",
+      "status": "tested",
+      "implementation": [
+        "src/prolog/strings.rs"
+      ],
+      "tests": [
+        {
+          "target": "test_iso_external",
+          "name": "wg17_101_octal_escape"
+        }
+      ],
+      "review": null
+    },
+    {
+      "id": "external.unterminated-octal",
+      "references": [
+        {
+          "document": "iso-1995",
+          "clause": "6.4.2"
+        }
+      ],
+      "behavior": "Reject an unterminated octal escape.",
+      "status": "tested",
+      "implementation": [
+        "src/prolog/strings.rs"
+      ],
+      "tests": [
+        {
+          "target": "test_iso_external",
+          "name": "wg17_102_unterminated_octal"
+        }
+      ],
+      "review": null
+    },
+    {
+      "id": "external.hex-escape",
+      "references": [
+        {
+          "document": "iso-1995",
+          "clause": "6.4.2"
+        }
+      ],
+      "behavior": "Read a terminated hexadecimal character escape.",
+      "status": "tested",
+      "implementation": [
+        "src/prolog/strings.rs"
+      ],
+      "tests": [
+        {
+          "target": "test_iso_external",
+          "name": "wg17_108_hex_escape"
+        }
+      ],
+      "review": null
+    },
+    {
+      "id": "external.invalid-escape",
+      "references": [
+        {
+          "document": "iso-1995",
+          "clause": "6.4.2"
+        }
+      ],
+      "behavior": "Reject an unsupported escape sequence.",
+      "status": "tested",
+      "implementation": [
+        "src/prolog/strings.rs"
+      ],
+      "tests": [
+        {
+          "target": "test_iso_external",
+          "name": "wg17_104_invalid_escape"
+        }
+      ],
+      "review": null
+    },
+    {
+      "id": "flags.debug",
+      "references": [
+        {
+          "document": "iso-1995",
+          "clause": "7.11"
+        }
+      ],
+      "behavior": "Enable and disable the documented diagnostic instruction trace.",
+      "status": "tested",
+      "implementation": [
+        "src/prolog/config.rs",
+        "src/machine/core.rs"
+      ],
+      "tests": [
+        {
+          "target": "test_iso_flags",
+          "name": "debug_flag_controls_diagnostic_trace_and_survives_collection"
+        }
+      ],
+      "review": null
+    },
+    {
+      "id": "directives.loading",
+      "references": [
+        {
+          "document": "iso-1995",
+          "clause": "7.4"
+        }
+      ],
+      "behavior": "Audit source loading, include and ensure_loaded behavior.",
+      "status": "unreviewed",
+      "implementation": [
+        "src/prolog/compiler.rs"
+      ],
+      "tests": [],
+      "review": null
+    },
+    {
+      "id": "directives.multifile",
+      "references": [
+        {
+          "document": "iso-1995",
+          "clause": "7.4"
+        }
+      ],
+      "behavior": "Audit multifile declaration and loading behavior.",
+      "status": "unreviewed",
+      "implementation": [
+        "src/prolog/config.rs"
+      ],
+      "tests": [],
+      "review": null
+    },
+    {
+      "id": "hooks.halt-status",
+      "references": [
+        {
+          "document": "iso-1995",
+          "clause": "8.17.4"
+        }
+      ],
+      "behavior": "Implement halt with an integer exit status.",
+      "status": "tested",
+      "implementation": [
+        "src/prolog/config.rs",
+        "src/main.rs"
+      ],
+      "tests": [
+        {
+          "target": "test_iso_halt",
+          "name": "halt_returns_status_without_running_later_goals"
+        },
+        {
+          "target": "test_iso_halt",
+          "name": "halt_escapes_catch_and_all_solutions"
+        },
+        {
+          "target": "test_iso_halt",
+          "name": "invalid_halt_arguments_raise_catchable_errors"
+        },
+        {
+          "target": "test_iso_halt",
+          "name": "halt_flushes_open_output_streams"
+        }
+      ],
+      "review": null
+    },
+    {
+      "id": "audit.syntax",
+      "references": [
+        {
+          "document": "iso-1995",
+          "clause": "6"
+        }
+      ],
+      "behavior": "Inventory and audit remaining syntax requirements.",
+      "status": "unreviewed",
+      "implementation": [
+        "src/prolog/parser.rs"
+      ],
+      "tests": [],
+      "review": null
+    },
+    {
+      "id": "audit.semantics",
+      "references": [
+        {
+          "document": "iso-1995",
+          "clause": "7"
+        }
+      ],
+      "behavior": "Inventory and audit execution, types, flags and errors.",
+      "status": "unreviewed",
+      "implementation": [
+        "src/prolog/runtime.rs"
+      ],
+      "tests": [],
+      "review": null
+    },
+    {
+      "id": "audit.builtins",
+      "references": [
+        {
+          "document": "iso-1995",
+          "clause": "8"
+        }
+      ],
+      "behavior": "Inventory and audit all builtin modes and errors.",
+      "status": "unreviewed",
+      "implementation": [
+        "src/prolog/library.rs"
+      ],
+      "tests": [],
+      "review": null
+    },
+    {
+      "id": "audit.arithmetic",
+      "references": [
+        {
+          "document": "iso-1995",
+          "clause": "9"
+        }
+      ],
+      "behavior": "Inventory and audit arithmetic boundaries and exceptional results.",
+      "status": "unreviewed",
+      "implementation": [
+        "src/machine/arithmetic.rs"
+      ],
+      "tests": [],
+      "review": null
+    },
+    {
+      "id": "audit.documentation",
+      "references": [
+        {
+          "document": "iso-1995",
+          "clause": "5.4"
+        }
+      ],
+      "behavior": "Audit required implementation-defined documentation.",
+      "status": "unreviewed",
+      "implementation": [
+        "docs/ISO_CONFORMANCE.md"
+      ],
+      "tests": [],
+      "review": null
+    },
+    {
+      "id": "audit.cor-2007",
+      "references": [
+        {
+          "document": "cor-2007",
+          "clause": "all"
+        }
+      ],
+      "behavior": "Inventory every correction and map it to requirements and tests.",
+      "status": "unreviewed",
+      "implementation": [],
+      "tests": [],
+      "review": null
+    },
+    {
+      "id": "audit.cor-2012",
+      "references": [
+        {
+          "document": "cor-2012",
+          "clause": "all"
+        }
+      ],
+      "behavior": "Inventory every correction and map it to requirements and tests.",
+      "status": "unreviewed",
+      "implementation": [],
+      "tests": [],
+      "review": null
+    },
+    {
+      "id": "audit.cor-2017",
+      "references": [
+        {
+          "document": "cor-2017",
+          "clause": "all"
+        }
+      ],
+      "behavior": "Inventory every correction and map it to requirements and tests.",
+      "status": "unreviewed",
+      "implementation": [],
+      "tests": [],
+      "review": null
+    },
+    {
+      "id": "hooks.halt-zero",
+      "references": [
+        {
+          "document": "iso-1995",
+          "clause": "8.17.3"
+        }
+      ],
+      "behavior": "Terminate with the default status, including inside answer collectors.",
+      "status": "tested",
+      "implementation": [
+        "src/prolog/config.rs",
+        "src/main.rs"
+      ],
+      "tests": [
+        {
+          "target": "test_iso_halt",
+          "name": "halt_escapes_catch_and_all_solutions"
+        }
+      ],
+      "review": null
+    },
+    {
+      "id": "loading.include-relative",
+      "references": [
+        {
+          "document": "iso-1995",
+          "clause": "7.4"
+        }
+      ],
+      "behavior": "Resolve include paths relative to the containing source file.",
+      "status": "tested",
+      "implementation": [
+        "src/prolog/loader.rs",
+        "src/prolog/compiler.rs"
+      ],
+      "tests": [
+        {
+          "target": "test_iso_loading",
+          "name": "includes_resolve_relative_paths_and_preserve_clause_order"
+        }
+      ],
+      "review": null
+    },
+    {
+      "id": "loading.include-repeat",
+      "references": [
+        {
+          "document": "iso-1995",
+          "clause": "7.4"
+        }
+      ],
+      "behavior": "Insert repeated includes in source order.",
+      "status": "tested",
+      "implementation": [
+        "src/prolog/loader.rs",
+        "src/prolog/compiler.rs"
+      ],
+      "tests": [
+        {
+          "target": "test_iso_loading",
+          "name": "repeated_include_is_textual_insertion"
+        }
+      ],
+      "review": null
+    },
+    {
+      "id": "loading.ensure-once",
+      "references": [
+        {
+          "document": "iso-1995",
+          "clause": "7.4"
+        }
+      ],
+      "behavior": "Load canonical ensure_loaded paths once, including cycles.",
+      "status": "tested",
+      "implementation": [
+        "src/prolog/loader.rs",
+        "src/prolog/compiler.rs"
+      ],
+      "tests": [
+        {
+          "target": "test_iso_loading",
+          "name": "ensure_loaded_deduplicates_canonical_paths_and_cycles"
+        }
+      ],
+      "review": null
+    },
+    {
+      "id": "loading.reader-settings",
+      "references": [
+        {
+          "document": "iso-1995",
+          "clause": "7.4"
+        }
+      ],
+      "behavior": "Share reader settings with subsequent included and parent source.",
+      "status": "tested",
+      "implementation": [
+        "src/prolog/loader.rs",
+        "src/prolog/compiler.rs"
+      ],
+      "tests": [
+        {
+          "target": "test_iso_loading",
+          "name": "included_reader_settings_affect_following_source"
+        }
+      ],
+      "review": null
+    },
+    {
+      "id": "loading.initialization-order",
+      "references": [
+        {
+          "document": "iso-1995",
+          "clause": "7.4"
+        }
+      ],
+      "behavior": "Run dependency initializers before parent initializers, preserving each unit order.",
+      "status": "tested",
+      "implementation": [
+        "src/prolog/loader.rs",
+        "src/prolog/compiler.rs"
+      ],
+      "tests": [
+        {
+          "target": "test_iso_loading",
+          "name": "unit_initialization_runs_after_dependencies_and_in_source_order"
+        }
+      ],
+      "review": null
+    },
+    {
+      "id": "loading.multifile-merge",
+      "references": [
+        {
+          "document": "iso-1995",
+          "clause": "7.4"
+        }
+      ],
+      "behavior": "Accumulate definitions declared multifile in their source units.",
+      "status": "tested",
+      "implementation": [
+        "src/prolog/loader.rs",
+        "src/prolog/compiler.rs"
+      ],
+      "tests": [
+        {
+          "target": "test_iso_loading",
+          "name": "multifile_definitions_accumulate_across_units"
+        }
+      ],
+      "review": null
+    },
+    {
+      "id": "loading.unit-replacement",
+      "references": [
+        {
+          "document": "iso-1995",
+          "clause": "7.4"
+        }
+      ],
+      "behavior": "Replace earlier non-multifile definitions when loading a later unit.",
+      "status": "tested",
+      "implementation": [
+        "src/prolog/loader.rs",
+        "src/prolog/compiler.rs"
+      ],
+      "tests": [
+        {
+          "target": "test_iso_loading",
+          "name": "later_non_multifile_unit_replaces_previous_definition"
+        }
+      ],
+      "review": null
+    },
+    {
+      "id": "loading.load-diagnostics",
+      "references": [
+        {
+          "document": "iso-1995",
+          "clause": "7.4"
+        }
+      ],
+      "behavior": "Diagnose missing, invalid and recursively included source files.",
+      "status": "tested",
+      "implementation": [
+        "src/prolog/loader.rs",
+        "src/prolog/compiler.rs"
+      ],
+      "tests": [
+        {
+          "target": "test_iso_loading",
+          "name": "missing_invalid_and_recursive_includes_are_diagnosed"
+        }
+      ],
+      "review": null
+    },
+    {
+      "id": "once.first-answer",
+      "references": [
+        {
+          "document": "iso-1995",
+          "clause": "8.15.2"
+        }
+      ],
+      "behavior": "Retain only the first solution without pruning caller choices.",
+      "status": "tested",
+      "implementation": [
+        "src/prolog/library.rs"
+      ],
+      "tests": [
+        {
+          "target": "test_iso_once",
+          "name": "once_keeps_first_answer_and_preserves_outer_choices"
+        }
+      ],
+      "review": null
+    },
+    {
+      "id": "once.cut-scope",
+      "references": [
+        {
+          "document": "iso-1995",
+          "clause": "8.15.2"
+        }
+      ],
+      "behavior": "Keep cuts within once opaque to caller choices.",
+      "status": "tested",
+      "implementation": [
+        "src/prolog/library.rs"
+      ],
+      "tests": [
+        {
+          "target": "test_iso_once",
+          "name": "once_is_opaque_to_cut_and_failed_bindings"
+        }
+      ],
+      "review": null
+    },
+    {
+      "id": "once.errors",
+      "references": [
+        {
+          "document": "iso-1995",
+          "clause": "8.15.2"
+        }
+      ],
+      "behavior": "Support metacalls and propagate invalid goal errors and exceptions.",
+      "status": "tested",
+      "implementation": [
+        "src/prolog/library.rs"
+      ],
+      "tests": [
+        {
+          "target": "test_iso_once",
+          "name": "once_metacalls_errors_and_exceptions"
+        }
+      ],
+      "review": null
+    },
+    {
+      "id": "flags.invalid-values",
+      "references": [
+        {
+          "document": "iso-1995",
+          "clause": "8.17.1"
+        }
+      ],
+      "behavior": "Reject invalid flag values without changing current flags.",
+      "status": "tested",
+      "implementation": [
+        "src/prolog/config.rs"
+      ],
+      "tests": [
+        {
+          "target": "test_iso_flags",
+          "name": "invalid_flag_values_leave_state_unchanged"
+        }
+      ],
+      "review": null
+    },
+    {
+      "id": "operators.atomic-validation",
+      "references": [
+        {
+          "document": "iso-1995",
+          "clause": "8.14.3"
+        }
+      ],
+      "behavior": "Validate operator-name lists before making any table changes.",
+      "status": "tested",
+      "implementation": [
+        "src/prolog/config.rs"
+      ],
+      "tests": [
+        {
+          "target": "test_iso_flags",
+          "name": "operator_list_validation_is_atomic"
+        }
+      ],
+      "review": null
+    },
+    {
+      "id": "external.wg17-5",
+      "references": [
+        {
+          "document": "iso-1995",
+          "clause": "6.4.2"
+        }
+      ],
+      "behavior": "Reject raw tabs in quoted text.",
+      "status": "tested",
+      "implementation": [
+        "src/prolog/strings.rs"
+      ],
+      "tests": [
+        {
+          "target": "test_iso_external",
+          "name": "wg17_5_raw_tab_in_quotes"
+        }
+      ],
+      "review": null
+    },
+    {
+      "id": "external.wg17-6",
+      "references": [
+        {
+          "document": "iso-1995",
+          "clause": "6.4.2"
+        }
+      ],
+      "behavior": "Reject raw newlines in quoted text.",
+      "status": "tested",
+      "implementation": [
+        "src/prolog/strings.rs"
+      ],
+      "tests": [
+        {
+          "target": "test_iso_external",
+          "name": "wg17_6_raw_newline_in_quotes"
+        }
+      ],
+      "review": null
+    },
+    {
+      "id": "external.wg17-7",
+      "references": [
+        {
+          "document": "iso-1995",
+          "clause": "6.4.2"
+        }
+      ],
+      "behavior": "Allow a quoted atom containing only an escaped line continuation.",
+      "status": "tested",
+      "implementation": [
+        "src/prolog/strings.rs"
+      ],
+      "tests": [
+        {
+          "target": "test_iso_external",
+          "name": "wg17_7_empty_continued_atom"
+        }
+      ],
+      "review": null
+    },
+    {
+      "id": "external.wg17-9",
+      "references": [
+        {
+          "document": "iso-1995",
+          "clause": "6.4.2"
+        }
+      ],
+      "behavior": "Join quoted atom text across an escaped newline.",
+      "status": "tested",
+      "implementation": [
+        "src/prolog/strings.rs"
+      ],
+      "tests": [
+        {
+          "target": "test_iso_external",
+          "name": "wg17_9_continued_atom_preserves_text"
+        }
+      ],
+      "review": null
+    },
+    {
+      "id": "external.wg17-10",
+      "references": [
+        {
+          "document": "iso-1995",
+          "clause": "6.4.2"
+        }
+      ],
+      "behavior": "Retain whitespace following an escaped newline.",
+      "status": "tested",
+      "implementation": [
+        "src/prolog/strings.rs"
+      ],
+      "tests": [
+        {
+          "target": "test_iso_external",
+          "name": "wg17_10_continuation_preserves_following_space"
+        }
+      ],
+      "review": null
+    },
+    {
+      "id": "external.wg17-11",
+      "references": [
+        {
+          "document": "iso-1995",
+          "clause": "6.4.2"
+        }
+      ],
+      "behavior": "Reject a backslash followed by a space.",
+      "status": "tested",
+      "implementation": [
+        "src/prolog/strings.rs"
+      ],
+      "tests": [
+        {
+          "target": "test_iso_external",
+          "name": "wg17_11_escaped_space_is_invalid"
+        }
+      ],
+      "review": null
+    },
+    {
+      "id": "external.wg17-16",
+      "references": [
+        {
+          "document": "iso-1995",
+          "clause": "6.4.2"
+        }
+      ],
+      "behavior": "Reject an unsupported control escape syntax.",
+      "status": "tested",
+      "implementation": [
+        "src/prolog/strings.rs"
+      ],
+      "tests": [
+        {
+          "target": "test_iso_external",
+          "name": "wg17_16_control_escape_extension_rejected"
+        }
+      ],
+      "review": null
+    },
+    {
+      "id": "external.wg17-17",
+      "references": [
+        {
+          "document": "iso-1995",
+          "clause": "6.4.2"
+        }
+      ],
+      "behavior": "Reject an unsupported escape-letter extension.",
+      "status": "tested",
+      "implementation": [
+        "src/prolog/strings.rs"
+      ],
+      "tests": [
+        {
+          "target": "test_iso_external",
+          "name": "wg17_17_escape_extension_rejected"
+        }
+      ],
+      "review": null
+    }
+  ],
+  "independent_suites": [
+    {
+      "id": "wg17-syntax-subset",
+      "source": "https://www.complang.tuwien.ac.at/ulrich/iso-prolog/conformity_testing",
+      "revision": "Public table retrieved 2026-12-01; adapted cases 5, 6, 7, 9, 10, 11, 16, 17, 101, 102, 104, 108.",
+      "scope": "Twelve adapted reader cases only; not the full external suite.",
+      "complete": false,
+      "requirements": [
+        "external.octal-escape",
+        "external.unterminated-octal",
+        "external.hex-escape",
+        "external.invalid-escape",
+        "external.wg17-5",
+        "external.wg17-6",
+        "external.wg17-7",
+        "external.wg17-9",
+        "external.wg17-10",
+        "external.wg17-11",
+        "external.wg17-16",
+        "external.wg17-17"
+      ]
+    }
+  ],
+  "deviations": [
+    {
+      "id": "D-debug",
+      "requirements": [
+        "flags.debug"
+      ],
+      "state": "resolved",
+      "description": "The flag stores a value without implementing debug behavior.",
+      "resolution": "debug(on) enables a noninteractive instruction trace on stderr; debug(off) disables it. Focused tests cover state persistence. Normative review pending."
+    },
+    {
+      "id": "D-halt-status",
+      "requirements": [
+        "hooks.halt-status"
+      ],
+      "state": "resolved",
+      "description": "Only halt/0 is recognized as a builtin.",
+      "resolution": "Uncatchable processor termination signal, host exit status and stream flushing implemented and tested; full normative review pending."
+    },
+    {
+      "id": "D-braces",
+      "requirements": [
+        "syntax.braces"
+      ],
+      "state": "resolved",
+      "description": "Tokenizer and parser omitted brace notation.",
+      "resolution": "Brace tokenization and parsing added, with source and stream regressions; normative audit still pending."
+    },
+    {
+      "id": "D-quoted-controls",
+      "requirements": [
+        "external.wg17-5",
+        "external.wg17-6"
+      ],
+      "state": "resolved",
+      "description": "Raw tabs and newlines in quoted text were accepted.",
+      "resolution": "Rejected unescaped control characters; retained escaped newline continuation with external regressions."
+    }
+  ]
+}

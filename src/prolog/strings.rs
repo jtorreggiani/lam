@@ -51,6 +51,8 @@ pub(crate) fn quoted(chars: &[char], start: usize) -> Result<(String, usize), St
             if let Some(c) = escape_char(chars, &mut pos)? {
                 result.push(c);
             }
+        } else if c.is_control() {
+            return Err("Unescaped control character in quoted text".into());
         } else {
             result.push(c);
         }

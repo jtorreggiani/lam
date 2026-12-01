@@ -325,6 +325,15 @@ impl Streams {
     }
 }
 impl Machine {
+    pub(crate) fn flush_prolog_streams(&self) -> Result<()> {
+        for stream in self.prolog_streams.borrow_mut().streams.values_mut() {
+            if stream.mode != Mode::Read {
+                stream.flush()?;
+            }
+        }
+        Ok(())
+    }
+
     pub(crate) fn term_io_stream(&self, explicit: Option<&Term>, input: bool) -> Result<Term> {
         let io = self.prolog_streams.borrow();
         let term = explicit

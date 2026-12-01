@@ -5,6 +5,15 @@ core in tested milestones. Passing the current suites is not certification
 or a proof that all requirements have been met. This inventory is organized
 by standards area; it is not yet an exhaustive normative-clause audit.
 
+## Measurable progress and completion gate
+
+The versioned [requirements ledger](../conformance/requirements.json) now
+records individual behaviors, test mappings, unresolved audits and deviations.
+The [measurement workflow](../conformance/README.md) explains how to collect
+fresh debug/release evidence and run the fail-closed completion gate. CI
+publishes the report and raw logs. The inventory remains incomplete, so a
+global compliance percentage is deliberately unavailable.
+
 ## Target and sources
 
 The initial target is [ISO/IEC 13211-1:1995, General core](https://www.iso.org/standard/21413.html),
@@ -61,7 +70,7 @@ area has passed a conformance audit.
 |---|---|---|
 | Text, tokens, syntax (clause 6) | Partial | Operator declarations and lookup, fixity/priority parsing, escapes, alternate integer notation, character-code constants, double-quoted codes/chars/atoms, and comments. Complete lexical and operator edge-case audit remains. |
 | Terms and variable scope (clause 7) | Partial | Variables renamed per activation; anonymous variables fresh; batch queries isolated. Cyclic-term behavior needs a complete audit. |
-| Execution and control | Partial | Conjunction/disjunction, if-then-else, negation, repeat, clauses, recursion, backtracking, scoped cut, variable goals and `call/1–8`. Generated control trees checked against an independent answer model. Full normative-clause and error-precedence audits remain. |
+| Execution and control | Partial | Conjunction/disjunction, if-then-else, negation, repeat, clauses, recursion, backtracking, scoped cut, variable goals, once/1 and `call/1–8`. Generated control trees checked against an independent answer model. Full normative-clause and error-precedence audits remain. |
 | Errors and exceptions | Partial | `catch/3`, `throw/1`, handler restoration on redo, copied exception graphs and rollback. Arithmetic, undefined procedures and library faults produce catchable formal errors. Complete error coverage and precedence remain unaudited. |
 | Unification | Partial | Ordinary and occurs-check unification, non-unifiability and `subsumes_term/2`. Cyclic cases require further audit. |
 | Type tests | Partial | Numeric, atomic, compound and callable tests, `ground/1`, `acyclic_term/1`. Complete boundary/error audit remains. |
@@ -73,7 +82,7 @@ area has passed a conformance audit.
 | Streams and character/byte I/O | Partial | Standard/current streams, open/close, aliases, properties, saved positions, flush, character/code/byte get/peek/put, EOF states and actions. Fixed and generated cursor-model regressions cover source and serialized execution. Full clause/error-precedence audit remains. |
 | Term I/O | Partial | read/read_term, writeq/write_canonical/write_term, variables/variable_names/singletons and quoted/ignore_ops/numbervars options. Runtime reader flags/operators, stream effects and generated round trips are tested. write/1–2 now share the standard renderer in both engines. Full lexical and normative error audits remain. |
 | Atom/number conversion | Partial | Atom concatenation/splitting, sub_atom, atom/number codes/chars, char_code and atom_length. Character conversion predicates and source/stream reader integration are implemented; complete lexical audit remains. |
-| Processor flags and directives | Partial | Current/set flags, operators, initialization and declaration validation. char_conversion now controls source/stream term reading; debug still lacks complete behavior; multifile/discontiguous need loading semantics audit. |
+| Processor flags and directives | Partial | Current/set flags, operators, initialization and declaration validation. char_conversion now controls source/stream term reading; debug enables instruction tracing; include/ensure_loaded, source-unit ownership and deferred initialization have regressions. Complete directive/loading audits remain. |
 | Modules and DCGs | Future separate targets | No Part 2 or TS Part 3 claim. |
 
 ## Numeric choices in the first milestone
@@ -275,3 +284,51 @@ are unchanged. No performance equivalence is claimed without benchmarking.
 Supplemental references: [WG17-hosted character-conversion discussion](https://www.complang.tuwien.ac.at/ulrich/iso-prolog/pllib-2012-06-07.htm)
 and [GNU term I/O](https://www.gprolog.org/manual/html_node/gprolog038.html).
 The complete normative clause audit remains necessary.
+
+## Additional gaps closed by the ledger
+
+Curly-bracket terms now parse as the empty-brace atom or the unary brace
+functor, including nested and comma-containing terms (`test_iso_syntax`).
+`halt/0` and `halt/1` now propagate an uncatchable processor termination
+request through meta-calls and answer collectors. Invalid halt arguments
+remain catchable errors; output streams are flushed before termination.
+The CLI maps integer exit statuses to their low eight bits on the declared
+Linux target; Rust embedding callers receive `MachineError::Halt(status)`
+without terminating the host process. Raw LAM's older halt builtin retains
+its VM-local stop behavior. These changes have regressions in
+`test_iso_halt`; their normative audits remain pending.
+
+## Mac implementation and validation checkpoint
+
+File-aware compilation is available as `compile_prolog_file(path)` and is
+used by the CLI. Includes are resolved relative to their containing file;
+paths without an extension may resolve to `.pl`. Include text shares its
+owner's unit and reader settings. ensure_loaded uses canonical paths to
+load each unit once, including cyclic dependencies. Recursive textual
+includes are rejected; source nesting is limited to 128 files. Serialized
+LAM files embed loaded clauses and do not need the source files at execution.
+
+Definitions declared multifile in their defining units accumulate. Later
+completed units replace previous non-multifile definitions. Initializers
+are deferred until their unit is loaded, with dependencies before parents
+and source order within each unit. This is a batch compiler, not a runtime
+consult/reconsult system. Arbitrary load-time execution and complete directive
+error/initialization semantics still require normative review.
+
+once/1 now retains the first answer with an opaque cut scope; exceptions and
+invalid callable arguments use the existing meta-call machinery. The debug
+flag enables a noninteractive instruction trace on stderr, including PC and
+instruction text, and is persistent across backtracking and collectors.
+Disabling it stops tracing. Breakpoints and an interactive debugger are not
+provided by this implementation policy.
+
+The external syntax subset now contains twelve adapted WG17 cases. It caught
+and fixed acceptance of raw control characters in quoted text. Backslash-newline
+continuation remains supported, including preservation of following spaces.
+This subset is explicitly incomplete.
+
+Run `python3 scripts/conformance.py --run --require-local-tests` on the Mac
+for a fresh local closeout report. Both declared platforms, full normative
+reviews, complete independent-suite coverage and the complete inventory are
+still required by `--require-complete`. Passing the Mac gate is not full ISO
+sign-off and does not assert that no further Mac-fixable bugs exist.

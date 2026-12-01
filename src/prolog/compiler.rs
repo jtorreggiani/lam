@@ -50,7 +50,7 @@ use std::error::Error;
 use crate::machine::instruction::{CmpOp, Instruction};
 use crate::machine::term::Term as MachineTerm;
 use crate::prolog::ast::{Clause, Term};
-use crate::prolog::parser::parse_program;
+
 
 /// Allocates clause-relative variable offsets (0, 1, 2, ...), scoped by name.
 /// At runtime, `EnterClause` turns offsets into fresh global ids per
@@ -295,9 +295,15 @@ fn compile_scoped_goal(
 pub fn compile_prolog(
     program: &str,
 ) -> Result<(Vec<Instruction>, HashMap<String, Vec<usize>>), Box<dyn Error>> {
-    let clauses = parse_program(program)
-        .map_err(|e| Box::<dyn Error>::from(format!("Parse error: {:?}", e)))?;
+    compile_clauses(super::loader::load_text(program)?)
+}
 
+/// Compile a source file, resolving includes relative to each containing file.
+pub fn compile_prolog_file(path: &std::path::Path) -> Result<(Vec<Instruction>, HashMap<String, Vec<usize>>), Box<dyn Error>> {
+    compile_clauses(super::loader::load_file(path)?)
+}
+
+fn compile_clauses(clauses: Vec<Clause>) -> Result<(Vec<Instruction>, HashMap<String, Vec<usize>>), Box<dyn Error>> {
     let mut vars = VarAllocator::new();
 
     let has_main = clauses.iter().any(|clause| {

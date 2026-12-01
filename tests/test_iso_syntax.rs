@@ -39,3 +39,12 @@ fn processor_flags_and_initialization() {
     check("main :- catch(set_prolog_flag(bounded,false),error(permission_error(modify,flag,bounded),_),true),catch(op(1300,xfx,bad),error(domain_error(operator_priority,1300),_),true),write(ok),nl.","ok\n",true);
     check(":- initialization(assertz(p(a))). :- dynamic p/1. :- initialization(X=1). :- initialization(X=2). main :- p(a),write(ok),nl.","ok\n",true);
 }
+
+#[test]
+fn curly_bracket_terms_and_atom() {
+    check("main :- {}='{}',{a}='{}'(a),{a,b}='{}'((a,b)),{{a}}='{}'('{}'(a)),write_canonical({a}),nl.","'{}'(a)\n",true);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("braces.pl");
+    std::fs::write(&path, "{}. {a,b}. {{x}}.").unwrap();
+    check(&format!("main :- open('{}',read,S),read(S,'{{}}'),read(S,'{{}}'((a,b))),read(S,'{{}}'('{{}}'(x))),close(S),write(ok),nl.",path.display()),"ok\n",true);
+}

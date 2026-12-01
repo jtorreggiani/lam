@@ -44,6 +44,8 @@ enum Token {
     RParen,
     LBracket,
     RBracket,
+    LBrace,
+    RBrace,
     Comma,
     Bar,
     /// `:-`, `?-`, `is`, `=`, `<`, `>`, `=<`, `>=`, `=:=`, `=\=`, `+`, `-`,
@@ -74,6 +76,8 @@ fn tokenize(input: &str) -> Result<Vec<Token>, ParseError> {
         match c {
             '(' => { tokens.push(if i>0 && chars[i-1].is_whitespace(){Token::GroupOpen}else{Token::LParen}); i += 1; },
             ')' => { tokens.push(Token::RParen); i += 1; },
+            '{' => { tokens.push(Token::LBrace); i += 1; },
+            '}' => { tokens.push(Token::RBrace); i += 1; },
             '[' => { tokens.push(Token::LBracket); i += 1; },
             ']' => { tokens.push(Token::RBracket); i += 1; },
             ',' => { tokens.push(Token::Comma); i += 1; },
@@ -228,7 +232,7 @@ impl Parser {
     fn operator_name(token:&Token)->Option<&str>{match token {Token::Atom(s)|Token::Op(s)=>Some(s),Token::Comma=>Some(","),_=>None}}
     fn parse_operator(&mut self,max:u16)->Result<(Term,u16),ParseError>{
         let prefix=self.peek().and_then(Self::operator_name).and_then(|name|self.operators.0.get(name).and_then(|ops|ops.iter().find(|(p,s)|*p<=max&&s.starts_with('f'))).map(|(p,s)|(name.to_string(),*p,s.clone())));
-        let has_operand=!matches!(self.tokens.get(self.pos+1),None|Some(Token::Comma|Token::RParen|Token::RBracket|Token::Bar));
+        let has_operand=!matches!(self.tokens.get(self.pos+1),None|Some(Token::Comma|Token::RParen|Token::RBracket|Token::RBrace|Token::Bar));
         let (mut left,mut priority)=if let Some((name,p,s))=prefix.filter(|_|has_operand&&!matches!(self.tokens.get(self.pos+1),Some(Token::LParen))) {
             self.advance();let arg=self.parse_operator(if s=="fx"{p-1}else{p})?.0;
             let value=match (name.as_str(),arg){("-",Term::Number(n))=>Term::Number(n.checked_neg().ok_or_else(||ParseError::UnexpectedToken("Integer overflow".into()))?),("-",Term::Float(n))=>Term::Float(crate::machine::numeric::Float::new(-n.value()).unwrap()),(_,arg)=>Term::Compound(name,vec![arg])};
@@ -264,6 +268,18 @@ impl Parser {
                     other => Err(ParseError::UnexpectedToken(format!(
                         "Expected ')', found {:?}", other
                     ))),
+                }
+            },
+            Some(Token::LBrace) => {
+                if matches!(self.peek(), Some(Token::RBrace)) {
+                    self.advance();
+                    Ok(Term::Atom("{}".into()))
+                } else {
+                    let inner = self.parse_disjunction()?;
+                    match self.advance() {
+                        Some(Token::RBrace) => Ok(Term::Compound("{}".into(), vec![inner])),
+                        other => Err(ParseError::UnexpectedToken(format!("Expected closing brace, found {other:?}"))),
+                    }
                 }
             },
             Some(Token::LBracket) => self.parse_list(),
@@ -434,21 +450,23 @@ pub(crate) fn parse_term_in_context(input: &str, operators: &super::operators::O
     Ok(term)
 }
 
-/// Parses an entire Prolog program: facts, rules, and `?-` directives.
-pub fn parse_program(input: &str) -> Result<Vec<Clause>, ParseError> {
-    let chars: Vec<_> = input.chars().collect();
-    let mut position = 0;
-    let mut conversions = std::collections::BTreeMap::new();
-    let mut conversion_enabled = false;
-    let mut clauses = Vec::new();
-    let mut operators=super::operators::Operators::default();
-    let mut double_quotes="codes".to_string();
-    loop {
+/// Reader state shared by successive source files and textual includes.
+pub(crate) struct SourceReader {
+    conversions: std::collections::BTreeMap<char,char>,
+    conversion_enabled: bool,
+    operators: super::operators::Operators,
+    double_quotes: String,
+}
+impl Default for SourceReader {
+    fn default() -> Self { Self { conversions: Default::default(), conversion_enabled: false, operators: Default::default(), double_quotes: "codes".into() } }
+}
+impl SourceReader {
+    pub(crate) fn next_clause(&mut self, chars: &[char], position: &mut usize) -> Result<Option<Clause>, ParseError> {
         let clause_str = super::term_io::scan_term(|mode| {
-            let ch = chars.get(position + usize::from(mode == 2)).copied();
-            if mode == 0 && ch.is_some() { position += 1; }
+            let ch = chars.get(*position + usize::from(mode == 2)).copied();
+            if mode == 0 && ch.is_some() { *position += 1; }
             Ok(ch)
-        }, true, if conversion_enabled {Some(&conversions)} else {None})
+        }, true, if self.conversion_enabled {Some(&self.conversions)} else {None})
             .map_err(|e| {
                 use crate::machine::{error_handling::MachineError, term::Term as RuntimeTerm};
                 let incomplete = matches!(&e, MachineError::Exception(RuntimeTerm::Compound(_, outer))
@@ -456,28 +474,26 @@ pub fn parse_program(input: &str) -> Result<Vec<Clause>, ParseError> {
                         if f.as_ref()=="syntax_error" && matches!(args.first(),Some(RuntimeTerm::Str(s)) if s.as_ref()=="unexpected_end_of_file")));
                 ParseError::UnexpectedToken(if incomplete {"Clause must end with a period".into()} else {format!("{e:?}")})
             })?;
-        let Some(clause_str) = clause_str else { break; };
+        let Some(clause_str) = clause_str else { return Ok(None); };
         let tokens = tokenize(&clause_str)?;
-        if tokens.is_empty() {
-            continue;
-        }
+        if tokens.is_empty() { return Ok(None); }
         let mut parser = Parser::new(tokens);
-        parser.operators=operators.clone();parser.double_quotes=double_quotes.clone();
+        parser.operators=self.operators.clone();parser.double_quotes=self.double_quotes.clone();
         let clause = parser.parse_clause()?;
         if let Clause::Declaration{goal:Term::Compound(f,args)}=&clause {
             if f=="char_conversion" && args.len()==2 {
                 if let (Term::Atom(from),Term::Atom(to))=(&args[0],&args[1]) {
                     let mut a=from.chars(); let mut b=to.chars();
                     if let (Some(from),None,Some(to),None)=(a.next(),a.next(),b.next(),b.next()) {
-                        if from==to {conversions.remove(&from);} else {conversions.insert(from,to);}
+                        if from==to {self.conversions.remove(&from);} else {self.conversions.insert(from,to);}
                     }
                 }
             }
             if f=="set_prolog_flag" && args.len()==2 && matches!(&args[0],Term::Atom(n) if n=="char_conversion") {
-                if let Term::Atom(value)=&args[1] { if matches!(value.as_str(),"on"|"off") {conversion_enabled=value=="on";} }
+                if let Term::Atom(value)=&args[1] { if matches!(value.as_str(),"on"|"off") {self.conversion_enabled=value=="on";} }
             }
             if f=="set_prolog_flag" && args.len()==2 && matches!(&args[0],Term::Atom(n) if n=="double_quotes") {
-                if let Term::Atom(value)=&args[1]{if matches!(value.as_str(),"codes"|"chars"|"atom"){double_quotes=value.clone();}}
+                if let Term::Atom(value)=&args[1]{if matches!(value.as_str(),"codes"|"chars"|"atom"){self.double_quotes=value.clone();}}
             }
             if f=="op" && args.len()==3 {
                 if let (Term::Number(p),Term::Atom(spec))=(&args[0],&args[1]) {
@@ -485,7 +501,7 @@ pub fn parse_program(input: &str) -> Result<Vec<Clause>, ParseError> {
                     let mut names=Vec::new();
                     fn collect(t:&Term,out:&mut Vec<String>)->bool{match t{Term::Atom(s) if s=="[]"=>true,Term::Atom(s)=>{out.push(s.clone());true},Term::Compound(f,a) if f=="."&&a.len()==2=>collect(&a[0],out)&&collect(&a[1],out),_=>false}}
                     if !collect(&args[2],&mut names){return Err(ParseError::UnexpectedToken("Invalid operator names".into()));}
-                    for name in names {operators.set(*p as u16,spec,&name);}
+                    for name in names {self.operators.set(*p as u16,spec,&name);}
                 }else{return Err(ParseError::UnexpectedToken("Non-ground operator declaration".into()));}
             }
         }
@@ -500,8 +516,17 @@ pub fn parse_program(input: &str) -> Result<Vec<Clause>, ParseError> {
                 for goal in goals { validate_numbers(goal)?; }
             },
         }
-        clauses.push(clause);
+        Ok(Some(clause))
     }
+}
+
+/// Parses source without resolving external file directives.
+pub fn parse_program(input: &str) -> Result<Vec<Clause>, ParseError> {
+    let mut reader = SourceReader::default();
+    let chars: Vec<_> = input.chars().collect();
+    let mut position = 0;
+    let mut clauses = Vec::new();
+    while let Some(clause) = reader.next_clause(&chars, &mut position)? { clauses.push(clause); }
     Ok(clauses)
 }
 

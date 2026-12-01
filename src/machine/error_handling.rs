@@ -8,6 +8,9 @@ use crate::term::Term;
 
 #[derive(Debug, Error)]
 pub enum MachineError {
+    /// A processor termination request, deliberately not a catchable Prolog exception.
+    #[error("Prolog requested termination with status {0}")]
+    Halt(i64),
     #[error("Register {0} is out of bounds.")]
     RegisterOutOfBounds(usize),
     #[error("Register {0} is uninitialized.")]

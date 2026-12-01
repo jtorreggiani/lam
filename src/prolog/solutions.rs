@@ -71,6 +71,7 @@ impl Machine {
         child.meta_templates = self.meta_templates.clone();
         child.prolog_streams = self.prolog_streams.clone();
         child.prolog_flags = self.prolog_flags.clone();
+        child.prolog_debug = self.prolog_debug;
         child.prolog_char_conversion = self.prolog_char_conversion.clone();
         child.prolog_operators = self.prolog_operators.clone();
         child.clause_sources = self.clause_sources.clone();
@@ -90,6 +91,7 @@ impl Machine {
             // Database mutations are non-backtrackable, including mutations
             // made before failure or an exception in the collecting goal.
             self.prolog_flags = child.prolog_flags.clone();
+            self.prolog_debug = child.prolog_debug;
             self.prolog_char_conversion = child.prolog_char_conversion.clone();
             self.prolog_operators = child.prolog_operators.clone();
             self.code = child.code.clone();

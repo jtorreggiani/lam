@@ -13,7 +13,7 @@ use std::path::Path;
 use std::error::Error;
 
 // Import the Prolog compiler.
-use lam::prolog::compiler::compile_prolog;
+use lam::prolog::compiler::compile_prolog_file;
 // Import the LAM instruction parser.
 use lam::machine::instruction_parser::parse_instructions;
 // Import the LAM machines: the tagged-heap engine runs compiled Prolog,
@@ -43,6 +43,9 @@ fn main() -> Result<(), Box<dyn Error>> {
             println!("Executing LAM program from file '{}':", filename);
             let mut machine = Machine::new(10, instructions);
             machine.run().unwrap_or_else(|e| {
+                if let lam::machine::error_handling::MachineError::Halt(status) = e {
+                    std::process::exit((status & 255) as i32);
+                }
                 eprintln!("Machine execution error: {:?}", e);
                 std::process::exit(1);
             });
@@ -52,14 +55,15 @@ fn main() -> Result<(), Box<dyn Error>> {
         },
         Some("pl") => {
             // For Prolog (.pl) files, compile them to LAM instructions.
-            let program = fs::read_to_string(filename)
-                .unwrap_or_else(|e| panic!("Failed to read file '{}': {}", filename, e));
-            let (instructions, _pred_table) = compile_prolog(&program)?;
+            let (instructions, _pred_table) = compile_prolog_file(path)?;
 
             if execute_flag {
                 // Prefer the tagged-heap engine; fall back to the legacy
                 // machine if the program uses instructions it cannot run.
                 let report_failure = |e: lam::machine::error_handling::MachineError| -> ! {
+                    if let lam::machine::error_handling::MachineError::Halt(status) = e {
+                        std::process::exit((status & 255) as i32);
+                    }
                     if e.is_failure()
                         || matches!(e, lam::machine::error_handling::MachineError::NoChoicePoint)
                     {
