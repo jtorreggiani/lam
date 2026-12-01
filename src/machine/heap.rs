@@ -253,6 +253,7 @@ enum Op {
     Proceed,
     Cut,
     Fail,
+    Nop,
     Halt,
 }
 
@@ -383,7 +384,7 @@ impl Loader {
                 Box::new(self.cterm(&args[0])?),
                 Box::new(self.cterm(&args[1])?),
             ),
-            Term::Compound(f, _) if matches!(&**f, "/" | "div" | "rem" | "**" | "^" | "abs" | "sign" | "float" | "floor" | "ceiling" | "round" | "truncate" | "float_integer_part" | "float_fractional_part" | "sqrt" | "sin" | "cos" | "tan" | "asin" | "acos" | "atan" | "atan2" | "exp" | "log" | "min" | "max") => return None,
+            Term::Compound(f, _) if matches!(&**f, "/" | "div" | "rem" | "**" | "^" | "abs" | "sign" | "float" | "floor" | "ceiling" | "round" | "truncate" | "float_integer_part" | "float_fractional_part" | "sqrt" | "sin" | "cos" | "tan" | "asin" | "acos" | "atan" | "atan2" | "exp" | "log" | "min" | "max" | "xor" | "<<" | ">>" | "/\\" | "\\/" | "\\") => return None,
             Term::Compound(f, args) if &**f == "+" && args.len() == 1 => return None,
             Term::Compound(f, args) => {
                 let fun = self.atom(f);
@@ -626,7 +627,8 @@ impl HeapMachine {
             Proceed,
             Cut,
             Fail,
-            Halt,
+            Nop,
+    Halt,
         }
         let mut pre = Vec::with_capacity(code.len());
         for instr in code {
@@ -653,6 +655,7 @@ impl HeapMachine {
                 Instruction::IsTerm { target, expr } => {
                     Pre::Is { target: ld.cterm(target)?, expr: ld.aexpr(expr)? }
                 },
+                Instruction::ClauseInfo { .. } => Pre::Nop,
                 Instruction::AssertClause { predicate, address } => {
                     Pre::Assert { pred: ld.pred(predicate), addr: *address as u32 }
                 },
@@ -757,6 +760,7 @@ impl HeapMachine {
                 Pre::Proceed => Op::Proceed,
                 Pre::Cut => Op::Cut,
                 Pre::Fail => Op::Fail,
+                Pre::Nop => Op::Nop,
                 Pre::Halt => Op::Halt,
             };
             ops.push(op);
@@ -1145,9 +1149,7 @@ impl HeapMachine {
                 match d.tag() {
                     TAG_INT => d.int(),
                     TAG_REF => {
-                        return Err(MachineError::ArithmeticError(
-                            "Arguments are not sufficiently instantiated".to_string(),
-                        ))
+                        return Err(MachineError::instantiation())
                     },
                     _ => self.eval_cell(d)?,
                 }
@@ -1167,23 +1169,23 @@ impl HeapMachine {
         let d = self.deref(c);
         match d.tag() {
             TAG_INT => Ok(d.int()),
-            TAG_REF => Err(MachineError::ArithmeticError(
-                "Arguments are not sufficiently instantiated".to_string(),
-            )),
+            TAG_REF => Err(MachineError::instantiation()),
             TAG_STR => {
                 let a = d.addr();
                 let fun = self.heap[a];
                 let name = &*self.atoms[fun.fun_atom() as usize];
-                if fun.fun_arity() == 2 {
+                if fun.fun_arity() == 2 && matches!(name,"+"|"-"|"*"|"//"|"mod") {
                     let x = self.eval_cell(self.heap[a + 1])?;
                     let y = self.eval_cell(self.heap[a + 2])?;
                     binary(name, x, y)
                 } else if fun.fun_arity() == 1 && name == "-" {
                     negate(self.eval_cell(self.heap[a + 1])?)
                 } else {
-                    Err(MachineError::ArithmeticError("Not an arithmetic term".to_string()))
+                    Err(MachineError::evaluable(name,fun.fun_arity() as usize))
                 }
             },
+            TAG_ATM => Err(MachineError::evaluable(&self.atoms[d.addr()],0)),
+            TAG_LIS => Err(MachineError::evaluable(".",2)),
             _ => Err(MachineError::ArithmeticError("Not an arithmetic term".to_string())),
         }
     }
@@ -1617,7 +1619,7 @@ impl HeapMachine {
             }
             let pc = self.pc;
             self.pc += 1;
-            let result = self.execute(&ops[pc]);
+            let result = self.execute(&ops[pc]).map_err(MachineError::into_prolog);
             match result {
                 Ok(()) => {},
                 Err(e) if e.is_failure() => {
@@ -1742,6 +1744,7 @@ impl HeapMachine {
                 Ok(())
             },
             Op::Fail => Err(MachineError::UnificationFailed(String::new())),
+            Op::Nop => Ok(()),
             Op::Halt => {
                 self.halted = true;
                 Ok(())

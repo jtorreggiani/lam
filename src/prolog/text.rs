@@ -1,0 +1,228 @@
+//! Atom, character, and numeric text relations.
+use super::library::{domain_error, error, instantiation, list, type_error};
+use crate::machine::{core::Machine, error_handling::MachineError, term::Term};
+type Result<T> = std::result::Result<T, MachineError>;
+pub(crate) fn supported(name: &str, arity: usize) -> bool {
+    match name {
+        "atom_length" | "atom_chars" | "atom_codes" | "number_chars" | "number_codes"
+        | "char_code" => arity == 2,
+        "atom_concat" => arity == 3,
+        "sub_atom" => arity == 5,
+        _ => false,
+    }
+}
+fn atom(t: &Term) -> Result<&str> {
+    match t {
+        Term::Str(s) => Ok(s),
+        Term::Var(_) => Err(instantiation()),
+        _ => Err(type_error("atom", t)),
+    }
+}
+fn character(t: &Term) -> Result<char> {
+    let s = atom(t)?;
+    let mut chars = s.chars();
+    match (chars.next(), chars.next()) {
+        (Some(c), None) => Ok(c),
+        _ => Err(type_error("character", t)),
+    }
+}
+fn code(t: &Term) -> Result<char> {
+    match t {
+        Term::Var(_) => Err(instantiation()),
+        Term::Const(n) => u32::try_from(*n)
+            .ok()
+            .and_then(char::from_u32)
+            .ok_or_else(|| {
+                error(Term::compound(
+                    "representation_error",
+                    vec![Term::str("character_code")],
+                ))
+            }),
+        _ => Err(type_error("integer", t)),
+    }
+}
+fn natural(t: &Term) -> Result<Option<usize>> {
+    match t {
+        Term::Var(_) => Ok(None),
+        Term::Const(n) if *n >= 0 => Ok(Some(*n as usize)),
+        Term::Const(_) => Err(domain_error("not_less_than_zero", t)),
+        _ => Err(type_error("integer", t)),
+    }
+}
+impl Machine {
+    pub(crate) fn alternatives(&mut self, rows: Vec<Vec<(Term, Term)>>) -> Result<()> {
+        let mut branches = Vec::new();
+        for row in rows {
+            let mut conjunction = Term::str("true");
+            for (a, b) in row.into_iter().rev() {
+                conjunction =
+                    Term::compound(",", vec![Term::compound("=", vec![a, b]), conjunction]);
+            }
+            branches.push(conjunction);
+        }
+        let mut goal = Term::str("fail");
+        for branch in branches.into_iter().rev() {
+            goal = Term::compound(";", vec![branch, goal]);
+        }
+        self.invoke_prolog(vec![goal])
+    }
+    pub(crate) fn text_library(&mut self, name: &str, args: &[Term]) -> Result<()> {
+        let values: Vec<_> = args.iter().map(|a| self.uf.resolve(a)).collect();
+        match name {
+            "atom_length" => {
+                let n = atom(&values[0])?.chars().count();
+                natural(&values[1])?;
+                self.unify(&args[1], &Term::Const(n as i64))
+            }
+            "char_code" => {
+                if matches!(values[0], Term::Var(_)) {
+                    let c = code(&values[1])?;
+                    self.unify(&args[0], &Term::str(c.to_string()))
+                } else {
+                    let c = character(&values[0])?;
+                    if !matches!(values[1], Term::Var(_)) {
+                        code(&values[1])?;
+                    }
+                    self.unify(&args[1], &Term::Const(c as i64))
+                }
+            }
+            "atom_codes" | "atom_chars" | "number_codes" | "number_chars" => {
+                let codes = name.ends_with("codes");
+                let numeric = name.starts_with("number");
+                if !matches!(values[0], Term::Var(_)) {
+                    let text = if numeric {
+                        match &values[0] {
+                            Term::Const(n) => n.to_string(),
+                            Term::Float(f) => f.to_string(),
+                            t => return Err(type_error("number", t)),
+                        }
+                    } else {
+                        atom(&values[0])?.to_string()
+                    };
+                    // Validate instantiated list elements, while allowing an open output tail.
+                    let mut cursor = &args[1];
+                    let mut seen = std::collections::HashSet::new();
+                    loop {
+                        match self.uf.resolve_ref(cursor) {
+                            Term::Var(_) => break,
+                            Term::Str(s) if s.as_ref() == "[]" => break,
+                            Term::Compound(f, a) if f.as_ref() == "." && a.len() == 2 => {
+                                if !seen.insert(a.as_ptr()) {
+                                    return Err(type_error("list", &values[1]));
+                                }
+                                let head = self.uf.resolve_ref(&a[0]);
+                                if !matches!(head, Term::Var(_)) {
+                                    if codes {
+                                        code(head)?;
+                                    } else {
+                                        character(head)?;
+                                    }
+                                }
+                                cursor = &a[1];
+                            }
+                            _ => return Err(type_error("list", &values[1])),
+                        }
+                    }
+                    let result = list(text.chars().map(|c| {
+                        if codes {
+                            Term::Const(c as i64)
+                        } else {
+                            Term::str(c.to_string())
+                        }
+                    }));
+                    self.unify(&args[1], &result)
+                } else {
+                    let items = self.prolog_list(&args[1])?;
+                    let mut text = String::new();
+                    for item in items {
+                        let t = self.uf.resolve(&item);
+                        text.push(if codes { code(&t)? } else { character(&t)? });
+                    }
+                    let result = if numeric {
+                        match super::parser::parse_term(&text) {
+                            Ok(super::ast::Term::Number(n)) => Term::Const(n),
+                            Ok(super::ast::Term::Float(f)) => Term::Float(f),
+                            _ => {
+                                return Err(error(Term::compound(
+                                    "syntax_error",
+                                    vec![Term::str("number")],
+                                )))
+                            }
+                        }
+                    } else {
+                        Term::str(text)
+                    };
+                    self.unify(&args[0], &result)
+                }
+            }
+            "atom_concat" => {
+                for t in &values {
+                    if !matches!(t, Term::Var(_)) {
+                        atom(t)?;
+                    }
+                }
+                if let (Term::Str(a), Term::Str(b)) = (&values[0], &values[1]) {
+                    return self.unify(&args[2], &Term::str(format!("{a}{b}")));
+                }
+                let whole = atom(&values[2])?;
+                let mut rows = Vec::new();
+                for index in whole
+                    .char_indices()
+                    .map(|(i, _)| i)
+                    .chain(std::iter::once(whole.len()))
+                {
+                    let (a, b) = whole.split_at(index);
+                    if matches!(&values[0],Term::Str(s) if s.as_ref()!=a)
+                        || matches!(&values[1],Term::Str(s) if s.as_ref()!=b)
+                    {
+                        continue;
+                    }
+                    rows.push(vec![
+                        (args[0].clone(), Term::str(a)),
+                        (args[1].clone(), Term::str(b)),
+                    ]);
+                }
+                self.alternatives(rows)
+            }
+            "sub_atom" => {
+                let whole = atom(&values[0])?;
+                let before = natural(&values[1])?;
+                let length = natural(&values[2])?;
+                let after = natural(&values[3])?;
+                if !matches!(values[4], Term::Var(_)) {
+                    atom(&values[4])?;
+                }
+                let positions: Vec<_> = whole
+                    .char_indices()
+                    .map(|(i, _)| i)
+                    .chain(std::iter::once(whole.len()))
+                    .collect();
+                let n = positions.len() - 1;
+                let mut rows = Vec::new();
+                for b in 0..=n {
+                    if before.is_some_and(|x| x != b) {
+                        continue;
+                    }
+                    for len in 0..=n - b {
+                        let a = n - b - len;
+                        if length.is_some_and(|x| x != len) || after.is_some_and(|x| x != a) {
+                            continue;
+                        }
+                        let sub = &whole[positions[b]..positions[b + len]];
+                        if matches!(&values[4],Term::Str(s) if s.as_ref()!=sub) {
+                            continue;
+                        }
+                        rows.push(vec![
+                            (args[1].clone(), Term::Const(b as i64)),
+                            (args[2].clone(), Term::Const(len as i64)),
+                            (args[3].clone(), Term::Const(a as i64)),
+                            (args[4].clone(), Term::str(sub)),
+                        ]);
+                    }
+                }
+                self.alternatives(rows)
+            }
+            _ => unreachable!(),
+        }
+    }
+}

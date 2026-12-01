@@ -50,8 +50,8 @@ fn both_errors(source: &str) {
     assert_eq!(code, roundtrip);
     let legacy = Machine::new(10, roundtrip).run().unwrap_err();
     let heap = HeapMachine::try_new(&code).expect("must exercise heap engine").run().unwrap_err();
-    assert!(matches!(legacy, MachineError::ArithmeticError(_)), "{legacy:?}");
-    assert!(matches!(heap, MachineError::ArithmeticError(_)), "{heap:?}");
+    assert!(matches!(legacy, MachineError::Exception(_)), "{legacy:?}");
+    assert!(matches!(heap, MachineError::Exception(_)), "{heap:?}");
     assert!(!legacy.is_failure());
     assert!(!heap.is_failure());
 }
@@ -121,10 +121,10 @@ fn builtin_term_and_register_arithmetic_share_overflow_rules() {
         target: 0,
         expression: Expression::Add(Box::new(Expression::Const(MAX_INTEGER)), Box::new(Expression::Const(1))),
     }];
-    assert!(matches!(Machine::new(10, register_code).run(), Err(MachineError::ArithmeticError(_))));
+    assert!(matches!(Machine::new(10, register_code).run(), Err(MachineError::Exception(_))));
     let builtin_code = vec![Instruction::CallArgs {
         predicate: "is".into(), args: vec![Term::Var(0), expr].into(),
     }, Instruction::Halt];
-    assert!(matches!(Machine::new(10, builtin_code.clone()).run(), Err(MachineError::ArithmeticError(_))));
-    assert!(matches!(HeapMachine::try_new(&builtin_code).unwrap().run(), Err(MachineError::ArithmeticError(_))));
+    assert!(matches!(Machine::new(10, builtin_code.clone()).run(), Err(MachineError::Exception(_))));
+    assert!(matches!(HeapMachine::try_new(&builtin_code).unwrap().run(), Err(MachineError::Exception(_))));
 }

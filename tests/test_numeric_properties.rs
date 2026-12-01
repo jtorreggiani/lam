@@ -104,6 +104,10 @@ fn assert_outcome(result: Result<(), MachineError>, expected: &Result<i64, Error
                 "{message}; expected {expected}"
             );
         }
+        (Err(MachineError::Exception(Term::Compound(f,args))), Err(kind)) => {
+            assert_eq!(f.as_ref(),"error");
+            assert_eq!(args[0],Term::compound("evaluation_error",vec![Term::str(match kind {Error::Overflow=>"int_overflow",Error::Zero=>"zero_divisor"})]));
+        },
         (actual, expected) => panic!("actual={actual:?}, expected={expected:?}"),
     }
 }

@@ -259,8 +259,7 @@ impl Machine {
                             other => self.eval_arith_based(other, false),
                         }
                     },
-                    None => Err(MachineError::ArithmeticError(
-                        format!("Arguments are not sufficiently instantiated (unbound variable _G{})", id))),
+                    None => Err(MachineError::instantiation()),
                 }
             },
             CExpr::Add(a, b) => apply_binary("+", self.eval_cexpr(a, fallback)?, self.eval_cexpr(b, fallback)?),
@@ -289,20 +288,22 @@ impl Machine {
                         let resolved = self.uf.resolve_ref(bound);
                         self.eval_arith_based(resolved, false)
                     },
-                    None => Err(MachineError::ArithmeticError(
-                        format!("Arguments are not sufficiently instantiated (unbound variable _G{})", id))),
+                    None => Err(MachineError::instantiation()),
                 }
             },
             Term::Compound(op, args) if args.len() == 2 => {
+                if !super::numeric::binary_supported(op) { return Err(MachineError::evaluable(op,2)); }
                 let a = self.eval_arith_based(&args[0], offsets)?;
                 let b = self.eval_arith_based(&args[1], offsets)?;
                 apply_binary(op, a, b)
             },
             Term::Compound(op, args) if args.len() == 1 => {
+                if !super::numeric::unary_supported(op) { return Err(MachineError::evaluable(op,1)); }
                 apply_unary(op, self.eval_arith_based(&args[0], offsets)?)
             },
-            other => Err(MachineError::ArithmeticError(
-                format!("Not an arithmetic term: {:?}", other))),
+            Term::Str(name) => Err(MachineError::evaluable(name,0)),
+            Term::Compound(name,args) => Err(MachineError::evaluable(name,args.len())),
+            other => Err(MachineError::type_error("evaluable",other.clone())),
         }
     }
 

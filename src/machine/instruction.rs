@@ -16,6 +16,7 @@
 //! Every instruction's `Display` form round-trips through
 //! `instruction_parser::parse_instructions` (see the round-trip test).
 use std::fmt;
+use crate::prolog::strings::quote;
 
 use std::rc::Rc;
 
@@ -97,6 +98,7 @@ pub enum Instruction {
     IndexedCall { predicate: String, index_register: usize },
     MultiIndexedCall { predicate: String, index_registers: Vec<usize> },
     TailCall { predicate: String },
+    ClauseInfo { address: usize, head: Term, body: Term },
     AssertClause { predicate: String, address: usize },
     RetractClause { predicate: String, address: usize },
     Cut,
@@ -157,6 +159,7 @@ impl Instruction {
             Instruction::IndexedCall { predicate, index_register } => machine.execute_indexed_call(predicate.clone(), *index_register),
             Instruction::MultiIndexedCall { predicate, index_registers } => machine.execute_multi_indexed_call(predicate.clone(), index_registers.clone()),
             Instruction::TailCall { predicate } => machine.execute_tail_call(predicate.clone()),
+            Instruction::ClauseInfo { address, head, body } => { machine.clause_sources.insert(*address,(head.clone(),body.clone())); Ok(()) },
             Instruction::AssertClause { predicate, address } => machine.execute_assert_clause(predicate.clone(), *address),
             Instruction::RetractClause { predicate, address } => machine.execute_retract_clause(predicate.clone(), *address),
             Instruction::Cut => machine.execute_cut(),
@@ -185,12 +188,12 @@ pub fn fmt_term_syntax(term: &Term) -> String {
     match term {
         Term::Const(n) => format!("{}", n),
         Term::Float(n) => format!("{}", n),
-        Term::Str(s) => format!("\"{}\"", s),
+        Term::Str(s) => quote(s, '"'),
         Term::Var(id) => format!("V{}", id),
         Term::Compound(f, args) => {
             let rendered: Vec<String> = args.iter().map(fmt_term_syntax).collect();
             // Quote the functor so symbolic functors like '.' survive parsing.
-            format!("\"{}\"({})", f, rendered.join(", "))
+            format!("{}({})", quote(f, '"'), rendered.join(", "))
         },
         other => format!("{:?}", other),
     }
@@ -203,7 +206,7 @@ fn display_term_literal(term: &Term) -> String {
     match term {
         Term::Const(n) => format!("{}", n),
         Term::Float(n) => format!("{}", n),
-        Term::Str(s) => format!("\"{}\"", s),
+        Term::Str(s) => quote(s, '"'),
         Term::Var(id) => format!("R{}", id),
         other => format!("{:?}", other),
     }
@@ -215,13 +218,13 @@ impl fmt::Display for Instruction {
             Instruction::PutConst { register, value } =>
                 write!(f, "PUT_CONST R{}, {}", register, value),
             Instruction::PutVar { register, var_id, name } =>
-                write!(f, "PUT_VAR   R{}, {}, \"{}\"", register, var_id, name),
+                write!(f, "PUT_VAR   R{}, {}, {}", register, var_id, quote(name, '"')),
             Instruction::GetConst { register, value } =>
                 write!(f, "GET_CONST R{}, {}", register, value),
             Instruction::GetVar { register, var_id, name } =>
-                write!(f, "GET_VAR   R{}, {}, \"{}\"", register, var_id, name),
+                write!(f, "GET_VAR   R{}, {}, {}", register, var_id, quote(name, '"')),
             Instruction::Call { predicate } =>
-                write!(f, "CALL      \"{}\"", predicate),
+                write!(f, "CALL      {}", quote(predicate, '"')),
             Instruction::Proceed =>
                 write!(f, "PROCEED"),
             Instruction::Choice { alternative } =>
@@ -243,35 +246,36 @@ impl fmt::Display for Instruction {
             Instruction::Fail =>
                 write!(f, "FAIL"),
             Instruction::GetStructure { register, functor, arity } =>
-                write!(f, "GET_STRUCTURE R{}, \"{}\", {}", register, functor, arity),
+                write!(f, "GET_STRUCTURE R{}, {}, {}", register, quote(functor, '"'), arity),
             Instruction::IndexedCall { predicate, index_register } =>
-                write!(f, "INDEXED_CALL \"{}\", R{}", predicate, index_register),
+                write!(f, "INDEXED_CALL {}, R{}", quote(predicate, '"'), index_register),
             Instruction::MultiIndexedCall { predicate, index_registers } => {
-                write!(f, "MULTI_INDEXED_CALL \"{}\"", predicate)?;
+                write!(f, "MULTI_INDEXED_CALL {}", quote(predicate, '"'))?;
                 for reg in index_registers {
                     write!(f, ", R{}", reg)?;
                 }
                 Ok(())
             },
             Instruction::TailCall { predicate } =>
-                write!(f, "TAIL_CALL \"{}\"", predicate),
+                write!(f, "TAIL_CALL {}", quote(predicate, '"')),
+            Instruction::ClauseInfo { address, head, body } => write!(f,"CLAUSE_INFO {}, {}, {}",address,fmt_term_syntax(head),fmt_term_syntax(body)),
             Instruction::AssertClause { predicate, address } =>
-                write!(f, "ASSERT_CLAUSE \"{}\", {}", predicate, address),
+                write!(f, "ASSERT_CLAUSE {}, {}", quote(predicate, '"'), address),
             Instruction::RetractClause { predicate, address } =>
-                write!(f, "RETRACT_CLAUSE \"{}\", {}", predicate, address),
+                write!(f, "RETRACT_CLAUSE {}, {}", quote(predicate, '"'), address),
             Instruction::Cut =>
                 write!(f, "CUT"),
             Instruction::BuildCompound { target, functor, arg_registers } => {
-                write!(f, "BUILD_COMPOUND R{}, \"{}\"", target, functor)?;
+                write!(f, "BUILD_COMPOUND R{}, {}", target, quote(functor, '"'))?;
                 for reg in arg_registers {
                     write!(f, ", R{}", reg)?;
                 }
                 Ok(())
             },
             Instruction::PutStr { register, value } =>
-                write!(f, "PUT_STR   R{}, \"{}\"", register, value),
+                write!(f, "PUT_STR   R{}, {}", register, quote(value, '"')),
             Instruction::GetStr { register, value } =>
-                write!(f, "GET_STR   R{}, \"{}\"", register, value),
+                write!(f, "GET_STR   R{}, {}", register, quote(value, '"')),
             Instruction::Move { src, dst } =>
                 write!(f, "MOVE      R{}, R{}", src, dst),
             Instruction::EnterClause { nvars } =>
@@ -281,7 +285,7 @@ impl fmt::Display for Instruction {
             Instruction::GetTerm { register, term } =>
                 write!(f, "GET_TERM  R{}, {}", register, fmt_term_syntax(term)),
             Instruction::Compare { op, lhs, rhs } =>
-                write!(f, "COMPARE   \"{}\", {}, {}", op.symbol(), fmt_term_syntax(lhs), fmt_term_syntax(rhs)),
+                write!(f, "COMPARE   {}, {}, {}", quote(op.symbol(), '"'), fmt_term_syntax(lhs), fmt_term_syntax(rhs)),
             Instruction::IsTerm { target, expr } =>
                 write!(f, "IS_TERM   {}, {}", fmt_term_syntax(target), fmt_term_syntax(expr)),
             Instruction::ClauseHead { nvars, patterns } => {
@@ -299,14 +303,14 @@ impl fmt::Display for Instruction {
                 Ok(())
             },
             Instruction::CallArgs { predicate, args } => {
-                write!(f, "CALL_ARGS \"{}\"", predicate)?;
+                write!(f, "CALL_ARGS {}", quote(predicate, '"'))?;
                 for a in args.iter() {
                     write!(f, ", {}", fmt_term_syntax(a))?;
                 }
                 Ok(())
             },
             Instruction::TailCallArgs { predicate, args } => {
-                write!(f, "TAIL_CALL_ARGS \"{}\"", predicate)?;
+                write!(f, "TAIL_CALL_ARGS {}", quote(predicate, '"'))?;
                 for a in args.iter() {
                     write!(f, ", {}", fmt_term_syntax(a))?;
                 }

@@ -151,7 +151,7 @@ fn hard_errors_are_not_converted_to_negation_success_or_else() {
         let (code, _) = compile_prolog(&format!("main :- {goal}.")).unwrap();
         assert!(matches!(
             Machine::new(3, code).run(),
-            Err(MachineError::ArithmeticError(_))
+            Err(MachineError::Exception(_))
         ));
     }
 }

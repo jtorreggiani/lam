@@ -76,7 +76,7 @@ impl Number {
     pub fn integer(self) -> Result<i64, MachineError> {
         match self {
             Self::Integer(n) => checked_integer(n),
-            _ => Err(error("type_error(integer)")),
+            _ => Err(MachineError::type_error("integer", self.term())),
         }
     }
     pub fn float(value: f64) -> Result<Self, MachineError> {
@@ -190,6 +190,72 @@ pub fn apply_binary(op: &str, a: Number, b: Number) -> Result<Number, MachineErr
             };
             checked_integer(result as i64).map(I)
         }
+        "/\\" | "\\/" | "xor" | "<<" | ">>" => {
+            let (x, y) = (a.integer()?, b.integer()?);
+            let value = match op {
+                "/\\" => x & y,
+                "\\/" => x | y,
+                "xor" => x ^ y,
+                "<<" | ">>" => {
+                    let left = (op == "<<") == (y >= 0);
+                    let shift = y.unsigned_abs();
+                    if left {
+                        if x == 0 {
+                            0
+                        } else if shift >= 61 {
+                            return Err(error("Integer overflow (signed 61-bit range)"));
+                        } else {
+                            let n = (x as i128) << shift;
+                            if n < MIN_INTEGER as i128 || n > MAX_INTEGER as i128 {
+                                return Err(error("Integer overflow (signed 61-bit range)"));
+                            }
+                            n as i64
+                        }
+                    } else if shift >= 61 {
+                        if x < 0 {
+                            -1
+                        } else {
+                            0
+                        }
+                    } else {
+                        x >> shift
+                    }
+                }
+                _ => unreachable!(),
+            };
+            checked_integer(value).map(I)
+        }
+        "**" | "^" => {
+            if op == "^" {
+                if let (I(x), I(y)) = (a, b) {
+                    if y >= 0 {
+                        let mut exponent = y as u64;
+                        let mut base = x;
+                        let mut result = 1;
+                        while exponent > 0 {
+                            if exponent & 1 != 0 {
+                                result = binary("*", result, base)?;
+                            }
+                            exponent >>= 1;
+                            if exponent > 0 {
+                                base = binary("*", base, base)?;
+                            }
+                        }
+                        return Ok(I(result));
+                    }
+                }
+            }
+            if a.as_float() == 0.0 && b.as_float() < 0.0 {
+                return Err(error("undefined"));
+            }
+            Number::float(a.as_float().powf(b.as_float()))
+        }
+        "atan2" => {
+            if a.as_float() == 0.0 && b.as_float() == 0.0 {
+                return Err(error("undefined"));
+            }
+            Number::float(a.as_float().atan2(b.as_float()))
+        }
         "min" | "max" => {
             let order = a.partial_cmp(&b).unwrap();
             Ok(
@@ -226,10 +292,32 @@ pub fn apply_unary(op: &str, a: Number) -> Result<Number, MachineError> {
                 a.as_float().signum()
             }),
         },
+        "\\" => checked_integer(!a.integer()?).map(I),
+        "sqrt" | "sin" | "cos" | "tan" | "asin" | "acos" | "atan" | "exp" | "log" => {
+            let x = a.as_float();
+            if (op == "sqrt" && x < 0.0) || (op == "log" && x <= 0.0) {
+                return Err(error("undefined"));
+            }
+            let value = match op {
+                "sqrt" => x.sqrt(),
+                "sin" => x.sin(),
+                "cos" => x.cos(),
+                "tan" => x.tan(),
+                "asin" => x.asin(),
+                "acos" => x.acos(),
+                "atan" => x.atan(),
+                "exp" => x.exp(),
+                _ => x.ln(),
+            };
+            if op == "exp" && value == 0.0 {
+                return Err(error("underflow"));
+            }
+            Number::float(value)
+        }
         "float" => Number::float(a.as_float()),
         "floor" | "ceiling" | "truncate" | "round" => {
             if matches!(a, I(_)) {
-                return Err(error("type_error(float)"));
+                return Err(MachineError::type_error("float", a.term()));
             }
             let n = match op {
                 "floor" => a.as_float().floor(),
@@ -244,7 +332,7 @@ pub fn apply_unary(op: &str, a: Number) -> Result<Number, MachineError> {
         }
         "float_integer_part" | "float_fractional_part" => {
             if matches!(a, I(_)) {
-                return Err(error("type_error(float)"));
+                return Err(MachineError::type_error("float", a.term()));
             }
             Number::float(if op == "float_integer_part" {
                 a.as_float().trunc()
@@ -254,4 +342,52 @@ pub fn apply_unary(op: &str, a: Number) -> Result<Number, MachineError> {
         }
         _ => Err(error(&format!("Unknown arithmetic functor: {op}"))),
     }
+}
+
+pub(crate) fn binary_supported(op: &str) -> bool {
+    matches!(
+        op,
+        "+" | "-"
+            | "*"
+            | "/"
+            | "//"
+            | "div"
+            | "mod"
+            | "rem"
+            | "min"
+            | "max"
+            | "**"
+            | "^"
+            | "atan2"
+            | "/\\"
+            | "\\/"
+            | "xor"
+            | "<<"
+            | ">>"
+    )
+}
+pub(crate) fn unary_supported(op: &str) -> bool {
+    matches!(
+        op,
+        "+" | "-"
+            | "abs"
+            | "sign"
+            | "float"
+            | "floor"
+            | "ceiling"
+            | "truncate"
+            | "round"
+            | "float_integer_part"
+            | "float_fractional_part"
+            | "sqrt"
+            | "sin"
+            | "cos"
+            | "tan"
+            | "asin"
+            | "acos"
+            | "atan"
+            | "exp"
+            | "log"
+            | "\\"
+    )
 }

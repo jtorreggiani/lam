@@ -50,6 +50,41 @@ pub enum MachineError {
 }
 
 impl MachineError {
+    pub fn prolog(formal: Term) -> Self {
+        Self::Exception(Term::compound("error", vec![formal, Term::str("lam")]))
+    }
+    pub fn instantiation() -> Self { Self::prolog(Term::str("instantiation_error")) }
+    pub fn type_error(expected: &str, actual: Term) -> Self {
+        Self::prolog(Term::compound("type_error", vec![Term::str(expected), actual]))
+    }
+    pub fn evaluable(name: &str, arity: usize) -> Self {
+        Self::type_error("evaluable", Term::compound("/",vec![Term::str(name),Term::Const(arity as i64)]))
+    }
+    /// Convert the legacy arithmetic API's fixed diagnostics at execution
+    /// boundaries. Low-level integer callers retain their existing errors.
+    pub fn into_prolog(self) -> Self {
+        let formal = match &self {
+            Self::ArithmeticError(message) => {
+                let kind = match message.as_str() {
+                    "Division by zero" => "zero_divisor",
+                    "Integer overflow (signed 61-bit range)" => "int_overflow",
+                    "float_overflow" => "float_overflow",
+                    "underflow" => "underflow",
+                    "undefined" => "undefined",
+                    _ => return self,
+                };
+                Term::compound("evaluation_error",vec![Term::str(kind)])
+            },
+            Self::PredicateNotFound(name) => {
+                let Some((name,arity)) = name.rsplit_once('/') else { return self; };
+                let Ok(arity) = arity.parse::<i64>() else { return self; };
+                Term::compound("existence_error",vec![Term::str("procedure"),Term::compound("/",vec![Term::str(name),Term::Const(arity)])])
+            },
+            _ => return self,
+        };
+        Self::prolog(formal)
+    }
+
     /// Returns true if this error represents a *logical failure* (a goal that
     /// did not succeed) rather than a programming/machine error. Logical
     /// failures trigger backtracking when a choice point is available.

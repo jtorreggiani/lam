@@ -19,7 +19,8 @@ pub fn parse_instructions(input: &str) -> Result<Vec<Instruction>, String> {
             continue;
         }
         // The first token may contain the mnemonic and some parameters.
-        let mut parts = tokens[0].split_whitespace();
+        let first_parts = split_first(tokens[0]);
+        let mut parts = first_parts.into_iter();
         let mnemonic = parts
             .next()
             .ok_or_else(|| format!("Line {}: missing mnemonic", line_num + 1))?
@@ -439,6 +440,10 @@ pub fn parse_instructions(input: &str) -> Result<Vec<Instruction>, String> {
                 let args: Result<Vec<_>, _> = params[1..].iter().map(|p| parse_term_syntax(p)).collect();
                 Instruction::MetaCall { args: args?.into() }
             }
+            "CLAUSE_INFO" => {
+                if params.len()!=3 {return Err("CLAUSE_INFO expects address, head, body".into());}
+                Instruction::ClauseInfo {address:params[0].parse().map_err(|_|"Invalid clause address")?,head:parse_term_syntax(params[1])?,body:parse_term_syntax(params[2])?}
+            },
             "IS_TERM" => {
                 if params.len() != 2 {
                     return Err(format!(
@@ -512,8 +517,11 @@ fn split_tokens(line: &str) -> Result<Vec<&str>, String> {
     let mut tokens: Vec<&str> = Vec::new();
     let mut start = 0;
     let mut in_quote = false;
+    let mut escaped = false;
     let mut depth: i32 = 0;
     for (i, c) in line.char_indices() {
+        if in_quote && escaped {escaped=false;continue;}
+        if in_quote && c=='\\' {escaped=true;continue;}
         match c {
             '"' => in_quote = !in_quote,
             '(' if !in_quote => depth += 1,
@@ -554,7 +562,7 @@ fn parse_register(token: &str) -> Result<usize, String> {
 fn parse_string(token: &str) -> Result<String, String> {
     let token = token.trim();
     if token.starts_with('"') && token.ends_with('"') && token.len() >= 2 {
-        Ok(token[1..token.len() - 1].to_string())
+        read_quoted(&token.chars().collect::<Vec<_>>(),0).map(|(s,_)|s)
     } else {
         // Allow bare strings if they contain no spaces.
         if token.contains(' ') {
@@ -569,7 +577,7 @@ fn parse_string(token: &str) -> Result<String, String> {
 fn parse_string_or_ident(token: &str) -> String {
     let token = token.trim();
     if token.starts_with('"') && token.ends_with('"') && token.len() >= 2 {
-        token[1..token.len() - 1].to_string()
+        parse_string(token).unwrap_or_else(|_|token.to_string())
     } else {
         token.to_string()
     }
@@ -583,7 +591,7 @@ fn parse_term_literal(token: &str) -> Result<Term, String> {
         let reg = parse_register(token)?;
         Ok(Term::Var(reg))
     } else if token.starts_with('"') && token.ends_with('"') && token.len() >= 2 {
-        Ok(Term::Str(token[1..token.len() - 1].to_string().into()))
+        Ok(Term::Str(parse_string(token)?.into()))
     } else if token.contains(['.', 'e', 'E']) && token.parse::<f64>().is_ok() {
         Ok(Term::Float(crate::machine::numeric::Float::parse_literal(token).map_err(|e| e.to_string())?))
     } else if let Ok(n) = token.parse::<i64>() {
@@ -630,15 +638,8 @@ fn parse_term_at(chars: &[char], pos: usize) -> Result<(Term, usize), String> {
     match chars[pos] {
         '"' => {
             // Quoted string: either a Str leaf or a quoted compound functor.
-            let mut end = pos + 1;
-            let mut value = String::new();
-            while end < chars.len() && chars[end] != '"' {
-                value.push(chars[end]);
-                end += 1;
-            }
-            if end >= chars.len() {
-                return Err("Unterminated string literal in term".to_string());
-            }
+            let (value,after_quote)=read_quoted(chars,pos)?;
+            let end=after_quote-1;
             let after = skip_ws(chars, end + 1);
             if after < chars.len() && chars[after] == '(' {
                 let (args, next) = parse_args(chars, after)?;
@@ -728,4 +729,17 @@ fn parse_args(chars: &[char], open_paren: usize) -> Result<(Vec<Term>, usize), S
             other => return Err(format!("Expected ',' or ')' in argument list, found '{}'", other)),
         }
     }
+}
+
+fn split_first(s:&str)->Vec<&str>{
+    let mut result=Vec::new();let mut start=0;let mut quoted=false;let mut escaped=false;let mut depth=0;
+    for (i,c) in s.char_indices(){if escaped{escaped=false;continue;}if quoted&&c=='\\'{escaped=true;continue;}if c=='"'{quoted=!quoted;}if !quoted{if c=='('{depth+=1;}if c==')'{depth-=1;}if c.is_whitespace()&&depth==0{if start<i{result.push(&s[start..i]);}start=i+c.len_utf8();}}}
+    if start<s.len(){result.push(&s[start..]);}result
+}
+fn read_quoted(chars:&[char],start:usize)->Result<(String,usize),String>{
+    let mut result=String::new();let mut i=start+1;
+    while let Some(&c)=chars.get(i){i+=1;if c=='"'{return Ok((result,i));}if c=='\\'{
+        if chars.get(i).is_some_and(|c|matches!(c,'\\'|'"'|'n'|'r'|'t'|'a'|'b'|'f'|'v'|'x'|'0'..='7')){if let Some(c)=crate::prolog::strings::escape_char(chars,&mut i)?{result.push(c);}}else{result.push('\\');}
+    }else{result.push(c);}}
+    Err("Unterminated quoted string".into())
 }

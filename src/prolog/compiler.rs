@@ -147,7 +147,7 @@ fn user_call_target(goal: &Term) -> Option<String> {
         Term::Atom(s) if is_builtin(s, 0) => None,
         Term::Atom(s) => Some(mangle(s, 0)),
         Term::Compound(f, args) => {
-            if ((f == "call" && (1..=8).contains(&args.len())) || (f == "catch" && args.len() == 3) || (f == "throw" && args.len() == 1)) || is_builtin(f, args.len()) || CmpOp::from_symbol(f).is_some() || matches!(f.as_str(), "is" | "," | ";" | "->" | "\\+") {
+            if crate::prolog::library::supported(f,args.len()) || ((f == "call" && (1..=8).contains(&args.len())) || (f == "catch" && args.len() == 3) || (f == "throw" && args.len() == 1)) || is_builtin(f, args.len()) || CmpOp::from_symbol(f).is_some() || matches!(f.as_str(), "is" | "," | ";" | "->" | "\\+") {
                 None
             } else {
                 Some(mangle(f, args.len()))
@@ -208,6 +208,9 @@ fn compile_scoped_goal(
             block.push(Instruction::MetaCall { args: args.iter().map(|a| to_machine_term(a, vars)).collect() });
         },
         Term::Compound(f, args) if (f == "catch" && args.len() == 3) || (f == "throw" && args.len() == 1) => {
+            block.push(Instruction::MetaCall { args: vec![to_machine_term(goal, vars)].into() });
+        },
+        Term::Compound(f, args) if crate::prolog::library::supported(f, args.len()) => {
             block.push(Instruction::MetaCall { args: vec![to_machine_term(goal, vars)].into() });
         },
         // Control constructs.
@@ -298,7 +301,7 @@ pub fn compile_prolog(
         let head = match clause {
             Clause::Fact { head } => head,
             Clause::Rule { head, .. } => head,
-            Clause::Directive { .. } => return false,
+            Clause::Directive { .. } | Clause::Declaration { .. } => return false,
         };
         matches!(head, Term::Atom(s) if s == "main")
     });
@@ -308,8 +311,16 @@ pub fn compile_prolog(
     // output), or `Call main/0` when the program defines main/0 instead.
     // Each query has its own names and fresh offsets (base 0 at runtime).
     // ------------------------------------------------------------------
-    let mut entry = Vec::new();
+    let mut declarations=Vec::new();
+    let mut initializers=Vec::new();
     vars.enter_clause();
+    for clause in &clauses {if let Clause::Declaration {goal}=clause {
+        vars.scope.clear();vars.order.clear();
+        let target=if matches!(goal,Term::Compound(f,a) if f=="initialization"&&a.len()==1){&mut initializers}else{&mut declarations};
+        compile_goal(target,&mut vars,goal)?;
+    }}
+    declarations.extend(initializers);
+    let mut entry = Vec::new();
     for clause in &clauses {
         if let Clause::Directive { goals } = clause {
             vars.scope.clear();
@@ -352,6 +363,7 @@ pub fn compile_prolog(
     let mut body_code = Vec::new();
     // (predicate key, clause address relative to the start of the clause code)
     let mut clause_entries: Vec<(String, usize)> = Vec::new();
+    let mut sources=Vec::new();
 
     // Which predicates are defined here, and which contain cuts (those are
     // not safe tail-call targets; see module docs).
@@ -361,7 +373,7 @@ pub fn compile_prolog(
         let (head, body): (&Term, &[Term]) = match clause {
             Clause::Fact { head } => (head, &[]),
             Clause::Rule { head, body } => (head, body.as_slice()),
-            Clause::Directive { .. } => continue,
+            Clause::Directive { .. } | Clause::Declaration { .. } => continue,
         };
         let key = match head {
             Term::Atom(s) => mangle(s, 0),
@@ -378,7 +390,7 @@ pub fn compile_prolog(
         let (head, body): (&Term, &[Term]) = match clause {
             Clause::Fact { head } => (head, &[]),
             Clause::Rule { head, body } => (head, body.as_slice()),
-            Clause::Directive { .. } => continue,
+            Clause::Directive { .. } | Clause::Declaration { .. } => continue,
         };
         vars.enter_clause();
         let addr = body_code.len();
@@ -422,6 +434,10 @@ pub fn compile_prolog(
         if !tail_called {
             body_code.push(Instruction::Proceed);
         }
+        let source_head=to_machine_term(head,&mut vars);
+        let body_term=body.iter().cloned().rev().reduce(|tail,g| Term::Compound(",".into(),vec![g,tail])).unwrap_or(Term::Atom("true".into()));
+        let source_body=to_machine_term(&body_term,&mut vars);
+        sources.push((source_head,source_body));
         clause_entries.push((key, addr));
     }
 
@@ -429,14 +445,16 @@ pub fn compile_prolog(
     // Assemble: asserts (self-registering predicate table), entry code,
     // Halt, then the clause code. Clause addresses are offset accordingly.
     // ------------------------------------------------------------------
-    let preamble_len = clause_entries.len() + entry.len() + 1; // +1 for Halt
+    let preamble_len = 2*clause_entries.len() + declarations.len() + entry.len() + 1; // +1 for Halt
     let mut instructions = Vec::with_capacity(preamble_len + body_code.len());
     let mut predicate_table: HashMap<String, Vec<usize>> = HashMap::new();
-    for (key, rel_addr) in &clause_entries {
+    for ((key, rel_addr),(head,body)) in clause_entries.iter().zip(sources) {
         let address = preamble_len + rel_addr;
         instructions.push(Instruction::AssertClause { predicate: key.clone(), address });
+        instructions.push(Instruction::ClauseInfo {address,head,body});
         predicate_table.entry(key.clone()).or_insert_with(Vec::new).push(address);
     }
+    instructions.extend(declarations);
     instructions.extend(entry);
     instructions.push(Instruction::Halt);
     instructions.extend(body_code);
@@ -457,4 +475,13 @@ pub(crate) fn compile_meta_template(goal: &Term, leaves: usize) -> Result<Vec<In
     code.extend(body);
     code.push(Instruction::Proceed);
     Ok(code)
+}
+
+pub(crate) fn compile_runtime_clause(head:&Term, body:&Term)->Result<(String,Vec<Instruction>,MachineTerm,MachineTerm),Box<dyn Error>> {
+    let mut vars=VarAllocator::new();
+    let (key,patterns)=match head {Term::Atom(s)=>(mangle(s,0),vec![]),Term::Compound(f,args)=>(mangle(f,args.len()),args.iter().map(|t|to_machine_term(t,&mut vars)).collect()),_=>return Err("Invalid clause head".into())};
+    let source_head=to_machine_term(head,&mut vars);let source_body=to_machine_term(body,&mut vars);
+    let mut instructions=Vec::new();compile_goal(&mut instructions,&mut vars,body)?;
+    instructions.insert(0,Instruction::ClauseHead{nvars:vars.nvars(),patterns:patterns.into()});instructions.push(Instruction::Proceed);
+    Ok((key,instructions,source_head,source_body))
 }

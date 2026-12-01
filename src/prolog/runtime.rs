@@ -80,7 +80,7 @@ impl Machine {
         self.invoke_prolog(args)
     }
 
-    fn invoke_prolog(&mut self, mut args: Vec<Term>) -> Result<(), MachineError> {
+    pub(crate) fn invoke_prolog(&mut self, mut args: Vec<Term>) -> Result<(), MachineError> {
         loop {
             let closure = self.uf.resolve_ref(&args[0]).clone();
             let (name, mut params) = match closure {
@@ -136,13 +136,16 @@ impl Machine {
                     .map_err(|_| not_callable(&term))?;
                 return self.start_meta_template(&ast, leaves, None);
             }
+            if super::library::supported(&name, params.len()) {
+                return self.term_library(&name, &params);
+            }
             let target = call_target(&name, params.len());
             self.registers
                 .resize(self.registers.len().max(params.len()), None);
             for (i, term) in params.into_iter().enumerate() {
                 self.set_register(i, Some(term))?;
             }
-            return self.execute_call(target);
+            return self.execute_call(target).map_err(|e|self.normalize_prolog_error(e));
         }
     }
 

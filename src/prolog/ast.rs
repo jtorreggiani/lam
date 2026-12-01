@@ -17,6 +17,7 @@ pub enum Term {
 /// Represents a Prolog clause.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Clause {
+    Declaration { goal: Term },
     /// A fact is just a head term.
     Fact {
         head: Term,

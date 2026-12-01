@@ -111,6 +111,10 @@ pub struct Machine {
     /// Bumped whenever the predicate table changes; invalidates `call_cache`.
     pub(crate) call_gen: u64,
     /// Compiled Prolog control skeletons, independent of runtime leaf values.
+    pub(crate) prolog_flags: std::collections::BTreeMap<String,Term>,
+    pub(crate) prolog_operators: crate::prolog::operators::Operators,
+    pub(crate) clause_sources: HashMap<usize,(Term,Term)>,
+    pub(crate) dynamic_predicates: std::collections::HashSet<String>,
     pub(crate) meta_templates: HashMap<String, usize>,
     /// Recycled choice-point boxes. `clone_from` into a pooled box reuses
     /// its vector capacities, so steady-state choice point creation does not
@@ -167,6 +171,10 @@ impl Machine {
             call_cache,
             call_gen: 1,
             meta_templates: HashMap::new(),
+            clause_sources: HashMap::new(),
+            prolog_flags: crate::prolog::config::defaults(),
+            prolog_operators: Default::default(),
+            dynamic_predicates: std::collections::HashSet::new(),
             cp_pool: Vec::new(),
             var_base: 0,
             var_base_stack: Vec::new(),
@@ -682,6 +690,9 @@ impl Machine {
                 let p = predicate.clone();
                 self.execute_tail_call(p)
             },
+            Instruction::ClauseInfo { address, head, body } => {
+                self.clause_sources.insert(*address,(head.clone(),body.clone())); Ok(())
+            },
             Instruction::AssertClause { predicate, address } => {
                 let (p, a) = (predicate.clone(), *address);
                 self.execute_assert_clause(p, a)
@@ -817,7 +828,7 @@ impl Machine {
                 debug!("Halt: Stopping execution");
                 break;
             }
-            let mut result = self.step();
+            let mut result = self.step().map_err(|e|self.normalize_prolog_error(e));
             // Recovery itself may throw. Dispatch again without growing the
             // host stack; each caught throw removes its handler first.
             while let Err(MachineError::Exception(ball)) = result {
@@ -825,7 +836,7 @@ impl Machine {
                     result = Err(MachineError::Exception(ball));
                     break;
                 }
-                result = self.handle_exception(ball);
+                result = self.handle_exception(ball).map_err(|e|self.normalize_prolog_error(e));
             }
             match result {
                 Ok(()) => {},
