@@ -9,6 +9,7 @@ pub enum Term {
     Atom(String),
     /// A number (we support integers for now).
     Number(i64),
+    Float(crate::machine::numeric::Float),
     /// A compound term: functor with arguments.
     Compound(String, Vec<Term>),
 }

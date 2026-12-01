@@ -30,8 +30,8 @@ pub(crate) fn binary(op: &str, a: i64, b: i64) -> Result<i64, MachineError> {
         "+" => a + b,
         "-" => a - b,
         "*" => a * b,
-        "/" | "mod" if b == 0 => return Err(MachineError::ArithmeticError("Division by zero".into())),
-        "/" => a / b,
+        "/" | "//" | "mod" if b == 0 => return Err(MachineError::ArithmeticError("Division by zero".into())),
+        "/" | "//" => a / b,
         "mod" => {
             let r = a % b;
             if r != 0 && (r < 0) != (b < 0) { r + b } else { r }

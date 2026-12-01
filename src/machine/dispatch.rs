@@ -16,7 +16,8 @@
 //!   or walks term structure it already understands.
 
 use std::rc::Rc;
-use crate::machine::arithmetic::{binary, negate, checked_integer};
+use crate::machine::numeric::{Number, apply_binary, apply_unary};
+use crate::machine::arithmetic::{binary, checked_integer};
 
 use crate::machine::core::{BuiltinPredicate, Machine};
 use crate::machine::error_handling::MachineError;
@@ -38,7 +39,7 @@ pub(crate) enum CExpr {
     Mod(Box<CExpr>, Box<CExpr>),
     Neg(Box<CExpr>),
     /// Shape not recognized at load time: evaluate the original term.
-    Opaque,
+    Opaque(Term),
 }
 
 /// Per-pc compiled arithmetic for Compare / IsTerm instructions.
@@ -61,13 +62,13 @@ pub(crate) fn compile_cexpr(term: &Term) -> CExpr {
                 "*" => CExpr::Mul(a, b),
                 "/" => CExpr::Div(a, b),
                 "mod" => CExpr::Mod(a, b),
-                _ => CExpr::Opaque,
+                _ => CExpr::Opaque(term.clone()),
             }
         },
         Term::Compound(op, args) if args.len() == 1 && &**op == "-" => {
             CExpr::Neg(Box::new(compile_cexpr(&args[0])))
         },
-        _ => CExpr::Opaque,
+        _ => CExpr::Opaque(term.clone()),
     }
 }
 
@@ -245,16 +246,16 @@ impl Machine {
 
 
     /// Evaluates a compiled arithmetic expression.
-    pub(crate) fn eval_cexpr(&self, e: &CExpr, fallback: &Term) -> Result<i64, MachineError> {
+    pub(crate) fn eval_cexpr(&self, e: &CExpr, fallback: &Term) -> Result<Number, MachineError> {
         match e {
-            CExpr::Const(n) => checked_integer(*n),
+            CExpr::Const(n) => checked_integer(*n).map(Number::Integer),
             CExpr::Var(off) => {
                 let id = self.var_base + off;
                 match self.uf.binding(id) {
                     Some(bound) => {
                         let resolved = self.uf.resolve_ref(bound);
                         match resolved {
-                            Term::Const(n) => checked_integer(*n),
+                            Term::Const(n) => checked_integer(*n).map(Number::Integer),
                             other => self.eval_arith_based(other, false),
                         }
                     },
@@ -262,13 +263,13 @@ impl Machine {
                         format!("Arguments are not sufficiently instantiated (unbound variable _G{})", id))),
                 }
             },
-            CExpr::Add(a, b) => binary("+", self.eval_cexpr(a, fallback)?, self.eval_cexpr(b, fallback)?),
-            CExpr::Sub(a, b) => binary("-", self.eval_cexpr(a, fallback)?, self.eval_cexpr(b, fallback)?),
-            CExpr::Mul(a, b) => binary("*", self.eval_cexpr(a, fallback)?, self.eval_cexpr(b, fallback)?),
-            CExpr::Div(a, b) => binary("/", self.eval_cexpr(a, fallback)?, self.eval_cexpr(b, fallback)?),
-            CExpr::Mod(a, b) => binary("mod", self.eval_cexpr(a, fallback)?, self.eval_cexpr(b, fallback)?),
-            CExpr::Neg(a) => negate(self.eval_cexpr(a, fallback)?),
-            CExpr::Opaque => self.eval_arith_based(fallback, true),
+            CExpr::Add(a, b) => apply_binary("+", self.eval_cexpr(a, fallback)?, self.eval_cexpr(b, fallback)?),
+            CExpr::Sub(a, b) => apply_binary("-", self.eval_cexpr(a, fallback)?, self.eval_cexpr(b, fallback)?),
+            CExpr::Mul(a, b) => apply_binary("*", self.eval_cexpr(a, fallback)?, self.eval_cexpr(b, fallback)?),
+            CExpr::Div(a, b) => apply_binary("/", self.eval_cexpr(a, fallback)?, self.eval_cexpr(b, fallback)?),
+            CExpr::Mod(a, b) => apply_binary("mod", self.eval_cexpr(a, fallback)?, self.eval_cexpr(b, fallback)?),
+            CExpr::Neg(a) => apply_unary("-", self.eval_cexpr(a, fallback)?),
+            CExpr::Opaque(term) => self.eval_arith_based(term, true),
         }
     }
 
@@ -276,9 +277,11 @@ impl Machine {
     /// offsets (as embedded in Compare/IsTerm instructions). `offsets` is
     /// true while walking instruction terms; once evaluation descends into a
     /// binding, variable ids are absolute runtime ids.
-    pub(crate) fn eval_arith_based(&self, term: &Term, offsets: bool) -> Result<i64, MachineError> {
+    pub(crate) fn eval_arith_based(&self, term: &Term, offsets: bool) -> Result<Number, MachineError> {
         match term {
-            Term::Const(n) => checked_integer(*n),
+            Term::Const(n) => checked_integer(*n).map(Number::Integer),
+            Term::Float(n) => Ok(Number::Float(*n)),
+            Term::Str(s) if &**s == "pi" => Number::float(std::f64::consts::PI),
             Term::Var(v) => {
                 let id = if offsets { self.var_base + v } else { *v };
                 match self.uf.binding(id) {
@@ -293,10 +296,10 @@ impl Machine {
             Term::Compound(op, args) if args.len() == 2 => {
                 let a = self.eval_arith_based(&args[0], offsets)?;
                 let b = self.eval_arith_based(&args[1], offsets)?;
-                binary(op, a, b)
+                apply_binary(op, a, b)
             },
-            Term::Compound(op, args) if args.len() == 1 && &**op == "-" => {
-                negate(self.eval_arith_based(&args[0], offsets)?)
+            Term::Compound(op, args) if args.len() == 1 => {
+                apply_unary(op, self.eval_arith_based(&args[0], offsets)?)
             },
             other => Err(MachineError::ArithmeticError(
                 format!("Not an arithmetic term: {:?}", other))),
@@ -325,10 +328,9 @@ impl Machine {
         }
     }
 
-    /// Evaluates a ground arithmetic term (integers combined with the
-    /// functors +, -, *, /, mod) to an integer. Variables in `term` are
+    /// Evaluates a ground typed arithmetic term to an integer or float. Variables in `term` are
     /// absolute runtime ids (e.g. terms read from registers).
-    pub fn eval_arith_term(&mut self, term: &Term) -> Result<i64, MachineError> {
+    pub fn eval_arith_term(&mut self, term: &Term) -> Result<Number, MachineError> {
         self.eval_arith_based(term, false)
     }
 
@@ -351,15 +353,15 @@ impl Machine {
         if let Term::Var(off) = target {
             let id = self.var_base + off;
             match self.uf.binding(id) {
-                None => return self.uf.bind_owned(id, Term::Const(value)),
+                None => return self.uf.bind_owned(id, value.term()),
                 Some(bound) => {
                     let bound = bound.clone();
-                    return self.unify(&bound, &Term::Const(value));
+                    return self.unify(&bound, &value.term());
                 },
             }
         }
         let renamed = self.rename_term(target);
-        self.unify(&renamed, &Term::Const(value))
+        self.unify(&renamed, &value.term())
     }
 
 }

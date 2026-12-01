@@ -7,12 +7,12 @@
 //! - Compound terms with arbitrary nesting
 //! - Lists: `[]`, `[a, b, c]`, `[H|T]` (desugared to `'.'/2` chains with the
 //!   empty list atom `[]`)
-//! - Integers (including negative)
+//! - Integers and finite decimal/exponent floats (including negative)
 //! - Single-quoted atoms (`'Hello world'`)
 //! - Operators (by priority): `is`, `=`, `<`, `>`, `=<`, `>=`, `=:=`, `=\=`
-//!   below `+`, `-` below `*`, `/`, `mod` — all parsed into compound terms
+//!   below `+`, `-` below `*`, `/`, `//`, `div`, `mod`, `rem` — all parsed into compound terms
 //! - Cut (`!`), parsed as the atom `!`
-//! - Comments: `%` to end of line (outside quotes)
+//! - Comments: `%` to end of line and `/* ... */` (outside quotes)
 //!
 //! Clauses are separated by top-level periods; the program must end with one.
 
@@ -36,6 +36,7 @@ enum Token {
     Atom(String),
     Var(String),
     Int(i64),
+    Float(crate::machine::numeric::Float),
     LParen,
     RParen,
     LBracket,
@@ -69,7 +70,11 @@ fn tokenize(input: &str) -> Result<Vec<Token>, ParseError> {
             ']' => { tokens.push(Token::RBracket); i += 1; },
             ',' => { tokens.push(Token::Comma); i += 1; },
             '!' => { tokens.push(Token::Atom("!".to_string())); i += 1; },
-            '+' | '*' | '/' => { tokens.push(Token::Op(c.to_string())); i += 1; },
+             '+' | '*' => { tokens.push(Token::Op(c.to_string())); i += 1; },
+            '/' => {
+                if chars.get(i+1) == Some(&'/') { tokens.push(Token::Op("//".into())); i += 2; }
+                else { tokens.push(Token::Op("/".into())); i += 1; }
+            },
             '-' => { tokens.push(Token::Op("-".to_string())); i += 1; },
             '\'' => {
                 // Quoted atom.
@@ -86,14 +91,28 @@ fn tokenize(input: &str) -> Result<Vec<Token>, ParseError> {
                 tokens.push(Token::Atom(value));
             },
             '0'..='9' => {
-                let mut digits = String::new();
-                while i < n && chars[i].is_ascii_digit() {
-                    digits.push(chars[i]);
+                let start = i;
+                while i < n && chars[i].is_ascii_digit() { i += 1; }
+                let floating = chars.get(i) == Some(&'.') && chars.get(i+1).is_some_and(|c| c.is_ascii_digit());
+                if floating {
                     i += 1;
+                    while i < n && chars[i].is_ascii_digit() { i += 1; }
+                    if matches!(chars.get(i), Some('e' | 'E')) {
+                        i += 1;
+                        if matches!(chars.get(i), Some('+' | '-')) { i += 1; }
+                        let exp_start = i;
+                        while i < n && chars[i].is_ascii_digit() { i += 1; }
+                        if i == exp_start { return Err(ParseError::UnexpectedToken("Missing exponent digits".into())); }
+                    }
                 }
-                let value = digits.parse::<i64>()
-                    .map_err(|e| ParseError::UnexpectedToken(format!("Invalid number: {}", e)))?;
-                tokens.push(Token::Int(value));
+                let number: String = chars[start..i].iter().collect();
+                if floating {
+                    let value = crate::machine::numeric::Float::parse_literal(&number).map_err(|e| ParseError::UnexpectedToken(e.to_string()))?;
+                    tokens.push(Token::Float(value));
+                } else {
+                    let value = number.parse::<i64>().map_err(|e| ParseError::UnexpectedToken(format!("Invalid number: {}", e)))?;
+                    tokens.push(Token::Int(value));
+                }
             },
             _ => {
                 // Try symbolic operators.
@@ -121,7 +140,7 @@ fn tokenize(input: &str) -> Result<Vec<Token>, ParseError> {
                         ident.push(chars[i]);
                         i += 1;
                     }
-                    if ident == "is" || ident == "mod" {
+                    if matches!(ident.as_str(), "is" | "mod" | "div" | "rem") {
                         tokens.push(Token::Op(ident));
                     } else if c.is_uppercase() || c == '_' {
                         tokens.push(Token::Var(ident));
@@ -224,7 +243,7 @@ impl Parser {
         let mut left = self.parse_primary()?;
         loop {
             match self.peek() {
-                Some(Token::Op(op)) if op == "*" || op == "/" || op == "mod" => {
+                Some(Token::Op(op)) if matches!(op.as_str(), "*" | "/" | "//" | "div" | "mod" | "rem") => {
                     let op = op.clone();
                     self.advance();
                     let right = self.parse_primary()?;
@@ -241,25 +260,10 @@ impl Parser {
     fn parse_primary(&mut self) -> Result<Term, ParseError> {
         match self.advance() {
             Some(Token::Int(n)) => Ok(Term::Number(n)),
+            Some(Token::Float(n)) => Ok(Term::Float(n)),
             Some(Token::Var(name)) => Ok(Term::Var(name)),
-            Some(Token::Atom(name)) => {
-                if matches!(self.peek(), Some(Token::LParen)) {
-                    self.advance(); // '('
-                    let mut args = vec![self.parse_expr()?];
-                    loop {
-                        match self.advance() {
-                            Some(Token::Comma) => args.push(self.parse_expr()?),
-                            Some(Token::RParen) => break,
-                            other => return Err(ParseError::UnexpectedToken(format!(
-                                "Expected ',' or ')' in argument list, found {:?}", other
-                            ))),
-                        }
-                    }
-                    Ok(Term::Compound(name, args))
-                } else {
-                    Ok(Term::Atom(name))
-                }
-            },
+            Some(Token::Atom(name)) => self.parse_named_term(name),
+            Some(Token::Op(name)) if matches!(self.peek(), Some(Token::LParen)) => self.parse_named_term(name),
             Some(Token::LParen) => {
                 let inner = self.parse_expr()?;
                 match self.advance() {
@@ -270,11 +274,15 @@ impl Parser {
                 }
             },
             Some(Token::LBracket) => self.parse_list(),
+            Some(Token::Op(op)) if op == "+" => {
+                Ok(Term::Compound("+".into(), vec![self.parse_primary()?]))
+            },
             Some(Token::Op(op)) if op == "-" => {
                 // Unary minus: fold into the literal when possible.
                 match self.parse_primary()? {
                     Term::Number(n) => n.checked_neg().map(Term::Number).ok_or_else(|| ParseError::UnexpectedToken("Integer overflow".into())),
-                    other => Ok(Term::Compound("-".to_string(), vec![Term::Number(0), other])),
+                    Term::Float(n) => Ok(Term::Float(crate::machine::numeric::Float::new(-n.value()).unwrap())),
+                    other => Ok(Term::Compound("-".to_string(), vec![other])),
                 }
             },
             other => Err(ParseError::UnexpectedToken(format!(
@@ -282,6 +290,26 @@ impl Parser {
             ))),
         }
     }
+
+    fn parse_named_term(&mut self, name: String) -> Result<Term, ParseError> {
+        if matches!(self.peek(), Some(Token::LParen)) {
+            self.advance(); // '('
+            let mut args = vec![self.parse_expr()?];
+            loop {
+                match self.advance() {
+                    Some(Token::Comma) => args.push(self.parse_expr()?),
+                    Some(Token::RParen) => break,
+                    other => return Err(ParseError::UnexpectedToken(format!(
+                        "Expected ',' or ')' in argument list, found {:?}", other
+                    ))),
+                }
+            }
+            Ok(Term::Compound(name, args))
+        } else {
+            Ok(Term::Atom(name))
+        }
+    }
+
 
     /// list := '[' ']' | '[' expr (',' expr)* ('|' expr)? ']'
     /// The opening bracket has already been consumed.
@@ -343,17 +371,32 @@ impl Parser {
 // Program splitting (text level)
 // ---------------------------------------------------------------------------
 
-/// Strips a `%` comment (outside single quotes) from a line.
-fn strip_comment(line: &str) -> &str {
-    let mut in_quote = false;
-    for (i, c) in line.char_indices() {
-        match c {
-            '\'' => in_quote = !in_quote,
-            '%' if !in_quote => return &line[..i],
-            _ => {},
-        }
+/// Replace comments with layout without recognizing comment markers in atoms.
+fn strip_comments(input: &str) -> Result<String, ParseError> {
+    let mut chars = input.chars().peekable();
+    let mut out = String::new();
+    let mut quoted = false;
+    while let Some(c) = chars.next() {
+        if quoted {
+            out.push(c);
+            if c == '\\' {
+                if let Some(next) = chars.next() { out.push(next); }
+            } else if c == '\'' { quoted = false; }
+        } else if c == '\'' { quoted = true; out.push(c); }
+        else if c == '%' {
+            for next in chars.by_ref() { if next == '\n' { break; } }
+            out.push('\n');
+        } else if c == '/' && chars.peek() == Some(&'*') {
+            chars.next();
+            let mut closed = false;
+            while let Some(next) = chars.next() {
+                if next == '*' && chars.peek() == Some(&'/') { chars.next(); closed = true; break; }
+            }
+            if !closed { return Err(ParseError::UnexpectedToken("Unterminated block comment".into())); }
+            out.push(' ');
+        } else { out.push(c); }
     }
-    line
+    Ok(out)
 }
 
 /// Splits a string on top-level periods ('.') — those not inside quotes,
@@ -409,24 +452,13 @@ fn char_offset(s: &str, char_idx: usize) -> usize {
 }
 
 /// Splits the input into clause strings. Comment text (`%` to end of line and
-/// `//` whole-line comments) is removed, the remaining lines are joined, and
+/// `/* ... */` block comments) is removed, and
 /// the result is split on top-level periods. The program must end with a
 /// period.
 pub fn split_program_into_clauses(input: &str) -> Result<Vec<String>, ParseError> {
-    let mut program = String::new();
-    for line in input.lines() {
-        let line = strip_comment(line);
-        let trimmed = line.trim();
-        if trimmed.starts_with("//") {
-            continue;
-        }
-        program.push_str(trimmed);
-        program.push(' ');
-    }
-    let program = program.trim().to_string();
-    if program.is_empty() {
-        return Err(ParseError::IncompleteInput);
-    }
+    let program = strip_comments(input)?;
+    let program = program.trim();
+    if program.is_empty() { return Ok(Vec::new()); }
     if !program.ends_with('.') {
         return Err(ParseError::UnexpectedToken("Clause must end with a period".to_string()));
     }

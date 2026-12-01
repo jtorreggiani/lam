@@ -378,11 +378,14 @@ impl Loader {
         Some(match t {
             Term::Var(off) => CTerm::Var(*off as u32),
             Term::Const(n) => CTerm::Int(checked_integer(*n).ok()?),
+            Term::Str(s) if &**s == "pi" => return None,
             Term::Str(s) => CTerm::Atom(self.atom(s)),
             Term::Compound(f, args) if &**f == "." && args.len() == 2 => CTerm::List(
                 Box::new(self.cterm(&args[0])?),
                 Box::new(self.cterm(&args[1])?),
             ),
+            Term::Compound(f, _) if matches!(&**f, "/" | "div" | "rem" | "**" | "^" | "abs" | "sign" | "float" | "floor" | "ceiling" | "round" | "truncate" | "float_integer_part" | "float_fractional_part" | "sqrt" | "sin" | "cos" | "tan" | "asin" | "acos" | "atan" | "atan2" | "exp" | "log" | "min" | "max") => return None,
+            Term::Compound(f, args) if &**f == "+" && args.len() == 1 => return None,
             Term::Compound(f, args) => {
                 let fun = self.atom(f);
                 let cargs: Option<Box<[CTerm]>> = args.iter().map(|a| self.cterm(a)).collect();
@@ -404,7 +407,7 @@ impl Loader {
                     "+" => AExpr::Add(a, b),
                     "-" => AExpr::Sub(a, b),
                     "*" => AExpr::Mul(a, b),
-                    "/" => AExpr::Div(a, b),
+                    "//" => AExpr::Div(a, b),
                     "mod" => AExpr::Mod(a, b),
                     _ => return None,
                 }
@@ -594,6 +597,16 @@ impl HeapMachine {
     /// Translates a compiled program. Returns `None` if it uses instructions
     /// outside the fused tier (the caller falls back to the legacy engine).
     pub fn try_new(code: &[Instruction]) -> Option<HeapMachine> {
+        // These builtins currently execute in the reference engine. Check
+        // eligibility before loading so no partial run can produce side effects.
+        for instr in code {
+            let target = match instr {
+                Instruction::Call { predicate } | Instruction::CallArgs { predicate, .. }
+                | Instruction::TailCallArgs { predicate, .. } => Some(predicate.as_str()),
+                _ => None,
+            };
+            if matches!(target, Some("var" | "nonvar" | "integer" | "float" | "number" | "atom" | "atomic" | "compound" | "callable")) { return None; }
+        }
         let mut ld = Loader {
             atoms: Vec::new(),
             atom_ids: FxHashMap::default(),
@@ -1143,7 +1156,7 @@ impl HeapMachine {
             AExpr::Add(a, b) => binary("+", self.eval(a)?, self.eval(b)?)?,
             AExpr::Sub(a, b) => binary("-", self.eval(a)?, self.eval(b)?)?,
             AExpr::Mul(a, b) => binary("*", self.eval(a)?, self.eval(b)?)?,
-            AExpr::Div(a, b) => binary("/", self.eval(a)?, self.eval(b)?)?,
+            AExpr::Div(a, b) => binary("//", self.eval(a)?, self.eval(b)?)?,
             AExpr::Mod(a, b) => binary("mod", self.eval(a)?, self.eval(b)?)?,
             AExpr::Neg(a) => negate(self.eval(a)?)?,
         })

@@ -172,6 +172,7 @@ impl Instruction {
 pub fn fmt_term_syntax(term: &Term) -> String {
     match term {
         Term::Const(n) => format!("{}", n),
+        Term::Float(n) => format!("{}", n),
         Term::Str(s) => format!("\"{}\"", s),
         Term::Var(id) => format!("V{}", id),
         Term::Compound(f, args) => {
@@ -189,6 +190,7 @@ pub fn fmt_term_syntax(term: &Term) -> String {
 fn display_term_literal(term: &Term) -> String {
     match term {
         Term::Const(n) => format!("{}", n),
+        Term::Float(n) => format!("{}", n),
         Term::Str(s) => format!("\"{}\"", s),
         Term::Var(id) => format!("R{}", id),
         other => format!("{:?}", other),

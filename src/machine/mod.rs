@@ -17,3 +17,4 @@ pub mod instruction;
 pub mod lambda;
 pub mod term;
 pub mod unification;
+pub mod numeric;

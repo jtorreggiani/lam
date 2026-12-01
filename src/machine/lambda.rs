@@ -12,7 +12,7 @@ fn free_vars(term: &Term) -> HashSet<usize> {
             set.insert(*v);
             set
         },
-        Term::Const(_) | Term::Str(_) => HashSet::new(),
+        Term::Const(_) | Term::Float(_) | Term::Str(_) => HashSet::new(),
         Term::Compound(_, args) => {
             args.iter().fold(HashSet::new(), |mut acc, t| {
                 acc.extend(free_vars(t));
@@ -58,7 +58,7 @@ pub fn substitute(term: &Term, var: usize, replacement: &Term) -> Term {
         Term::Var(v) => {
             if *v == var { replacement.clone() } else { term.clone() }
         },
-        Term::Const(_) | Term::Str(_) => term.clone(),
+        Term::Const(_) | Term::Float(_) | Term::Str(_) => term.clone(),
         Term::Compound(f, args) => {
             Term::Compound(f.clone(), args.iter().map(|t| substitute(t, var, replacement)).collect())
         },

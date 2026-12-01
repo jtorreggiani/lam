@@ -66,7 +66,7 @@ LAM right now is a research tool but seeks to become a foundation for developing
   Written in Rust for memory safety and concurrency, LAM’s modular architecture allows seamless integration with other AI components.
   
 - **Comprehensive Testing & Documentation:**  
-  Over 100% test coverage with unit and integration tests, plus a formal specification detailing the machine’s semantics and invariants.
+  Unit, integration, and differential property tests, plus a specification of machine semantics and an explicit ISO conformance inventory.
 
 ---
 
@@ -97,22 +97,35 @@ LAM’s unification engine is built upon a union–find structure enhanced with:
 - **Lambda Calculus Support:**  
   Facilitates lambda abstractions, applications, and beta reductions, complete with capture–avoiding substitution. This module empowers LAM to handle higher–order logic programming.
 
-### Integer arithmetic contract
+### Prolog conformance and numeric semantics
 
-Both execution engines use signed 61-bit integers, from `-1152921504606846976`
-to `1152921504606846975`, represented by `i64` in the Rust API. Direct `.pl`
-execution and compiled `.lam` execution have the same arithmetic semantics.
+The example Prolog frontend targets **ISO/IEC 13211-1:1995 with all three
+corrigenda**, but is **not yet ISO compliant**. See the
+[implementation inventory and milestones](docs/ISO_CONFORMANCE.md) for
+verified behavior, remaining requirements, and the boundary between the
+Prolog frontend and reusable LAM capabilities.
 
-- Addition, subtraction, multiplication, and negation are checked. Every
-  intermediate result must fit the range; overflow is an error, never wraparound.
-- `/` is integer division, truncating toward zero (`-7 / 3` is `-2`). It does
-  not produce a fraction or a floating-point result.
-- Prolog `mod` has the divisor's sign (`7 mod -3` is `-2`).
-- Division/modulo by zero, unbound arithmetic variables, and unsupported
-  arithmetic functions are errors that abort execution, even if another
-  predicate clause is available through backtracking.
-- Out-of-range source literals are rejected. Arbitrary-size integers,
-  fractions, floating-point numbers, and scientific functions are not supported.
+Term arithmetic distinguishes checked signed 61-bit integers from finite
+IEEE-754 binary64 floats. Integers range from `-1152921504606846976` to
+`1152921504606846975`. Integer intermediates are checked rather than wrapped.
+
+- `/` produces a float (`7 / 2` is `3.5`, `4 / 2` is `2.0`). Existing Prolog
+  programs needing truncating integer division must switch to `//`.
+- `//` truncates toward zero; `div` rounds down. `mod` has the divisor's sign;
+  `rem` has the dividend's sign.
+- Numeric comparisons allow mixed types without losing large-integer precision.
+  Unification preserves types: `1 =:= 1.0` succeeds, but `1 = 1.0` fails.
+- Integer overflow, float overflow/invalid values, zero divisors, and
+  unbound arithmetic operands are hard errors. Full ISO exception terms and
+  `catch/3` remain to be implemented.
+- Float and unsupported heap operations select the reference engine before
+  execution. The tagged heap remains available for supported integer code.
+- The low-level register `ArithmeticIs` instruction retains its integer-only
+  `/` operation. The Prolog compiler uses typed term arithmetic instead.
+
+Direct `.pl` and compiled `.lam` execution share these term-arithmetic rules.
+Arbitrary-size integers, rationals, and a complete scientific function set
+are not implemented. A runnable example is [iso_numeric.pl](examples/iso_numeric.pl).
 
 ### Dynamic Clause Management
 
@@ -309,8 +322,10 @@ Then open the generated HTML report in your browser.
 
 ### Short-Term Goals
 
-- **Implement a basic prolog interpreter:**
-  Develop a Prolog interpreter using LAM as the core engine.
+- Implement the remaining ISO core milestones in [the conformance inventory](docs/ISO_CONFORMANCE.md).
+
+- **Complete the example Prolog frontend:**
+  Extend the existing compiler/runtime toward the ISO core target.
 - **Benchmark & Profiling:**
   Profile the LAM prolog implementation and compare to existing prolog interpreters to identify bottlenecks.
 - **Release a stable version:**

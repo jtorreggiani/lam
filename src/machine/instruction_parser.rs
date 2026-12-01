@@ -563,6 +563,8 @@ fn parse_term_literal(token: &str) -> Result<Term, String> {
         Ok(Term::Var(reg))
     } else if token.starts_with('"') && token.ends_with('"') && token.len() >= 2 {
         Ok(Term::Str(token[1..token.len() - 1].to_string().into()))
+    } else if token.contains(['.', 'e', 'E']) && token.parse::<f64>().is_ok() {
+        Ok(Term::Float(crate::machine::numeric::Float::parse_literal(token).map_err(|e| e.to_string())?))
     } else if let Ok(n) = token.parse::<i64>() {
         Ok(Term::Const(checked_integer(n).map_err(|e| e.to_string())?))
     } else if token.trim_start_matches('-').chars().next().is_some_and(|c| c.is_ascii_digit()) {
@@ -648,8 +650,22 @@ fn parse_term_at(chars: &[char], pos: usize) -> Result<(Term, usize), String> {
             if digits == "-" {
                 return Err("Expected digits after '-'".to_string());
             }
-            let n = digits.parse::<i64>().map_err(|e| format!("Invalid integer: {}", e))?;
-            Ok((Term::Const(checked_integer(n).map_err(|e| e.to_string())?), end))
+            if chars.get(end) == Some(&'.') && chars.get(end + 1).is_some_and(|c| c.is_ascii_digit()) {
+                digits.push('.'); end += 1;
+                while end < chars.len() && chars[end].is_ascii_digit() { digits.push(chars[end]); end += 1; }
+            }
+            if matches!(chars.get(end), Some('e' | 'E')) {
+                digits.push(chars[end]); end += 1;
+                if matches!(chars.get(end), Some('+' | '-')) { digits.push(chars[end]); end += 1; }
+                while end < chars.len() && chars[end].is_ascii_digit() { digits.push(chars[end]); end += 1; }
+            }
+            if digits.contains(['.', 'e', 'E']) {
+                let value = crate::machine::numeric::Float::parse_literal(&digits).map_err(|e| e.to_string())?;
+                Ok((Term::Float(value), end))
+            } else {
+                let n = digits.parse::<i64>().map_err(|e| format!("Invalid integer: {}", e))?;
+                Ok((Term::Const(checked_integer(n).map_err(|e| e.to_string())?), end))
+            }
         },
         c if c.is_alphabetic() || c == '_' => {
             // Bare identifier: atom (Str) or compound functor.

@@ -14,6 +14,8 @@ use std::rc::Rc;
 pub enum Term {
     /// A constant integer.
     Const(i64),
+    /// A finite floating-point number (distinct from an integer).
+    Float(super::numeric::Float),
     /// A variable (identified by an ID).
     Var(usize),
     /// A compound term with a functor and a list of arguments.
@@ -56,6 +58,7 @@ impl fmt::Display for Term {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Term::Const(n) => write!(f, "{}", n),
+            Term::Float(n) => write!(f, "{}", n),
             Term::Str(s) => write!(f, "{}", s),
             Term::Var(id) => write!(f, "Var({})", id),
             Term::Compound(functor, args) => {

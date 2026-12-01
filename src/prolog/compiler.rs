@@ -35,8 +35,8 @@
 //!
 //! Control constructs: `true` compiles to nothing, `fail`/`false` compile to
 //! `Fail`, and `!` compiles to `Cut`. Arithmetic (`is/2`) and comparisons
-//! (`<`, `>`, `=<`, `>=`, `=:=`, `=\=`) are ordinary builtin calls whose
-//! argument terms are passed via registers 0 and 1.
+//! (`<`, `>`, `=<`, `>=`, `=:=`, `=\=`) use dedicated typed term instructions;
+//! other builtins receive arguments through registers.
 //!
 //! `?-` directives compile into the entry block: their goals run in order,
 //! and each successful directive prints its variable bindings (`X = value`)
@@ -44,7 +44,7 @@
 
 use std::collections::HashMap;
 use std::error::Error;
-use crate::machine::core::is_builtin_name;
+
 use crate::machine::instruction::{CmpOp, Instruction};
 use crate::machine::term::Term as MachineTerm;
 use crate::prolog::ast::{Clause, Term};
@@ -103,6 +103,7 @@ fn to_machine_term(term: &Term, vars: &mut VarAllocator) -> MachineTerm {
     match term {
         Term::Atom(s) => MachineTerm::Str(s.clone().into()),
         Term::Number(n) => MachineTerm::Const(*n),
+        Term::Float(n) => MachineTerm::Float(*n),
         Term::Var(name) => MachineTerm::Var(vars.id_for(name)),
         Term::Compound(f, args) => MachineTerm::Compound(
             f.clone().into(),
@@ -116,10 +117,20 @@ fn mangle(name: &str, arity: usize) -> String {
     format!("{}/{}", name, arity)
 }
 
+/// Arity is part of a predicate identity, including builtin identities.
+fn is_builtin(name: &str, arity: usize) -> bool {
+    match name {
+        "write" | "var" | "nonvar" | "integer" | "float" | "number" | "atom" | "atomic" | "compound" | "callable" => arity == 1,
+        "nl" | "halt" | "print" | "print_subst" => arity == 0,
+        "=" | "is" | "<" | ">" | "=<" | ">=" | "=:=" | "=\\=" => arity == 2,
+        _ => false,
+    }
+}
+
 /// Returns the name to use at a call site: builtins keep their plain name,
 /// user predicates are keyed by name/arity.
 fn call_target(name: &str, arity: usize) -> String {
-    if is_builtin_name(name) {
+    if is_builtin(name, arity) {
         name.to_string()
     } else {
         mangle(name, arity)
@@ -131,10 +142,10 @@ fn call_target(name: &str, arity: usize) -> String {
 fn user_call_target(goal: &Term) -> Option<String> {
     match goal {
         Term::Atom(s) if s == "true" || s == "fail" || s == "false" || s == "!" => None,
-        Term::Atom(s) if is_builtin_name(s) => None,
+        Term::Atom(s) if is_builtin(s, 0) => None,
         Term::Atom(s) => Some(mangle(s, 0)),
         Term::Compound(f, args) => {
-            if is_builtin_name(f) || CmpOp::from_symbol(f).is_some() || f == "is" {
+            if is_builtin(f, args.len()) || CmpOp::from_symbol(f).is_some() || f == "is" {
                 None
             } else {
                 Some(mangle(f, args.len()))
@@ -187,7 +198,7 @@ fn compile_goal(
             });
         },
         Term::Var(_) => return Err(Box::from("Variable goals (call/1) are not supported yet")),
-        Term::Number(_) => return Err(Box::from("A number is not a callable goal")),
+        Term::Number(_) | Term::Float(_) => return Err(Box::from("A number is not a callable goal")),
     }
     Ok(())
 }
@@ -217,16 +228,21 @@ pub fn compile_prolog(
     // ------------------------------------------------------------------
     // Entry block: all `?-` directives in source order (with binding
     // output), or `Call main/0` when the program defines main/0 instead.
-    // Top-level query variables share one scope (base 0 at runtime).
+    // Each query has its own names and fresh offsets (base 0 at runtime).
     // ------------------------------------------------------------------
     let mut entry = Vec::new();
     vars.enter_clause();
     for clause in &clauses {
         if let Clause::Directive { goals } = clause {
+            vars.scope.clear();
+            vars.order.clear();
             let before = vars.order.len();
             for goal in goals {
                 compile_goal(&mut entry, &mut vars, goal)?;
             }
+            // Batch queries return their first answer independently. Do not
+            // let a later query retry a previous query's alternatives.
+            entry.push(Instruction::Cut);
             // Print this directive's bindings: "X = value" per variable, or
             // "true" if the query introduced no named variables.
             let bindings: Vec<(String, usize)> = vars.order[before..].to_vec();

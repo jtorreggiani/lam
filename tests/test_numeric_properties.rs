@@ -15,7 +15,7 @@ enum Expr {
     Arg(usize),
     Op(usize, Box<Expr>, Box<Expr>),
 }
-const OPS: [&str; 5] = ["+", "-", "*", "/", "mod"];
+const OPS: [&str; 5] = ["+", "-", "*", "//", "mod"];
 const EDGES: [i64; 15] = [
     MIN_INTEGER,
     MIN_INTEGER + 1,

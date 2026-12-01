@@ -127,24 +127,36 @@ Below is the specification of each instruction in the LAM instruction set.
 
 ---
 
-### Numeric domain (all arithmetic instructions and builtins)
+### Numeric domains and operation selection
 
-Both engines evaluate integers in the signed 61-bit range `[-2^60, 2^60 - 1]`.
-Public numeric fields and results use `i64`; callers must keep arithmetic
-operands in this range. Source parsers reject numeric literals outside it.
-Every intermediate result is checked. Addition, subtraction, multiplication,
-and unary negation must never wrap or panic on overflow.
+Integers are bounded to `[-2^60, 2^60 - 1]`, represented as `i64`. Integer
+intermediates are checked; overflow must not wrap or panic. Source parsers
+reject out-of-range integer literals.
 
-`/` performs integer division truncated toward zero. `mod` computes a
-remainder with the divisor's sign (or zero). Division/modulo by zero is an
-arithmetic error. `MIN / -1` and negating `MIN` overflow, while `MIN mod -1`
-is exactly zero. Comparisons use the full numeric width without truncation.
+`IsTerm`, `Compare`, and arithmetic builtins additionally support finite
+binary64 `Float` terms. `/` yields a float; `//` truncates integer division;
+`div` floors integer division; `mod` has the divisor's sign; `rem` has the
+dividend's sign. `MIN // -1` and negating `MIN` overflow; `MIN mod -1` and
+`MIN rem -1` are zero. Integer division/remainder require integer operands.
 
-Overflow, unbound operands, non-arithmetic terms, and unsupported arithmetic
-functors are hard errors; they must not select alternative clauses through
-backtracking. These rules apply equally to compiled expressions, register
-expressions, term evaluation, and the tagged heap. This domain does not
-include floating-point, rational, arbitrary-precision, or transcendental math.
+Arithmetic comparison is numeric and permits mixed types; integer-to-float
+rounding must not erase significant integer bits during comparison.
+Unification remains type-sensitive: integer `1` does not unify with float
+`1.0`. Floating-point terms reject NaN and infinity and canonicalize signed
+zero for equality/hash consistency. Printing retains float syntax.
+
+The tagged heap implements a subset of these operations. A loader rejection
+selects the reference engine before execution, with no partial effects.
+Float term handling and fallback are covered by `test_iso_foundation`.
+
+`ArithmeticIs` and the standalone register-expression evaluator remain
+integer-only, including a truncating `/`. This is a separate operation
+contract; the Prolog frontend does not emit it for Prolog arithmetic.
+
+Arithmetic errors abort rather than backtrack. The exact ISO exception
+representation and complete arithmetic-function set remain future work;
+see [the conformance inventory](docs/ISO_CONFORMANCE.md). These are machine
+capabilities, not a claim of complete ISO language conformance.
 
 ### 10. ArithmeticIs { target, expression }
 - Precondition:

@@ -171,6 +171,15 @@ impl Machine {
             verbose: false,
             builtins: FxHashMap::default(),
         };
+        machine.builtins.insert("var".into(), Machine::builtin_var);
+        machine.builtins.insert("nonvar".into(), Machine::builtin_nonvar);
+        machine.builtins.insert("integer".into(), Machine::builtin_integer);
+        machine.builtins.insert("float".into(), Machine::builtin_float);
+        machine.builtins.insert("number".into(), Machine::builtin_number);
+        machine.builtins.insert("atom".into(), Machine::builtin_atom);
+        machine.builtins.insert("atomic".into(), Machine::builtin_atomic);
+        machine.builtins.insert("compound".into(), Machine::builtin_compound);
+        machine.builtins.insert("callable".into(), Machine::builtin_callable);
         // Register example built–in predicates.
         machine.builtins.insert("print".to_string(), Machine::builtin_print);
         machine.builtins.insert("print_subst".to_string(), Machine::builtin_print_subst);
@@ -385,6 +394,7 @@ impl Machine {
                     Err(MachineError::UnificationFailed(String::new()))
                 }
             },
+            (Term::Float(a), Term::Float(b)) if a == b => Ok(()),
             (Term::Str(s1), Term::Str(s2)) => {
                 if s1 == s2 {
                     Ok(())
@@ -733,15 +743,15 @@ impl Machine {
                 if let Term::Var(off) = target {
                     let id = self.var_base + off;
                     match self.uf.binding(id) {
-                        None => self.uf.bind_owned(id, Term::Const(value)),
+                        None => self.uf.bind_owned(id, value.term()),
                         Some(bound) => {
                             let bound = bound.clone();
-                            self.unify(&bound, &Term::Const(value))
+                            self.unify(&bound, &value.term())
                         },
                     }
                 } else {
                     let renamed = self.rename_term(target);
-                    self.unify(&renamed, &Term::Const(value))
+                    self.unify(&renamed, &value.term())
                 }
             },
             Instruction::ClauseHead { nvars, patterns } => {
@@ -815,6 +825,7 @@ pub fn is_builtin_name(name: &str) -> bool {
     matches!(
         name,
         "print" | "print_subst" | "write" | "nl" | "halt" | "="
+            | "var" | "nonvar" | "integer" | "float" | "number" | "atom" | "atomic" | "compound" | "callable"
             | "is" | "<" | ">" | "=<" | ">=" | "=:=" | "=\\="
     )
 }

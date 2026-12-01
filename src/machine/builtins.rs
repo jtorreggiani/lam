@@ -14,8 +14,23 @@
 use crate::machine::core::Machine;
 use crate::machine::error_handling::MachineError;
 use crate::machine::term::Term;
+use crate::machine::numeric::Number;
 
 impl Machine {
+    fn test_term_type(&mut self, test: impl FnOnce(&Term) -> bool) -> Result<(), MachineError> {
+        let arg = self.registers.first().and_then(Option::as_ref).ok_or(MachineError::UninitializedRegister(0))?;
+        if test(self.uf.resolve_ref(arg)) { Ok(()) } else { Err(MachineError::UnificationFailed(String::new())) }
+    }
+    pub fn builtin_var(&mut self) -> Result<(), MachineError> { self.test_term_type(|t| matches!(t, Term::Var(_))) }
+    pub fn builtin_nonvar(&mut self) -> Result<(), MachineError> { self.test_term_type(|t| !matches!(t, Term::Var(_))) }
+    pub fn builtin_integer(&mut self) -> Result<(), MachineError> { self.test_term_type(|t| matches!(t, Term::Const(_))) }
+    pub fn builtin_float(&mut self) -> Result<(), MachineError> { self.test_term_type(|t| matches!(t, Term::Float(_))) }
+    pub fn builtin_number(&mut self) -> Result<(), MachineError> { self.test_term_type(|t| matches!(t, Term::Const(_) | Term::Float(_))) }
+    pub fn builtin_atom(&mut self) -> Result<(), MachineError> { self.test_term_type(|t| matches!(t, Term::Str(_))) }
+    pub fn builtin_atomic(&mut self) -> Result<(), MachineError> { self.test_term_type(|t| matches!(t, Term::Str(_) | Term::Const(_) | Term::Float(_))) }
+    pub fn builtin_compound(&mut self) -> Result<(), MachineError> { self.test_term_type(|t| matches!(t, Term::Compound(_, _))) }
+    pub fn builtin_callable(&mut self) -> Result<(), MachineError> { self.test_term_type(|t| matches!(t, Term::Str(_) | Term::Compound(_, _))) }
+
     /// Built–in predicate: `is/2`. Register 0 holds the result term (usually a
     /// variable), register 1 holds the arithmetic expression to evaluate.
     pub fn builtin_is(&mut self) -> Result<(), MachineError> {
@@ -29,10 +44,10 @@ impl Machine {
         let target = self.registers.get(0)
             .and_then(|opt| opt.clone())
             .ok_or(MachineError::UninitializedRegister(0))?;
-        self.unify(&target, &Term::Const(value))
+        self.unify(&target, &value.term())
     }
 
-    fn compare_args(&mut self) -> Result<(i64, i64), MachineError> {
+    fn compare_args(&mut self) -> Result<(Number, Number), MachineError> {
         let left = self.registers.get(0)
             .and_then(|opt| opt.as_ref())
             .ok_or(MachineError::UninitializedRegister(0))?;
@@ -44,7 +59,7 @@ impl Machine {
         Ok((a, b))
     }
 
-    fn comparison(&mut self, holds: impl Fn(i64, i64) -> bool) -> Result<(), MachineError> {
+    fn comparison(&mut self, holds: impl Fn(Number, Number) -> bool) -> Result<(), MachineError> {
         let (a, b) = self.compare_args()?;
         if holds(a, b) {
             Ok(())
