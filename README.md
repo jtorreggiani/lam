@@ -168,25 +168,29 @@ Indicative results (Apple Silicon, SWI-Prolog 11.0; startup baseline subtracted)
 
 | workload                  | LAM     | SWI-Prolog | ratio |
 |---------------------------|---------|------------|-------|
-| fib(24), deterministic    | ~18ms   | ~21ms      | **0.9x** |
-| queens(12) first solution | <1ms    | <1ms       | ~parity |
-| queens(9) exhaustive      | ~16ms   | ~7ms       | ~2.3x |
-| queens(10) exhaustive     | ~75ms   | ~31ms      | ~2.4x |
-| nrev(30) x2000            | ~107ms  | ~14ms      | ~7.5x |
+| fib(24), deterministic    | ~7ms    | ~16ms      | **0.4x — 2.3x faster** |
+| queens(12) first solution | <1ms    | <1ms       | **parity** |
+| queens(9) exhaustive      | ~6.4ms  | ~5.1ms     | ~1.3x |
+| queens(10) exhaustive     | ~30ms   | ~29ms      | **~1.1x — parity** |
+| nrev(30) x2000            | ~34ms   | ~13ms      | ~2.6x |
 
-LAM reaches parity with SWI-Prolog on deterministic call/arithmetic
-workloads and is within ~2.5x on backtracking search, via: trail-based
-backtracking with pooled choice points, first-argument clause indexing,
-last-call optimization (constant-stack deep recursion), fused
-superinstructions (`ClauseHead`, `CallArgs`, `TailCallArgs`), load-time
-compiled arithmetic (`Compare`, `IsTerm`), Rc-shared structure-copying
-terms with interned functors, and per-call-site resolution caches.
+Compiled Prolog runs on LAM's **tagged-word heap engine**
+(`src/machine/heap.rs`): terms are single 64-bit cells on a flat heap,
+binding writes one word, the trail stores bare addresses, and backtracking
+truncates the heap — reclaiming every structure built since the choice
+point in O(1). Atoms and predicates are interned to integer ids at load
+time, so the interpreter loop performs no string hashing. Combined with
+first-argument indexing, last-call optimization, and load-time compiled
+arithmetic, this reaches parity with SWI-Prolog on backtracking search and
+runs well ahead of it on deterministic workloads.
 
-The remaining gap is concentrated in list/structure creation (`nrev`):
-LAM's boxed Rc terms and ever-growing binding store cost more per cons
-cell than a real WAM's tagged heap words, and nothing reclaims variable
-slots deterministically. A tagged-word heap with trail-truncation and GC
-is the next frontier.
+The remaining gap (list-heavy deterministic code, `nrev`) is garbage
+collection: the heap only shrinks on backtracking, so long deterministic
+runs grow it monotonically. A heap GC is the final frontier.
+
+The legacy boxed-term machine (`src/machine/core.rs`) remains the
+reference implementation, runs hand-written `.lam` files, and serves as
+the fallback for anything the heap engine does not translate.
 
 ---
 

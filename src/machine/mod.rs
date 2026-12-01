@@ -11,6 +11,7 @@ pub mod dispatch;
 pub mod error_handling;
 pub mod execution;
 pub mod frame;
+pub mod heap;
 pub mod instruction_parser;
 pub mod instruction;
 pub mod lambda;

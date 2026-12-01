@@ -16,8 +16,11 @@ use std::error::Error;
 use lam::prolog::compiler::compile_prolog;
 // Import the LAM instruction parser.
 use lam::machine::instruction_parser::parse_instructions;
-// Import the LAM machine.
+// Import the LAM machines: the tagged-heap engine runs compiled Prolog,
+// the legacy boxed-term machine runs hand-written .lam instruction files
+// (and any program the heap engine cannot translate).
 use lam::machine::core::Machine;
+use lam::machine::heap::HeapMachine;
 
 fn main() -> Result<(), Box<dyn Error>> {
     // Retrieve command-line arguments.
@@ -56,12 +59,12 @@ fn main() -> Result<(), Box<dyn Error>> {
                 .unwrap_or_else(|e| panic!("Failed to compile Prolog program: {}", e));
 
             if execute_flag {
-                // If the execute flag is provided, execute the compiled LAM program.
-                // Machine::new sizes the register file to fit the program; the
-                // compiled preamble registers the predicate table itself.
-                let mut machine = Machine::new(10, instructions);
-                machine.run().unwrap_or_else(|e| {
-                    if e.is_failure() || matches!(e, lam::machine::error_handling::MachineError::NoChoicePoint) {
+                // Prefer the tagged-heap engine; fall back to the legacy
+                // machine if the program uses instructions it cannot run.
+                let report_failure = |e: lam::machine::error_handling::MachineError| -> ! {
+                    if e.is_failure()
+                        || matches!(e, lam::machine::error_handling::MachineError::NoChoicePoint)
+                    {
                         // The goal failed (possibly after exhausting all
                         // choice points): report Prolog-style failure.
                         println!("false.");
@@ -69,9 +72,20 @@ fn main() -> Result<(), Box<dyn Error>> {
                         eprintln!("Machine execution error: {:?}", e);
                     }
                     std::process::exit(1);
-                });
-                // Exiting: let the OS reclaim memory instead of walking drops.
-                std::mem::forget(machine);
+                };
+                if let Some(mut machine) = HeapMachine::try_new(&instructions) {
+                    if let Err(e) = machine.run() {
+                        report_failure(e);
+                    }
+                    std::mem::forget(machine);
+                } else {
+                    let mut machine = Machine::new(10, instructions);
+                    if let Err(e) = machine.run() {
+                        report_failure(e);
+                    }
+                    // Exiting: let the OS reclaim memory instead of walking drops.
+                    std::mem::forget(machine);
+                }
             } else {
                 // Otherwise, write the compiled instructions to a new file with .lam extension.
                 let mut output = String::new();

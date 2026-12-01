@@ -35,7 +35,9 @@ CI (`.github/workflows/ci.yml`) only runs `cargo build` and `cargo test`; the co
 
 ## Architecture
 
-Two layers, with a one-way dependency: `src/prolog/` (surface language) compiles down to `src/machine/` (execution engine).
+Two layers, with a one-way dependency: `src/prolog/` (surface language) compiles down to `src/machine/` (execution engines — plural):
+
+**Two engines.** `machine/heap.rs` is the fast, WAM-style tagged-word heap engine: it translates the compiler's fused instruction tier 1:1 into integer-indexed ops at load (atoms/predicates interned to ids, arithmetic precompiled), stores terms as 8-byte cells on a flat heap, trails bare addresses (only below the newest choice point's heap boundary), and **truncates the heap on backtracking**. `main.rs` runs compiled `.pl` programs there, falling back to the legacy machine when `HeapMachine::try_new` meets an instruction outside the fused tier. The legacy boxed-`Term` machine (`core.rs` et al.) is the reference semantics, the public API, and the `.lam`-file interpreter; the e2e tests in `test_prolog_semantics.rs` exercise the heap engine through the binary, while the unit suites pin the legacy engine. Known heap-engine limits: no GC (deterministic runs grow the heap; backtracking reclaims), 61-bit integer wraparound, and a frame/arg/trail bank model documented in its header.
 
 ### `src/machine/` — the abstract machine
 

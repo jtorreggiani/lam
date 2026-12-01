@@ -60,7 +60,7 @@ impl CmpOp {
     }
 
     #[inline]
-    pub fn holds(&self, a: i32, b: i32) -> bool {
+    pub fn holds<T: PartialOrd>(&self, a: T, b: T) -> bool {
         match self {
             CmpOp::Lt => a < b,
             CmpOp::Gt => a > b,
