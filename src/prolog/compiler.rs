@@ -30,13 +30,15 @@
 //!
 //! The last body goal of a clause compiles to `TailCallArgs` (last-call
 //! optimization) when its target predicate is defined in this program and is
-//! cut-free — a cut in a tail-called clause would otherwise prune the
-//! caller's choice points, since tail calls share the caller's control depth.
+//! cut-free (a conservative optimization policy). Invocation boundaries,
+//! rather than stack depths, define cut scope.
 //!
 //! Control constructs: `true` compiles to nothing, `fail`/`false` compile to
 //! `Fail`, and `!` compiles to `Cut`. Arithmetic (`is/2`) and comparisons
 //! (`<`, `>`, `=<`, `>=`, `=:=`, `=\=`) use dedicated typed term instructions;
-//! other builtins receive arguments through registers.
+//! other builtins receive arguments through registers. Static control trees
+//! use relative branches; variable goals, call/1–8, catch/3, and throw/1 use
+//! the Prolog runtime's MetaCall instruction.
 //!
 //! `?-` directives compile into the entry block: their goals run in order,
 //! and each successful directive prints its variable bindings (`X = value`)
@@ -129,7 +131,7 @@ fn is_builtin(name: &str, arity: usize) -> bool {
 
 /// Returns the name to use at a call site: builtins keep their plain name,
 /// user predicates are keyed by name/arity.
-fn call_target(name: &str, arity: usize) -> String {
+pub(crate) fn call_target(name: &str, arity: usize) -> String {
     if is_builtin(name, arity) {
         name.to_string()
     } else {
@@ -145,7 +147,7 @@ fn user_call_target(goal: &Term) -> Option<String> {
         Term::Atom(s) if is_builtin(s, 0) => None,
         Term::Atom(s) => Some(mangle(s, 0)),
         Term::Compound(f, args) => {
-            if is_builtin(f, args.len()) || CmpOp::from_symbol(f).is_some() || matches!(f.as_str(), "is" | "," | ";" | "->" | "\\+") {
+            if ((f == "call" && (1..=8).contains(&args.len())) || (f == "catch" && args.len() == 3) || (f == "throw" && args.len() == 1)) || is_builtin(f, args.len()) || CmpOp::from_symbol(f).is_some() || matches!(f.as_str(), "is" | "," | ";" | "->" | "\\+") {
                 None
             } else {
                 Some(mangle(f, args.len()))
@@ -202,6 +204,12 @@ fn compile_scoped_goal(
     cut_scope: Option<usize>,
 ) -> Result<(), Box<dyn Error>> {
     match goal {
+        Term::Compound(f, args) if f == "call" && (1..=8).contains(&args.len()) => {
+            block.push(Instruction::MetaCall { args: args.iter().map(|a| to_machine_term(a, vars)).collect() });
+        },
+        Term::Compound(f, args) if (f == "catch" && args.len() == 3) || (f == "throw" && args.len() == 1) => {
+            block.push(Instruction::MetaCall { args: vec![to_machine_term(goal, vars)].into() });
+        },
         // Control constructs.
         Term::Atom(s) if s == "true" => {},
         Term::Atom(s) if s == "fail" || s == "false" => block.push(Instruction::Fail),
@@ -267,7 +275,7 @@ fn compile_scoped_goal(
                 args: machine_args.into(),
             });
         },
-        Term::Var(_) => return Err(Box::from("Variable goals (call/1) are not supported yet")),
+        Term::Var(_) => block.push(Instruction::MetaCall { args: vec![to_machine_term(goal, vars)].into() }),
         Term::Number(_) | Term::Float(_) => return Err(Box::from("A number is not a callable goal")),
     }
     Ok(())
@@ -434,4 +442,19 @@ pub fn compile_prolog(
     instructions.extend(body_code);
 
     Ok((instructions, predicate_table))
+}
+
+/// Compile a control skeleton whose leaves are parameters, not embedded data.
+/// Runtime calls reuse the resulting code across bindings and literal values.
+pub(crate) fn compile_meta_template(goal: &Term, leaves: usize) -> Result<Vec<Instruction>, Box<dyn Error>> {
+    let mut vars = VarAllocator::new();
+    let patterns: Vec<_> = (0..leaves)
+        .map(|i| MachineTerm::Var(vars.id_for(&format!("Meta{i}"))))
+        .collect();
+    let mut body = Vec::new();
+    compile_goal(&mut body, &mut vars, goal)?;
+    let mut code = vec![Instruction::ClauseHead { nvars: vars.nvars(), patterns: patterns.into() }];
+    code.extend(body);
+    code.push(Instruction::Proceed);
+    Ok(code)
 }

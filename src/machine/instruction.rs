@@ -121,8 +121,9 @@ pub enum Instruction {
     /// pattern per argument register (variables are clause-relative offsets).
     /// The pattern list is Rc-shared so execution borrows it with one bump.
     ClauseHead { nvars: usize, patterns: Rc<[Term]> },
-    /// Fused call: places each argument term into its argument register,
-    /// then calls the predicate.
+    /// Prolog closure followed by zero to seven additional arguments.
+    MetaCall { args: Rc<[Term]> },
+    /// Fused call: places arguments into registers, then calls the predicate.
     CallArgs { predicate: String, args: Rc<[Term]> },
     /// Fused tail call (last-call optimization): materializes the arguments,
     /// ends the current clause activation, and jumps without pushing a
@@ -169,6 +170,7 @@ impl Instruction {
             Instruction::Compare { op, lhs, rhs } => machine.execute_compare(*op, lhs, rhs),
             Instruction::IsTerm { target, expr } => machine.execute_is_term(target, expr),
             Instruction::ClauseHead { nvars, patterns } => machine.execute_clause_head(*nvars, patterns),
+            Instruction::MetaCall { args } => machine.execute_meta_call(args),
             Instruction::CallArgs { predicate, args } => machine.execute_call_args(predicate, args),
             Instruction::TailCallArgs { predicate, args } => machine.execute_tail_call_args(predicate, args),
             Instruction::Halt => Ok(()),
@@ -286,6 +288,13 @@ impl fmt::Display for Instruction {
                 write!(f, "CLAUSE_HEAD {}", nvars)?;
                 for p in patterns.iter() {
                     write!(f, ", {}", fmt_term_syntax(p))?;
+                }
+                Ok(())
+            },
+            Instruction::MetaCall { args } => {
+                write!(f, "META_CALL {}", args.len())?;
+                for arg in args.iter() {
+                    write!(f, ", {}", fmt_term_syntax(arg))?;
                 }
                 Ok(())
             },

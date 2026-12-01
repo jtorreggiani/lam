@@ -139,7 +139,7 @@ mod tests {
         ];
         let mut machine = Machine::new(1, code);
         // Simulate a call by pushing a frame.
-        machine.control_stack.push(Frame { return_pc: 42, cut_boundary: 0 });
+        machine.control_stack.push(Frame { return_pc: 42, cut_boundary: 0, handler: None });
         machine.step().unwrap();
         assert_eq!(machine.pc, 42);
         assert!(machine.control_stack.is_empty());
@@ -402,8 +402,8 @@ mod tests {
         ];
         let mut machine = Machine::new(1, code);
         // Simulate two choice points with different call levels.
-        machine.control_stack.push(Frame { return_pc: 10, cut_boundary: 0 });
-        machine.control_stack.push(Frame { return_pc: 20, cut_boundary: 1 });
+        machine.control_stack.push(Frame { return_pc: 10, cut_boundary: 0, handler: None });
+        machine.control_stack.push(Frame { return_pc: 20, cut_boundary: 1, handler: None });
         let cp1 = ChoicePoint {
             alternatives: std::rc::Rc::new(vec![5]),
             next_alternative: 0,

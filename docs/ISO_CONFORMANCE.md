@@ -32,7 +32,12 @@ operations, unification, and backtracking are reusable capabilities.
 integer and float results explicitly.
 
 Other frontends should define their own language contract and lower it into
-those capabilities rather than copying Prolog's surface syntax.
+those capabilities rather than copying Prolog's surface syntax. Prolog-specific
+runtime predicate naming, callable validation, and control lowering live in
+`src/prolog/runtime.rs`. `MetaCall` enters that runtime; branch instructions,
+frames, binding rollback, and exception snapshots are the underlying VM
+facilities. Meta-calls and exception handling currently use the reference
+engine, without the heap engine's GC or performance characteristics.
 
 Term arithmetic (`IsTerm`, `Compare`, and the example arithmetic builtins)
 now distinguishes integer and float results. The older register-expression
@@ -56,8 +61,8 @@ area has passed a conformance audit.
 |---|---|---|
 | Text, tokens, syntax (clause 6) | Partial | Facts, rules, lists, basic operators, signed integers, decimal/exponent floats, line/block comments. Full operator table, `op/3`, escapes, alternate integer notation, character-code constants, double-quoted text, and lexical edge cases remain. |
 | Terms and variable scope (clause 7) | Partial | Variables renamed per clause activation; anonymous variables fresh; batch queries now have independent variables and choice points. Full cyclic-term behavior remains unaudited. |
-| Execution and control | Partial | Static conjunction/disjunction, if-then-else, negation, repeat, source-order clauses, recursion, backtracking, true/false/fail, and scoped cut. Condition/negation cut opacity and preservation of earlier calls are regression-tested. Variable goals, `call/1` and `call/2-8` remain. |
-| Errors and exceptions | Incomplete | Arithmetic faults are hard errors. ISO `error(Formal, Context)` terms, exact error precedence, `catch/3`, `throw/1`, and recovery remain. Current error strings are not ISO exception terms. |
+| Execution and control | Partial | Static conjunction/disjunction, if-then-else, negation, repeat, source-order clauses, recursion, backtracking, true/false/fail, and scoped cut. Condition/negation cut opacity and preservation of earlier calls are regression-tested. Variable goals and `call/1-8` now share runtime dispatch, including control expressions and opaque meta-call cuts. Full normative-clause and error-precedence audits remain. |
+| Errors and exceptions | Incomplete | `catch/3` and `throw/1` now support recovery, rollback, copied exception graphs, and handler restoration on backtracking. Invalid meta-calls and unbound throws produce `error(Formal, Context)` terms. Arithmetic faults and other legacy VM errors still abort as hard errors; complete ISO error conversion and exact precedence remain. |
 | Unification | Partial | Ordinary unification and rollback; occurs-check unification, non-unifiability, and `subsumes_term/2` remain. |
 | Type tests | Partial | `var/1`, `nonvar/1`, `integer/1`, `float/1`, `number/1`, `atom/1`, `atomic/1`, `compound/1`, `callable/1`. `ground/1`, `acyclic_term/1`, and cyclic-term validation remain. |
 | Term comparison and manipulation | Missing | Standard term order, identity/nonidentity predicates, `compare/3`, sorting, `functor/3`, `arg/3`, univ, `copy_term/2`, `term_variables/2`. |
@@ -110,8 +115,14 @@ that intentionally need integer division must use `//`. Integer register
    an independent answer-sequence model; this is testing, not a formal proof.
    These control instructions currently use the reference engine. Predicate
    cut boundaries were also corrected in both engines. Full token/operator
-   syntax, standard directives, meta-calls, structured exceptions and recovery
-   remain.
+   syntax and standard directives remain. Variable goals and `call/1-8` now
+   lower through `MetaCall`; reusable control templates avoid code growth for
+   repeated calls with the same control shape and different values. `catch/3`
+   and `throw/1` preserve exception graphs while restoring entry bindings.
+   Handler frames are included in choice-point snapshots, so a handler is
+   inactive after a successful return and restored when its goal is retried.
+   Exception matching restores entry bindings before trying the catcher.
+   Complete ISO error conversion and error-precedence validation remain.
 3. **Core library:** term operations/order, all-solutions, dynamic database,
    flags, atom/number conversion, and stream I/O.
 4. **Conformance audit:** expand this inventory to every normative clause;
@@ -119,11 +130,28 @@ that intentionally need integer division must use `//`. Integer register
    preserve every discovered counterexample, and review all corrigenda.
 5. **Separate extensions:** modules, DCGs, and language-specific facilities.
 
+`tests/test_iso_meta.rs` covers all standard call arities, variable aliasing,
+cut scope, serialization, dynamic register growth, and template reuse.
+`tests/test_iso_exceptions.rs` covers nested handlers, recovery failure and
+nondeterminism, binding rollback, fresh/shared/cyclic exception variables,
+cut opacity, and deep rethrows. Generated control trees run both statically
+and through a variable meta-call against the independent model. Meta-call
+conversion resolves current bindings: a prebound cut is part of the control
+tree, while a still-unbound subgoal becomes an opaque call. Cyclic control
+graphs are currently rejected as non-callable; cyclic goal semantics remain
+unaudited.
+
+Selected cases were also compared with SWI-Prolog. The entry-binding
+restoration case is tested independently because SWI documents a deliberate
+[exception-matching deviation](https://www.swi-prolog.org/pldoc/man?predicate=throw/1).
+This comparison is supplemental evidence, not the normative conformance oracle.
+
 Run `cargo test` for regressions. Run the release suites explicitly with:
 
 ```sh
 LAM_FUZZ_SEED=42 LAM_FUZZ_CASES=100000 cargo test --release \
-  --test test_iso_control --test test_iso_foundation --test test_numeric_properties --test test_numeric_semantics
+  --test test_iso_control --test test_iso_meta --test test_iso_exceptions \
+  --test test_iso_foundation --test test_numeric_properties --test test_numeric_semantics
 ```
 
 Only claim a completed milestone after its checks pass. Do not label this

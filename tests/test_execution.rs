@@ -157,7 +157,7 @@ mod tests {
     #[test]
     fn test_execute_proceed() {
         let mut machine = Machine::new(1, vec![]);
-        machine.control_stack.push(Frame { return_pc: 42, cut_boundary: 0 });
+        machine.control_stack.push(Frame { return_pc: 42, cut_boundary: 0, handler: None });
         machine.execute_proceed().unwrap();
         assert_eq!(machine.pc, 42);
         assert!(machine.control_stack.is_empty());
@@ -609,8 +609,8 @@ mod tests {
     fn test_execute_cut() {
         let mut machine = Machine::new(1, vec![]);
         // Simulate a control stack of length 2.
-        machine.control_stack.push(Frame { return_pc: 10, cut_boundary: 0 });
-        machine.control_stack.push(Frame { return_pc: 20, cut_boundary: 1 });
+        machine.control_stack.push(Frame { return_pc: 10, cut_boundary: 0, handler: None });
+        machine.control_stack.push(Frame { return_pc: 20, cut_boundary: 1, handler: None });
         // Add two choice points with different call levels.
         let cp1 = ChoicePoint {
             alternatives: std::rc::Rc::new(vec![5]),

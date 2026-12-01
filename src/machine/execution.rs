@@ -172,7 +172,7 @@ impl Machine {
     /// `push_choice_point`); `usize::MAX` when unknown.
     pub(crate) fn call_user_predicate(&mut self, clauses: Rc<Vec<usize>>, tags: Rc<Vec<ClauseTag>>, width: usize) -> Result<(), MachineError> {
         let (jump_to, choice) = self.select_clauses(clauses, tags)?;
-        self.push_frame(Frame { return_pc: self.pc, cut_boundary: self.choice_stack.len() });
+        self.push_frame(Frame { return_pc: self.pc, cut_boundary: self.choice_stack.len(), handler: None });
         if let Some((alternatives, next_alternative)) = choice {
             self.push_choice_point(alternatives, next_alternative, width);
         }

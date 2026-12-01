@@ -41,7 +41,7 @@ jobs:
         env:
           LAM_FUZZ_SEED: "20261201"
           LAM_FUZZ_CASES: "10000"
-        run: cargo test --release --test test_iso_control --test test_iso_foundation --test test_numeric_properties --test test_numeric_semantics
+        run: cargo test --release --test test_iso_control --test test_iso_meta --test test_iso_exceptions --test test_iso_foundation --test test_numeric_properties --test test_numeric_semantics
 
       # 5. Install cargo-tarpaulin.
       # - name: Install cargo-tarpaulin

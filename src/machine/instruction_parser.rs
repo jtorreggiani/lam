@@ -430,6 +430,15 @@ pub fn parse_instructions(input: &str) -> Result<Vec<Instruction>, String> {
                     .map_err(|e| format!("Line {}: failed to parse rhs in COMPARE: {}", line_num + 1, e))?;
                 Instruction::Compare { op, lhs, rhs }
             }
+            "META_CALL" => {
+                let count = params.first().and_then(|p| p.parse::<usize>().ok())
+                    .ok_or_else(|| format!("Line {}: META_CALL needs an argument count", line_num + 1))?;
+                if !(1..=8).contains(&count) || params.len() != count + 1 {
+                    return Err(format!("Line {}: META_CALL expects 1 to 8 terms matching its count", line_num + 1));
+                }
+                let args: Result<Vec<_>, _> = params[1..].iter().map(|p| parse_term_syntax(p)).collect();
+                Instruction::MetaCall { args: args?.into() }
+            }
             "IS_TERM" => {
                 if params.len() != 2 {
                     return Err(format!(

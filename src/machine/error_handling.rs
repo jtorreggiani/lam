@@ -43,6 +43,8 @@ pub enum MachineError {
     ArithmeticError(String),
     #[error("Comparison failed: {0}")]
     ComparisonFailed(String),
+    #[error("Uncaught Prolog exception: {0:?}")]
+    Exception(Term),
     #[error("Invalid control state: {0}")]
     InvalidControlState(String),
 }

@@ -22,7 +22,7 @@
 //! registers and the control/var-base stacks come from shallow snapshots
 //! (cheap — terms are `Rc`-shared), variable bindings and environments come
 //! from unwinding trails. The trails are cleared whenever the choice stack
-//! empties.
+//! empties and no exception handler can request rollback.
 //!
 //! `step()` is the hot interpreter loop: it dispatches on `&self.code[pc]`
 //! and copies out only what each arm needs, so no instruction payload is
@@ -110,6 +110,8 @@ pub struct Machine {
     pub(crate) call_cache: Vec<Option<CallSlot>>,
     /// Bumped whenever the predicate table changes; invalidates `call_cache`.
     pub(crate) call_gen: u64,
+    /// Compiled Prolog control skeletons, independent of runtime leaf values.
+    pub(crate) meta_templates: HashMap<String, usize>,
     /// Recycled choice-point boxes. `clone_from` into a pooled box reuses
     /// its vector capacities, so steady-state choice point creation does not
     /// allocate.
@@ -164,6 +166,7 @@ impl Machine {
             arith_cache,
             call_cache,
             call_gen: 1,
+            meta_templates: HashMap::new(),
             cp_pool: Vec::new(),
             var_base: 0,
             var_base_stack: Vec::new(),
@@ -239,7 +242,8 @@ impl Machine {
                 Instruction::ClauseHead { patterns, .. } => {
                     *patterns = patterns.iter().map(|p| intern(&mut pool, p)).collect();
                 },
-                Instruction::CallArgs { args, .. }
+                Instruction::MetaCall { args }
+                | Instruction::CallArgs { args, .. }
                 | Instruction::TailCallArgs { args, .. } => {
                     *args = args.iter().map(|a| intern(&mut pool, a)).collect();
                 },
@@ -314,7 +318,8 @@ impl Machine {
                 Instruction::ClauseHead { patterns, .. } => {
                     for p in patterns.iter() { note(max_var_in_term(p)); }
                 },
-                Instruction::CallArgs { args, .. }
+                Instruction::MetaCall { args }
+                | Instruction::CallArgs { args, .. }
                 | Instruction::TailCallArgs { args, .. } => {
                     for a in args.iter() { note(max_var_in_term(a)); }
                 },
@@ -425,10 +430,10 @@ impl Machine {
     // the change trail.
     // -----------------------------------------------------------------
 
-    /// True while at least one choice point can still demand a rewind.
+    /// True while a choice point or exception handler can demand a rewind.
     #[inline]
     pub fn trailing(&self) -> bool {
-        !self.choice_stack.is_empty()
+        !self.choice_stack.is_empty() || self.control_stack.iter().any(|f| f.handler.is_some())
     }
 
     /// Writes a register. Registers are restored on backtracking from the
@@ -554,10 +559,10 @@ impl Machine {
         }
     }
 
-    /// Clears both trails. Called when the choice stack empties: with no
-    /// choice point left, nothing can demand a rewind, so the trails are
-    /// garbage.
+    /// Clears both trails once neither choices nor active exception handlers
+    /// can demand a rewind.
     pub fn clear_trails(&mut self) {
+        if self.control_stack.iter().any(|f| f.handler.is_some()) { return; }
         self.change_trail.clear();
         self.uf.trail.clear();
         self.uf.overwrites.clear();
@@ -766,6 +771,10 @@ impl Machine {
                 let patterns = Rc::clone(patterns);
                 self.execute_clause_head(nvars, &patterns)
             },
+            Instruction::MetaCall { args } => {
+                let args = Rc::clone(args);
+                self.execute_meta_call(&args)
+            },
             Instruction::CallArgs { predicate, args } => {
                 // Fused call, with per-call-site target caching.
                 let args = Rc::clone(args);
@@ -808,7 +817,17 @@ impl Machine {
                 debug!("Halt: Stopping execution");
                 break;
             }
-            match self.step() {
+            let mut result = self.step();
+            // Recovery itself may throw. Dispatch again without growing the
+            // host stack; each caught throw removes its handler first.
+            while let Err(MachineError::Exception(ball)) = result {
+                if !self.control_stack.iter().any(|f| f.handler.is_some()) {
+                    result = Err(MachineError::Exception(ball));
+                    break;
+                }
+                result = self.handle_exception(ball);
+            }
+            match result {
                 Ok(()) => {},
                 Err(e) if e.is_failure() => {
                     if self.choice_stack.is_empty() {

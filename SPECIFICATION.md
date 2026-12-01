@@ -4,8 +4,8 @@
 
 The Logical Abstract Machine (LAM) is a register-based abstract machine for logic programming. Its state consists of the following components:
 
-- **Registers:** A fixed-size vector (of size R) storing partial terms (constants, variables, compound terms, etc.).
-- **Control Stack:** A stack of frames that record return addresses for predicate calls.
+- **Registers:** A vector (of current size R) storing partial terms (constants, variables, compound terms, etc.).
+- **Control Stack:** Frames record return addresses, invocation cut boundaries, and optional shared exception-handler snapshots.
 - **Environment Stack:** A stack of frames that hold local variable bindings.
 - **Choice Stack:** A stack of choice points for backtracking. Each choice point records:
   - The current registers.
@@ -407,6 +407,19 @@ capabilities, not a claim of complete ISO language conformance.
 
 ---
 
+### 35. Prolog MetaCall { args }
+
+- `META_CALL N, Term0, ..., TermN-1` accepts 1–8 terms: a closure followed by optional extra arguments. Variable offsets are relative to the current clause activation.
+- The Prolog runtime resolves the closure, appends extra arguments, and dispatches by predicate name and arity. Registers grow when a runtime arity exceeds their current capacity.
+- Control expressions lower to cached parameterized instruction templates. Runtime leaf values and variable IDs are not part of the cache key. New templates append code without moving existing addresses; a halt barrier preserves the original end of the program.
+- Each control template receives a fresh clause activation and an invocation cut boundary. Control conversion uses bindings at meta-call entry. Still-unbound subgoals become opaque meta-calls; already-bound cuts retain the enclosing control scope. Cyclic control graphs are rejected as non-callable; their ISO behavior remains unaudited.
+- `catch/3` establishes a handler on a wrapper frame. Its snapshot retains entry trail positions, registers, frames, variable scope, catcher, and recovery. Choice-point snapshots preserve the handler for redo; returning pops it from the active stack.
+- `throw/1` raises `MachineError::Exception`. The runtime copies the thrown variable graph before unwinding, restores the handler's entry state, discards protected choices, and tries to unify the catcher. A failed match unwinds its partial bindings and continues outward; a successful match invokes recovery with an opaque cut scope.
+- Trails remain live while any handler may need them, even with no ordinary choice points. Immediate rethrows dispatch iteratively rather than recursing on the host stack.
+- Invalid meta-call terms and unbound throws produce structured Prolog errors. Other legacy VM errors have not yet been converted. No heap implementation is provided for this instruction.
+
+---
+
 ## Built-in Predicates
 
 The machine registers the following built-ins (callable via Call):
@@ -444,7 +457,7 @@ The machine registers the following built-ins (callable via Call):
   When a Fail instruction triggers backtracking, the machine’s state (registers, control stack, environment stack, variable base/base stack/fresh counter, variable bindings) is restored to the state at the most recent choice point by unwinding the change trail and union-find trail. Alternative clauses are retried in source order.
 
 - **Failure vs. Error:**  
-  Errors are partitioned into *logical failures* (unification failure, structure mismatch, missing matching clause, false arithmetic comparison) and *hard errors* (register out of bounds, uninitialized register, unknown predicate, arithmetic evaluation error). During `run`, logical failures trigger backtracking when a choice point exists; hard errors abort execution immediately.
+  Errors are partitioned into *logical failures* (unification failure, structure mismatch, missing matching clause, false arithmetic comparison) and *hard errors* (register out of bounds, uninitialized register, unknown predicate, arithmetic evaluation error). During `run`, logical failures trigger backtracking when a choice point exists; `Exception` errors search active handlers; other hard errors abort execution immediately.
 
 - **Tail-Call Invariant:**  
   Executing a tail call deallocates the current environment frame, if any. That is, if epsilon is the current environment frame, then after a tail call epsilon is removed and the tail-called predicate reuses the caller’s control frame.

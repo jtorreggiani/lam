@@ -105,6 +105,12 @@ corrigenda**, but is **not yet ISO compliant**. See the
 verified behavior, remaining requirements, and the boundary between the
 Prolog frontend and reusable LAM capabilities.
 
+Control support includes conjunction, disjunction, if-then-else, negation,
+repeat, variable goals, and `call/1-8`. `catch/3` and `throw/1` support binding
+rollback and recovery. Meta-call type/instantiation errors are catchable;
+legacy arithmetic and other VM errors still need ISO exception conversion.
+These control and meta-call instructions currently use the reference engine.
+
 Term arithmetic distinguishes checked signed 61-bit integers from finite
 IEEE-754 binary64 floats. Integers range from `-1152921504606846976` to
 `1152921504606846975`. Integer intermediates are checked rather than wrapped.
