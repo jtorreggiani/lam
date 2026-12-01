@@ -8,7 +8,9 @@ use std::{
 
 type Result<T> = std::result::Result<T, MachineError>;
 pub(crate) fn supported(name: &str, arity: usize) -> bool {
-    if super::config::supported(name, arity)
+    if super::term_io::supported(name, arity)
+        || super::streams::supported(name, arity)
+        || super::config::supported(name, arity)
         || super::database::supported(name, arity)
         || super::text::supported(name, arity)
     {
@@ -225,6 +227,12 @@ impl Machine {
         copy(self, term, &mut HashMap::new())
     }
     pub(crate) fn term_library(&mut self, name: &str, args: &[Term]) -> Result<()> {
+        if super::term_io::supported(name, args.len()) {
+            return self.term_io_library(name, args);
+        }
+        if super::streams::supported(name, args.len()) {
+            return self.stream_library(name, args);
+        }
         if super::config::supported(name, args.len()) {
             return self.config_library(name, args);
         }

@@ -338,6 +338,7 @@ pub struct HeapMachine {
     unify_stack: Vec<(Cell, Cell)>,
     /// stdout buffer for `write`/`nl` (flushed on drop/halt via print).
     out: String,
+    output_operators: crate::prolog::operators::Operators,
 }
 
 // ---------------------------------------------------------------------------
@@ -830,6 +831,7 @@ impl HeapMachine {
             atoms: ld.atoms,
             unify_stack: Vec::with_capacity(32),
             out: String::new(),
+            output_operators: Default::default(),
         })
     }
 
@@ -1194,60 +1196,47 @@ impl HeapMachine {
     // Output
     // -----------------------------------------------------------------
 
-    fn format_cell(&self, c: Cell, out: &mut String) {
-        use std::fmt::Write;
-        let d = self.deref(c);
-        match d.tag() {
-            TAG_INT => {
-                let _ = write!(out, "{}", d.int());
-            },
-            TAG_ATM => out.push_str(&self.atoms[d.addr()]),
-            TAG_REF => {
-                let _ = write!(out, "_G{}", d.addr());
-            },
-            TAG_LIS => {
-                out.push('[');
-                let mut a = d.addr();
-                loop {
-                    self.format_cell(self.heap[a], out);
-                    let tail = self.deref(self.heap[a + 1]);
-                    match tail.tag() {
-                        TAG_LIS => {
-                            out.push_str(", ");
-                            a = tail.addr();
-                        },
-                        TAG_ATM if &*self.atoms[tail.addr()] == "[]" => break,
-                        _ => {
-                            out.push('|');
-                            self.format_cell(tail, out);
-                            break;
-                        },
-                    }
-                }
-                out.push(']');
-            },
-            TAG_STR => {
-                let a = d.addr();
-                let fun = self.heap[a];
-                let name = &*self.atoms[fun.fun_atom() as usize];
-                if name == "-" && fun.fun_arity() == 2 {
-                    self.format_cell(self.heap[a + 1], out);
-                    out.push('-');
-                    self.format_cell(self.heap[a + 2], out);
-                    return;
-                }
-                out.push_str(name);
-                out.push('(');
-                for i in 1..=fun.fun_arity() {
-                    if i > 1 {
-                        out.push_str(", ");
-                    }
-                    self.format_cell(self.heap[a + i], out);
-                }
-                out.push(')');
-            },
-            _ => out.push_str("<empty>"),
+    fn output_term(&self, cell: Cell, active: &mut std::collections::HashSet<(u64,usize)>, depth: usize) -> Result<Term, MachineError> {
+        use crate::prolog::library::error;
+        let d = self.deref(cell);
+        let key = (d.tag() as u64, d.addr());
+        if matches!(d.tag(), TAG_LIS | TAG_STR) && active.contains(&key) {
+            return Err(error(Term::compound("representation_error", vec![Term::str("cyclic_term")])));
         }
+        if depth > 256 { return Err(error(Term::compound("resource_error", vec![Term::str("finite_memory")]))); }
+        Ok(match d.tag() {
+            TAG_INT => Term::Const(d.int()),
+            TAG_ATM => Term::Str(self.atoms[d.addr()].clone()),
+            TAG_REF => Term::Var(d.addr()),
+            TAG_LIS => {
+                // A flat list is not deep nesting. Walk its spine iteratively,
+                // retaining active cells so cyclic tails and heads are rejected.
+                let mut cursor = d;
+                let mut keys = Vec::new();
+                let mut values = Vec::new();
+                while cursor.tag() == TAG_LIS {
+                    let key = (TAG_LIS as u64,cursor.addr());
+                    if !active.insert(key) { return Err(error(Term::compound("representation_error",vec![Term::str("cyclic_term")]))); }
+                    keys.push(key);
+                    values.push(self.output_term(self.heap[cursor.addr()],active,depth+1)?);
+                    cursor = self.deref(self.heap[cursor.addr()+1]);
+                }
+                let mut tail = self.output_term(cursor,active,depth+1)?;
+                for key in keys { active.remove(&key); }
+                for head in values.into_iter().rev() { tail=Term::compound(".",vec![head,tail]); }
+                tail
+            }
+            TAG_STR => {
+                active.insert(key);
+                let a = d.addr();
+                let f = self.heap[a];
+                let (name,start,count) = (self.atoms[f.fun_atom() as usize].clone(),a+1,f.fun_arity());
+                let args = (start..start+count).map(|i|self.output_term(self.heap[i],active,depth+1)).collect::<Result<Vec<_>,_>>()?;
+                active.remove(&key);
+                Term::compound(name,args)
+            }
+            _ => return Err(error(Term::str("system_error"))),
+        })
     }
 
     fn flush(&mut self) {
@@ -1564,9 +1553,8 @@ impl HeapMachine {
         match b {
             Builtin::Write => {
                 let c = self.regs[0];
-                let mut s = std::mem::take(&mut self.out);
-                self.format_cell(c, &mut s);
-                self.out = s;
+                let term = self.output_term(c, &mut std::collections::HashSet::new(), 0)?;
+                self.out.push_str(&crate::prolog::term_io::write_heap_term(&term, &self.output_operators)?);
                 Ok(())
             },
             Builtin::Nl => {

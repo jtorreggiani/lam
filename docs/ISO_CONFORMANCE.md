@@ -59,26 +59,27 @@ area has passed a conformance audit.
 
 | Area | Status | Implemented / remaining |
 |---|---|---|
-| Text, tokens, syntax (clause 6) | Partial | Facts, rules, lists, basic operators, signed integers, decimal/exponent floats, line/block comments. Full operator table, `op/3`, escapes, alternate integer notation, character-code constants, double-quoted text, and lexical edge cases remain. |
-| Terms and variable scope (clause 7) | Partial | Variables renamed per clause activation; anonymous variables fresh; batch queries now have independent variables and choice points. Full cyclic-term behavior remains unaudited. |
-| Execution and control | Partial | Static conjunction/disjunction, if-then-else, negation, repeat, source-order clauses, recursion, backtracking, true/false/fail, and scoped cut. Condition/negation cut opacity and preservation of earlier calls are regression-tested. Variable goals and `call/1-8` now share runtime dispatch, including control expressions and opaque meta-call cuts. Full normative-clause and error-precedence audits remain. |
-| Errors and exceptions | Incomplete | `catch/3` and `throw/1` now support recovery, rollback, copied exception graphs, and handler restoration on backtracking. Invalid meta-calls and unbound throws produce `error(Formal, Context)` terms. Arithmetic faults and other legacy VM errors still abort as hard errors; complete ISO error conversion and exact precedence remain. |
-| Unification | Partial | Ordinary unification and rollback; occurs-check unification, non-unifiability, and `subsumes_term/2` remain. |
-| Type tests | Partial | `var/1`, `nonvar/1`, `integer/1`, `float/1`, `number/1`, `atom/1`, `atomic/1`, `compound/1`, `callable/1`. `ground/1`, `acyclic_term/1`, and cyclic-term validation remain. |
-| Term comparison and manipulation | Missing | Standard term order, identity/nonidentity predicates, `compare/3`, sorting, `functor/3`, `arg/3`, univ, `copy_term/2`, `term_variables/2`. |
-| Numeric types and division | Partial | Checked bounded integers, finite binary64 floats, mixed arithmetic/comparison, `/`, `//`, `div`, `mod`, `rem`, type-sensitive `is/2`. Formal error terms and complete numeric conformance review remain. |
-| Other arithmetic (clause 9) | Partial | Unary signs, abs/sign, float conversion, rounding/parts, min/max. `pi` is available; powers, bitwise operators and transcendental functions remain. |
-| Dynamic database and procedure properties | Missing at language level | VM clause-registration instructions exist; Prolog assert/retract/abolish, dynamic declarations, logical-update semantics and inspection predicates remain. |
-| All-solutions predicates | Missing | `findall/3`, `bagof/3`, `setof/3`. |
-| Streams and I/O | Incomplete | Basic write/nl. Standard streams, stream properties/options, character/byte input/output, read/write term options and end-of-file behavior remain. |
-| Atom/number conversion | Missing | Atom concatenation/splitting, atom/number codes/chars, character conversion. |
-| Processor flags and directives | Missing | `current_prolog_flag/2`, `set_prolog_flag/2`, initialization and other standard directives. |
+| Text, tokens, syntax (clause 6) | Partial | Operator declarations and lookup, fixity/priority parsing, escapes, alternate integer notation, character-code constants, double-quoted codes/chars/atoms, and comments. Complete lexical and operator edge-case audit remains. |
+| Terms and variable scope (clause 7) | Partial | Variables renamed per activation; anonymous variables fresh; batch queries isolated. Cyclic-term behavior needs a complete audit. |
+| Execution and control | Partial | Conjunction/disjunction, if-then-else, negation, repeat, clauses, recursion, backtracking, scoped cut, variable goals and `call/1–8`. Generated control trees checked against an independent answer model. Full normative-clause and error-precedence audits remain. |
+| Errors and exceptions | Partial | `catch/3`, `throw/1`, handler restoration on redo, copied exception graphs and rollback. Arithmetic, undefined procedures and library faults produce catchable formal errors. Complete error coverage and precedence remain unaudited. |
+| Unification | Partial | Ordinary and occurs-check unification, non-unifiability and `subsumes_term/2`. Cyclic cases require further audit. |
+| Type tests | Partial | Numeric, atomic, compound and callable tests, `ground/1`, `acyclic_term/1`. Complete boundary/error audit remains. |
+| Term comparison and manipulation | Partial | Term order, identity, `compare/3`, sort/keysort, functor/arg/univ, copy_term and term_variables. Complete variable-order and cyclic-term audit remains. |
+| Numeric types and division | Partial | Checked bounded integers, finite binary64 floats, mixed arithmetic/comparison, all division variants, type-sensitive `is/2`, formal errors and processor limits. Complete numeric audit remains. |
+| Other arithmetic (clause 9) | Partial | Unary signs, abs/sign, float conversion, rounding/parts, min/max, powers, bitwise operators, shifts and transcendental functions. Function-specific domain, rounding and error audit remains. |
+| Dynamic database and procedure properties | Partial | Dynamic declarations, asserta/assertz, retract, abolish, clause/current_predicate, static protection and logical update view. Complete directive, inspection and error audit remains. |
+| All-solutions predicates | Partial | findall/bagof/setof, existential variables, grouping, fresh answers and persistent database/stream side effects. Exhaustive scoping and ordering audit remains. |
+| Streams and character/byte I/O | Partial | Standard/current streams, open/close, aliases, properties, saved positions, flush, character/code/byte get/peek/put, EOF states and actions. Fixed and generated cursor-model regressions cover source and serialized execution. Full clause/error-precedence audit remains. |
+| Term I/O | Partial | read/read_term, writeq/write_canonical/write_term, variables/variable_names/singletons and quoted/ignore_ops/numbervars options. Runtime reader flags/operators, stream effects and generated round trips are tested. write/1–2 now share the standard renderer in both engines. Full lexical and normative error audits remain. |
+| Atom/number conversion | Partial | Atom concatenation/splitting, sub_atom, atom/number codes/chars, char_code and atom_length. Character conversion predicates and source/stream reader integration are implemented; complete lexical audit remains. |
+| Processor flags and directives | Partial | Current/set flags, operators, initialization and declaration validation. char_conversion now controls source/stream term reading; debug still lacks complete behavior; multifile/discontiguous need loading semantics audit. |
 | Modules and DCGs | Future separate targets | No Part 2 or TS Part 3 claim. |
 
 ## Numeric choices in the first milestone
 
 - Integers are bounded to `[-2^60, 2^60-1]`; every integer intermediate is
-  checked. This bound must eventually be exposed through the standard flags.
+  checked. The standard bounded/min_integer/max_integer flags expose this range.
 - Floats are finite IEEE-754 binary64, using platform floating-point
   operations. NaN/infinity and overflow are errors. Nonzero multiplication
   or division that rounds to zero is an underflow error. Subnormal finite
@@ -114,17 +115,20 @@ that intentionally need integer division must use `//`. Integer register
    compiled-file execution. Generated finite control trees are compared with
    an independent answer-sequence model; this is testing, not a formal proof.
    These control instructions currently use the reference engine. Predicate
-   cut boundaries were also corrected in both engines. Full token/operator
-   syntax and standard directives remain. Variable goals and `call/1-8` now
+   cut boundaries were also corrected in both engines. Full syntax/directive
+   audits remain. Variable goals and `call/1-8` now
    lower through `MetaCall`; reusable control templates avoid code growth for
    repeated calls with the same control shape and different values. `catch/3`
    and `throw/1` preserve exception graphs while restoring entry bindings.
    Handler frames are included in choice-point snapshots, so a handler is
    inactive after a successful return and restored when its goal is retried.
    Exception matching restores entry bindings before trying the catcher.
-   Complete ISO error conversion and error-precedence validation remain.
-3. **Core library:** term operations/order, all-solutions, dynamic database,
-   flags, atom/number conversion, and stream I/O.
+   Complete ISO error coverage and error-precedence validation remain.
+3. **Core library (in progress):** term operations/order, all-solutions,
+   dynamic database, flags, atom/number conversion and character/byte stream
+   I/O now have implementations and focused regressions. Term reading/writing
+   options and character conversion now have focused and generated tests. The
+   requirement evidence below records the current stream milestone.
 4. **Conformance audit:** expand this inventory to every normative clause;
    record implementation-defined behavior, run independent ISO test material,
    preserve every discovered counterexample, and review all corrigenda.
@@ -151,10 +155,123 @@ Run `cargo test` for regressions. Run the release suites explicitly with:
 ```sh
 LAM_FUZZ_SEED=42 LAM_FUZZ_CASES=100000 cargo test --release \
   --test test_iso_control --test test_iso_meta --test test_iso_exceptions \
-  --test test_iso_foundation --test test_numeric_properties --test test_numeric_semantics
+  --test test_iso_foundation --test test_iso_terms --test test_iso_errors \
+  --test test_iso_library --test test_iso_database --test test_iso_syntax \
+  --test test_iso_streams --test test_iso_term_io --test test_iso_char_conversion --test test_numeric_properties --test test_numeric_semantics
 ```
 
 Only claim a completed milestone after its checks pass. Do not label this
 frontend “ISO compliant” until the full core audit and missing implementation
 work are complete. `?-` batch queries and automatic `main/0` entry are host
 conventions; they are not substitutes for standard Prolog directives.
+
+## Stream requirement evidence
+
+`tests/test_iso_streams.rs` executes every program directly from `.pl` and
+again from serialized `.lam`, checking instruction round trips as well.
+This is an implementation checklist, not a claim that every normative
+subclause or permitted error ordering has been verified.
+
+| Requirement | Evidence |
+|---|---|
+| Current/default streams, aliases and selection | `standard_streams_and_properties_do_not_consume_input`, `open_alias_current_selection_and_close_reset` |
+| File modes, flush and selected output | `write_append_flush_and_current_output_routing` |
+| UTF-8 character/code I/O and nonconsuming peek | `utf8_peeking_positions_and_eof_states`, `malformed_utf8_is_a_catchable_representation_error` |
+| Binary bytes and text/binary permissions | `binary_bytes_and_mode_permissions` |
+| EOF at/past states, error/eof_code/reset actions | `utf8_peeking_positions_and_eof_states`, `eof_code_and_reset_options_allow_repeated_eof_reads`, `eof_reset_observes_data_appended_after_end` |
+| Position capture, stable tokens and restoration | `snapshots_reject_other_streams_and_closed_handles`, `property_types_stable_positions_and_close_validation` |
+| Effects persist across backtracking and answer collection | `input_consumption_survives_failed_unification_and_backtracking`, `all_solutions_share_stream_positions_and_selection`, `close_releases_alias_and_all_solutions_share_output_changes` |
+| Validate arguments before destructive operations or consumption | `invalid_open_arguments_do_not_truncate_or_replace_aliases`, `invalid_units_do_not_consume_or_write_data`, `property_types_stable_positions_and_close_validation` |
+| Stream existence, shape and direction errors | `permission_missing_stream_and_nonseekable_errors` |
+| Interleaved operations agree with independent cursor model | `generated_stream_sequences_match_cursor_model` |
+
+The generated test runs 16 sequences of 128 operations by default, each in
+both execution paths. `LAM_FUZZ_SEED` selects a reproducible seed and
+`LAM_STREAM_CASES` sets the sequence count. It exercises reading, peeking,
+saving/restoring positions, EOF inspection and consumption despite failed
+unification. These finite tests provide evidence, not a correctness proof.
+
+Current implementation choices: text streams decode UTF-8 scalar values;
+binary streams use bytes 0–255. Handles and saved positions are opaque
+implementation terms. Standard streams cannot be closed; closing a selected
+file resets selection to the corresponding standard stream. Open defaults
+are text, reposition(false), eof_action(error). Stream state is shared by
+answer collectors and is not rolled back. Saved-position entries are reused
+at the same byte offset and released on close. Stream property enumeration
+does not read from stdin or pipes. OS failures without a more specific mapping
+raise a catchable system_error with OS context.
+
+Supplemental implementation references: [GNU Prolog streams](https://www.gprolog.org/manual/html_node/gprolog034.html),
+[character I/O](https://www.gprolog.org/manual/html_node/gprolog036.html) and
+[byte I/O](https://www.gprolog.org/manual/html_node/gprolog037.html).
+Their extensions are not adopted as normative requirements.
+
+Next requirement group: a systematic audit of flags/directives, lexical
+edge cases, errors, arithmetic boundaries and cyclic terms. Independent ISO
+conformance material and a complete published-clause/corrigenda mapping are
+still needed before a full compliance claim.
+
+## Term I/O requirement evidence
+
+`tests/test_iso_term_io.rs` runs source and serialized execution for:
+
+| Requirement | Evidence |
+|---|---|
+| read/1–2 and read_term/2–3, selected and explicit streams | `current_stream_and_answer_collectors_share_term_reads`, `read_terms_layout_comments_quotes_numbers_and_eof` |
+| variables, variable_names, singletons; order, sharing, anonymous freshness | `read_options_preserve_variable_identity_order_and_anonymous_freshness` |
+| Current operator table and double_quotes setting | `runtime_operators_and_double_quote_flags_control_reading` |
+| Full-stop boundaries, comments, quotes, escapes and character constants | `read_terms_layout_comments_quotes_numbers_and_eof`, `read_quoted_delimiters_numeric_escapes_and_character_constants` |
+| EOF term/options, syntax errors and recovery | `eof_read_options_are_empty_and_eof_code_repeats`, `syntax_errors_are_catchable_and_reader_resumes_at_next_term` |
+| Consumption on failure and binding rollback | `read_failure_consumes_term_but_invalid_options_do_not`, `failed_read_option_unification_rolls_back_bindings_but_not_input` |
+| writeq/1–2, write_canonical/1–2, write_term/2–3 and boolean options | `writing_options_and_numbered_variables`, `explicit_default_write_options_and_current_stream` |
+| Operator precedence, quoted atoms, lists, numeric types, shared variables | `writers_round_trip_operators_quoting_lists_numbers_and_sharing`, `runtime_operator_fixities_and_shared_variables_round_trip`, `quoted_empty_list_functor_is_distinct_from_list_syntax` |
+| Invalid options and stream permissions before I/O | `write_options_are_validated_before_output`, `term_io_enforces_stream_direction_and_text_type` |
+| Cyclic output terminates without partial output | `cyclic_output_fails_before_writing` |
+| Generated ground-term round trips in quoted and canonical notation | `generated_ground_terms_round_trip_with_and_without_operator_notation` |
+
+The generated test covers 128 terms by default. Set `LAM_TERM_CASES` and
+`LAM_FUZZ_SEED` for larger reproducible runs. It compares original and
+read-back term identity; shared-variable regressions check identity and
+nonidentity separately. This tests agreement of this reader and writer,
+not independent conformance of either to every syntax requirement.
+
+The new writer renders a complete term before writing. Cycles raise
+representation_error(cyclic_term); recursive rendering beyond 256 levels
+raises resource_error(finite_memory). These are explicit implementation
+policies pending the cyclic-term/resource audit. Term reading currently
+uses the existing parser, with its remaining lexical limitations, and applies
+character conversion before tokenization. write/1–2 share the write_term
+renderer with numbervars(true), including in the heap engine. Full published
+clause and error-precedence review is still outstanding.
+
+Supplemental reference: [GNU Prolog term I/O](https://www.gprolog.org/manual/html_node/gprolog038.html).
+Only the standard read options and three standard boolean write options
+are implemented here; GNU-specific options are not treated as ISO requirements.
+
+## Character conversion and writer alignment evidence
+
+`tests/test_iso_char_conversion.rs` covers nonidentity mapping enumeration,
+replacement/removal, query snapshots across mutations, persistence across
+failure/exceptions/answer collection, argument errors, flag on/off behavior,
+quoted-text and character-code preservation, unchanged raw get_char input,
+Unicode lookahead, converted layout/comments/full stops, and source directives
+that affect later source text. Generated conversion tables are checked against
+an independent single-pass character model. Conversion is not recursive:
+with a→b and b→c, an input a becomes b. Enumeration snapshots preserve the
+mapping visible at entry even if mappings are changed before redo.
+
+Source and stream reading share a scanner. The source loader retains its
+existing extension accepting adjacent clauses without layout after a full
+stop (e.g. `p(a).p(b).`); stream read/read_term require a lexical full stop.
+Strict source syntax and the complete lexical/corrigenda audit remain open.
+
+The term-I/O suite also checks write/1–2 defaults, runtime operators, cycle
+errors before output, current/explicit streams and agreement between heap
+and reference execution. Heap-supported programs retain heap execution;
+output structures are converted to ordinary terms for the common renderer.
+This adds allocation when writing compound heap terms; solver instructions
+are unchanged. No performance equivalence is claimed without benchmarking.
+
+Supplemental references: [WG17-hosted character-conversion discussion](https://www.complang.tuwien.ac.at/ulrich/iso-prolog/pllib-2012-06-07.htm)
+and [GNU term I/O](https://www.gprolog.org/manual/html_node/gprolog038.html).
+The complete normative clause audit remains necessary.

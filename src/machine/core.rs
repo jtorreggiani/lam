@@ -110,11 +110,14 @@ pub struct Machine {
     pub(crate) call_cache: Vec<Option<CallSlot>>,
     /// Bumped whenever the predicate table changes; invalidates `call_cache`.
     pub(crate) call_gen: u64,
-    /// Compiled Prolog control skeletons, independent of runtime leaf values.
+    /// Non-backtrackable I/O state shared with Prolog answer collectors.
+    pub(crate) prolog_streams: Rc<std::cell::RefCell<crate::prolog::streams::Streams>>,
+    pub(crate) prolog_char_conversion: std::collections::BTreeMap<char, char>,
     pub(crate) prolog_flags: std::collections::BTreeMap<String,Term>,
     pub(crate) prolog_operators: crate::prolog::operators::Operators,
     pub(crate) clause_sources: HashMap<usize,(Term,Term)>,
     pub(crate) dynamic_predicates: std::collections::HashSet<String>,
+    /// Compiled Prolog control skeletons, independent of runtime leaf values.
     pub(crate) meta_templates: HashMap<String, usize>,
     /// Recycled choice-point boxes. `clone_from` into a pooled box reuses
     /// its vector capacities, so steady-state choice point creation does not
@@ -173,6 +176,8 @@ impl Machine {
             meta_templates: HashMap::new(),
             clause_sources: HashMap::new(),
             prolog_flags: crate::prolog::config::defaults(),
+            prolog_char_conversion: Default::default(),
+            prolog_streams: Rc::new(std::cell::RefCell::new(Default::default())),
             prolog_operators: Default::default(),
             dynamic_predicates: std::collections::HashSet::new(),
             cp_pool: Vec::new(),

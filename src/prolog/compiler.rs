@@ -144,7 +144,7 @@ pub(crate) fn call_target(name: &str, arity: usize) -> String {
 fn user_call_target(goal: &Term) -> Option<String> {
     match goal {
         Term::Atom(s) if s == "true" || s == "fail" || s == "false" || s == "!" || s == "repeat" => None,
-        Term::Atom(s) if is_builtin(s, 0) => None,
+        Term::Atom(s) if is_builtin(s, 0) || crate::prolog::library::supported(s, 0) => None,
         Term::Atom(s) => Some(mangle(s, 0)),
         Term::Compound(f, args) => {
             if crate::prolog::library::supported(f,args.len()) || ((f == "call" && (1..=8).contains(&args.len())) || (f == "catch" && args.len() == 3) || (f == "throw" && args.len() == 1)) || is_builtin(f, args.len()) || CmpOp::from_symbol(f).is_some() || matches!(f.as_str(), "is" | "," | ";" | "->" | "\\+") {
@@ -246,6 +246,9 @@ fn compile_scoped_goal(
         Term::Compound(f, args) if f == "\\+" && args.len() == 1 => {
             // Negation is an opaque condition with inverted outcomes.
             compile_condition(block, vars, &args[0], &Term::Atom("fail".into()), &Term::Atom("true".into()), cut_scope)?;
+        },
+        Term::Atom(s) if crate::prolog::library::supported(s, 0) => {
+            block.push(Instruction::MetaCall { args: vec![to_machine_term(goal, vars)].into() });
         },
         // Zero-arity goal: builtin or user predicate.
         Term::Atom(s) => block.push(Instruction::Call { predicate: call_target(s, 0) }),

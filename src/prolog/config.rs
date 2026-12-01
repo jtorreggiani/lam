@@ -28,7 +28,10 @@ pub(crate) fn defaults() -> BTreeMap<String, Term> {
 pub(crate) fn supported(n: &str, a: usize) -> bool {
     match n {
         "op" | "current_op" => a == 3,
-        "current_prolog_flag" | "set_prolog_flag" => a == 2,
+        "current_prolog_flag"
+        | "set_prolog_flag"
+        | "char_conversion"
+        | "current_char_conversion" => a == 2,
         "initialization" | "multifile" | "discontiguous" => a == 1,
         _ => false,
     }
@@ -54,6 +57,49 @@ impl Machine {
     pub(crate) fn config_library(&mut self, name: &str, args: &[Term]) -> Result<()> {
         let a: Vec<_> = args.iter().map(|a| self.uf.resolve(a)).collect();
         match name {
+            "char_conversion" | "current_char_conversion" => {
+                fn character(t: &Term, allow_var: bool) -> Result<Option<char>> {
+                    if matches!(t, Term::Var(_)) {
+                        return if allow_var {
+                            Ok(None)
+                        } else {
+                            Err(instantiation())
+                        };
+                    }
+                    if let Term::Str(s) = t {
+                        let mut chars = s.chars();
+                        if let (Some(c), None) = (chars.next(), chars.next()) {
+                            return Ok(Some(c));
+                        }
+                    }
+                    Err(type_error("character", t))
+                }
+                let query = name == "current_char_conversion";
+                let from = character(&a[0], query)?;
+                let to = character(&a[1], query)?;
+                if !query {
+                    let (from, to) = (from.unwrap(), to.unwrap());
+                    if from == to {
+                        self.prolog_char_conversion.remove(&from);
+                    } else {
+                        self.prolog_char_conversion.insert(from, to);
+                    }
+                    return Ok(());
+                }
+                // Materialize a snapshot: later mutations cannot alter redo answers.
+                let rows = self
+                    .prolog_char_conversion
+                    .iter()
+                    .filter(|(f, t)| from.is_none_or(|c| c == **f) && to.is_none_or(|c| c == **t))
+                    .map(|(f, t)| {
+                        vec![
+                            (args[0].clone(), Term::str(f.to_string())),
+                            (args[1].clone(), Term::str(t.to_string())),
+                        ]
+                    })
+                    .collect();
+                self.alternatives(rows)
+            }
             "initialization" => self.invoke_prolog(vec![args[0].clone()]),
             "multifile" | "discontiguous" => self.validate_declaration(&a[0]),
             "current_prolog_flag" => {

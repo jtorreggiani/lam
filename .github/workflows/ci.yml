@@ -36,12 +36,14 @@ jobs:
       - name: Run tests
         run: cargo test --verbose
 
-      # Release arithmetic must preserve the same checked semantics.
-      - name: Numeric properties and regressions (release)
+      # Release builds must preserve the same Prolog and numeric semantics.
+      - name: ISO and numeric regressions (release)
         env:
           LAM_FUZZ_SEED: "20261201"
           LAM_FUZZ_CASES: "10000"
-        run: cargo test --release --test test_iso_control --test test_iso_meta --test test_iso_exceptions --test test_iso_foundation --test test_numeric_properties --test test_numeric_semantics
+          LAM_STREAM_CASES: "64"
+          LAM_TERM_CASES: "512"
+        run: cargo test --release --test test_iso_control --test test_iso_meta --test test_iso_exceptions --test test_iso_foundation --test test_iso_terms --test test_iso_errors --test test_iso_library --test test_iso_database --test test_iso_syntax --test test_iso_streams --test test_iso_term_io --test test_iso_char_conversion --test test_numeric_properties --test test_numeric_semantics
 
       # 5. Install cargo-tarpaulin.
       # - name: Install cargo-tarpaulin

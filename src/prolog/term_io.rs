@@ -1,0 +1,519 @@
+//! Stream term I/O. Reader settings are sampled at each call; I/O effects
+//! persist on failure, while newly read variables use the ordinary binding trail.
+use super::{
+    ast,
+    library::{domain_error, error, instantiation, list},
+};
+use crate::machine::{core::Machine, error_handling::MachineError, term::Term};
+use std::collections::HashMap;
+type Result<T> = std::result::Result<T, MachineError>;
+pub(crate) fn supported(name: &str, arity: usize) -> bool {
+    match name {
+        "read" | "writeq" | "write_canonical" => arity == 1 || arity == 2,
+        "write" => arity == 2,
+        "read_term" | "write_term" => arity == 2 || arity == 3,
+        _ => false,
+    }
+}
+fn syntax(message: impl Into<String>) -> MachineError {
+    error(Term::compound(
+        "syntax_error",
+        vec![Term::str(message.into())],
+    ))
+}
+fn graphic(c: char) -> bool {
+    "#$&*+-./:<=>?@^~\\".contains(c)
+}
+#[derive(Default, Clone, Copy)]
+struct WriteOptions {
+    quoted: bool,
+    ignore_ops: bool,
+    numbervars: bool,
+}
+#[derive(Default)]
+struct Variables {
+    names: HashMap<String, usize>,
+    entries: Vec<(String, Term, usize)>,
+}
+impl Variables {
+    fn convert(&mut self, m: &mut Machine, ast: ast::Term) -> Term {
+        match ast {
+            ast::Term::Var(name) => {
+                if name != "_" {
+                    if let Some(&i) = self.names.get(&name) {
+                        self.entries[i].2 += 1;
+                        return self.entries[i].1.clone();
+                    }
+                }
+                let variable = Term::Var(m.next_var);
+                m.next_var += 1;
+                if name != "_" {
+                    self.names.insert(name.clone(), self.entries.len());
+                }
+                self.entries.push((name, variable.clone(), 1));
+                variable
+            }
+            ast::Term::Atom(a) => Term::str(a),
+            ast::Term::Number(n) => Term::Const(n),
+            ast::Term::Float(n) => Term::Float(n),
+            ast::Term::Compound(f, a) => Term::compound(
+                f,
+                a.into_iter()
+                    .map(|t| self.convert(m, t))
+                    .collect::<Vec<_>>(),
+            ),
+        }
+    }
+}
+impl Machine {
+    pub(crate) fn term_io_library(&mut self, name: &str, args: &[Term]) -> Result<()> {
+        let reading = name.starts_with("read");
+        let has_options = name.ends_with("_term");
+        let explicit = args.len() == if has_options { 3 } else { 2 };
+        let term = &args[usize::from(explicit)];
+        let mut read_options = Vec::new();
+        let mut write_options = WriteOptions {
+            quoted: name == "writeq" || name == "write_canonical",
+            ignore_ops: name == "write_canonical",
+            numbervars: name == "writeq" || name == "write",
+        };
+        // Validate the entire option list before consuming or emitting data.
+        if has_options {
+            let kind = if reading {
+                "read_option"
+            } else {
+                "write_option"
+            };
+            for option in self.prolog_list(args.last().unwrap())? {
+                let option = self.uf.resolve(&option);
+                if matches!(option, Term::Var(_)) {
+                    return Err(instantiation());
+                }
+                let Term::Compound(f, a) = &option else {
+                    return Err(domain_error(kind, &option));
+                };
+                if a.len() != 1 {
+                    return Err(domain_error(kind, &option));
+                }
+                if reading {
+                    if !matches!(f.as_ref(), "variables" | "variable_names" | "singletons") {
+                        return Err(domain_error(kind, &option));
+                    }
+                    read_options.push((f.to_string(), a[0].clone()));
+                } else {
+                    let value = self.uf.resolve(&a[0]);
+                    let flag = match &value {
+                        Term::Str(s) if s.as_ref() == "true" => true,
+                        Term::Str(s) if s.as_ref() == "false" => false,
+                        _ => return Err(domain_error(kind, &option)),
+                    };
+                    match f.as_ref() {
+                        "quoted" => write_options.quoted = flag,
+                        "ignore_ops" => write_options.ignore_ops = flag,
+                        "numbervars" => write_options.numbervars = flag,
+                        _ => return Err(domain_error(kind, &option)),
+                    }
+                }
+            }
+        }
+        let stream = self.term_io_stream(if explicit { Some(&args[0]) } else { None }, reading)?;
+        if !reading {
+            // Detect cycles before recursive rendering and before any output.
+            if !self.term_acyclic(term) {
+                return Err(error(Term::compound(
+                    "representation_error",
+                    vec![Term::str("cyclic_term")],
+                )));
+            }
+            let text = Writer {
+                resolve: |t: &Term| self.uf.resolve(t),
+                operators: &self.prolog_operators,
+            }
+            .render_term(term, write_options, 1200, 0)?;
+            return self.write_stream_text(&stream, &text);
+        }
+        let text = self.read_term_text(&stream)?;
+        let mut variables = Variables::default();
+        let value = if let Some(text) = text {
+            let quotes = match self.prolog_flags.get("double_quotes") {
+                Some(Term::Str(s)) => s.as_ref(),
+                _ => "codes",
+            };
+            let ast = super::parser::parse_term_in_context(&text, &self.prolog_operators, quotes)
+                .map_err(|e| syntax(format!("{e:?}")))?;
+            variables.convert(self, ast)
+        } else {
+            Term::str("end_of_file")
+        };
+        self.unify(term, &value)?;
+        for (name, target) in read_options {
+            let items = variables.entries.iter().filter_map(|(n, v, count)| {
+                if name == "variables" {
+                    Some(v.clone())
+                } else if n != "_" && (name != "singletons" || *count == 1) {
+                    Some(Term::compound("=", vec![Term::str(n.as_str()), v.clone()]))
+                } else {
+                    None
+                }
+            });
+            self.unify(&target, &list(items))?;
+        }
+        Ok(())
+    }
+    fn read_term_text(&self, stream: &Term) -> Result<Option<String>> {
+        let enabled = matches!(self.prolog_flags.get("char_conversion"), Some(Term::Str(s)) if s.as_ref()=="on");
+        scan_term(
+            |mode| self.term_reader_char(stream, mode),
+            false,
+            if enabled {
+                Some(&self.prolog_char_conversion)
+            } else {
+                None
+            },
+        )
+    }
+}
+
+/// Heap terms have already been dereferenced; use the same standard formatter.
+pub(crate) fn write_heap_term(
+    term: &Term,
+    operators: &super::operators::Operators,
+) -> Result<String> {
+    Writer {
+        resolve: |t: &Term| t.clone(),
+        operators,
+    }
+    .render_term(
+        term,
+        WriteOptions {
+            numbervars: true,
+            ..Default::default()
+        },
+        1200,
+        0,
+    )
+}
+struct Writer<'a, F> {
+    resolve: F,
+    operators: &'a super::operators::Operators,
+}
+impl<F: Fn(&Term) -> Term> Writer<'_, F> {
+    fn render_term(
+        &self,
+        term: &Term,
+        options: WriteOptions,
+        context: u16,
+        depth: usize,
+    ) -> Result<String> {
+        if depth > 256 {
+            return Err(error(Term::compound(
+                "resource_error",
+                vec![Term::str("finite_memory")],
+            )));
+        }
+        let value = (self.resolve)(term);
+        let atom = |name: &str| {
+            let plain = name == "[]"
+                || name == "!"
+                || (name.chars().next().is_some_and(|c| c.is_ascii_lowercase())
+                    && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'));
+            if options.quoted && !plain {
+                super::strings::quote(name, '\'')
+            } else {
+                name.to_string()
+            }
+        };
+        match value {
+            Term::Var(id) => Ok(format!("_G{id}")),
+            Term::Str(s) => {
+                let text = atom(&s);
+                if options.quoted
+                    && !options.ignore_ops
+                    && self.operators.0.contains_key(s.as_ref())
+                {
+                    Ok(format!("({text})"))
+                } else {
+                    Ok(text)
+                }
+            }
+            Term::Const(n) => Ok(if n < 0 && context < 200 {
+                format!("({n})")
+            } else {
+                n.to_string()
+            }),
+            Term::Float(n) => {
+                let text = n.to_string();
+                Ok(if n.value() < 0.0 && context < 200 {
+                    format!("({text})")
+                } else {
+                    text
+                })
+            }
+            Term::Compound(f, args) => {
+                if options.numbervars && f.as_ref() == "$VAR" && args.len() == 1 {
+                    if let Term::Const(n) = (self.resolve)(&args[0]) {
+                        if n >= 0 {
+                            return Ok(format!(
+                                "{}{}",
+                                char::from(b'A' + (n % 26) as u8),
+                                if n < 26 {
+                                    String::new()
+                                } else {
+                                    (n / 26).to_string()
+                                }
+                            ));
+                        }
+                    }
+                }
+                if !options.ignore_ops && f.as_ref() == "." && args.len() == 2 {
+                    let mut items = Vec::new();
+                    let mut tail = term.clone();
+                    loop {
+                        match (self.resolve)(&tail) {
+                            Term::Compound(f, a) if f.as_ref() == "." && a.len() == 2 => {
+                                items.push(self.render_term(&a[0], options, 999, depth + 1)?);
+                                tail = a[1].clone();
+                            }
+                            Term::Str(s) if s.as_ref() == "[]" => {
+                                return Ok(format!("[{}]", items.join(", ")))
+                            }
+                            _ => {
+                                return Ok(format!(
+                                    "[{}|{}]",
+                                    items.join(", "),
+                                    self.render_term(&tail, options, 999, depth + 1)?
+                                ))
+                            }
+                        }
+                    }
+                }
+                // Keep unary minus applied to a number in functional notation:
+                // the reader folds prefix-minus numeric literals into numbers.
+                let minus_number = f.as_ref() == "-"
+                    && args.len() == 1
+                    && matches!((self.resolve)(&args[0]), Term::Const(_) | Term::Float(_));
+                if !options.ignore_ops && !minus_number {
+                    if let Some((p, s)) = self.operators.0.get(f.as_ref()).and_then(|ops| {
+                        ops.iter().find(|(_, s)| {
+                            if args.len() == 1 {
+                                s.len() == 2
+                            } else {
+                                args.len() == 2 && s.len() == 3
+                            }
+                        })
+                    }) {
+                        let name = if f.as_ref() == "," {
+                            ",".into()
+                        } else {
+                            atom(&f)
+                        };
+                        let text = if s.starts_with('f') {
+                            format!(
+                                "{name} {}",
+                                self.render_term(
+                                    &args[0],
+                                    options,
+                                    if s == "fx" { p - 1 } else { *p },
+                                    depth + 1
+                                )?
+                            )
+                        } else if s.ends_with('f') {
+                            format!(
+                                "{} {name}",
+                                self.render_term(
+                                    &args[0],
+                                    options,
+                                    if s == "xf" { p - 1 } else { *p },
+                                    depth + 1
+                                )?
+                            )
+                        } else {
+                            let left = self.render_term(
+                                &args[0],
+                                options,
+                                if s.starts_with('x') { p - 1 } else { *p },
+                                depth + 1,
+                            )?;
+                            let right = self.render_term(
+                                &args[1],
+                                options,
+                                if s.ends_with('x') { p - 1 } else { *p },
+                                depth + 1,
+                            )?;
+                            if name == "-"
+                                && left.chars().last().is_some_and(|c| !graphic(c))
+                                && right.chars().next().is_some_and(|c| !graphic(c))
+                            {
+                                format!("{left}-{right}")
+                            } else {
+                                format!("{left} {name} {right}")
+                            }
+                        };
+                        return Ok(if *p > context {
+                            format!("({text})")
+                        } else {
+                            text
+                        });
+                    }
+                }
+                let values = args
+                    .iter()
+                    .map(|t| self.render_term(t, options, 999, depth + 1))
+                    .collect::<Result<Vec<_>>>()?;
+                let functor = if options.quoted && f.as_ref() == "[]" {
+                    super::strings::quote(&f, '\'')
+                } else {
+                    atom(&f)
+                };
+                Ok(format!("{}({})", functor, values.join(", ")))
+            }
+            other => Err(domain_error("prolog_term", &other)),
+        }
+    }
+}
+
+/// Shared source/stream scanner. Mode 0 consumes, 1 peeks, 2 peeks one ahead.
+pub(crate) fn scan_term<F: FnMut(usize) -> Result<Option<char>>>(
+    read: F,
+    source_layout_extension: bool,
+    conversion: Option<&std::collections::BTreeMap<char, char>>,
+) -> Result<Option<String>> {
+    TermReader {
+        read,
+        conversion,
+        source_layout_extension,
+    }
+    .read_term_text()
+}
+struct TermReader<'a, F> {
+    read: F,
+    source_layout_extension: bool,
+    conversion: Option<&'a std::collections::BTreeMap<char, char>>,
+}
+impl<F: FnMut(usize) -> Result<Option<char>>> TermReader<'_, F> {
+    fn raw(&mut self, mode: usize) -> Result<Option<char>> {
+        (self.read)(mode)
+    }
+    fn converted(&mut self, mode: usize) -> Result<Option<char>> {
+        Ok(self.raw(mode)?.map(|c| {
+            self.conversion
+                .and_then(|m| m.get(&c))
+                .copied()
+                .unwrap_or(c)
+        }))
+    }
+    fn required_char(&mut self) -> Result<char> {
+        self.raw(0)?.ok_or_else(|| syntax("unexpected_end_of_file"))
+    }
+    // Consume the remainder of an escape without interpreting it. In particular,
+    // the terminator of a numeric escape must not escape the closing quote.
+    fn read_escape_text(&mut self, text: &mut String) -> Result<()> {
+        let c = self.required_char()?;
+        text.push(c);
+        if c == 'x' || matches!(c, '0'..='7') {
+            loop {
+                let c = self.required_char()?;
+                text.push(c);
+                if c == '\\' {
+                    break;
+                }
+            }
+        }
+        Ok(())
+    }
+    fn read_term_text(&mut self) -> Result<Option<String>> {
+        let mut text = String::new();
+        let mut previous_graphic = false;
+        loop {
+            let Some(c) = self.converted(0)? else {
+                return if text.trim().is_empty() {
+                    Ok(None)
+                } else {
+                    Err(syntax("unexpected_end_of_file"))
+                };
+            };
+            if c == '%' {
+                loop {
+                    match self.converted(0)? {
+                        Some('\n') => break,
+                        Some(_) => {}
+                        None => {
+                            return if text.trim().is_empty() {
+                                Ok(None)
+                            } else {
+                                Err(syntax("unexpected_end_of_file"))
+                            }
+                        }
+                    }
+                }
+                text.push(' ');
+                previous_graphic = false;
+                continue;
+            }
+            if c == '/' && self.converted(1)? == Some('*') {
+                self.required_char()?;
+                let mut star = false;
+                loop {
+                    let c = self
+                        .converted(0)?
+                        .ok_or_else(|| syntax("unexpected_end_of_file"))?;
+                    if star && c == '/' {
+                        break;
+                    }
+                    star = c == '*';
+                }
+                text.push(' ');
+                previous_graphic = false;
+                continue;
+            }
+            if c == '\'' || c == '"' {
+                let char_code = c == '\''
+                    && text.ends_with('0')
+                    && text
+                        .chars()
+                        .rev()
+                        .nth(1)
+                        .is_none_or(|c| !c.is_alphanumeric() && c != '_');
+                text.push(c);
+                if char_code {
+                    let c = self.required_char()?;
+                    text.push(c);
+                    if c == '\\' {
+                        self.read_escape_text(&mut text)?;
+                    }
+                } else {
+                    loop {
+                        let next = self.required_char()?;
+                        text.push(next);
+                        if next == '\\' {
+                            self.read_escape_text(&mut text)?;
+                        } else if next == c {
+                            if self.raw(1)? == Some(c) {
+                                text.push(self.required_char()?);
+                            } else {
+                                break;
+                            }
+                        }
+                    }
+                }
+                previous_graphic = false;
+                continue;
+            }
+            if c == '.' && !previous_graphic {
+                let next = self.converted(1)?;
+                if (self.source_layout_extension
+                    && next.is_some_and(|c| !c.is_ascii_digit() && !graphic(c)))
+                    || next.is_none_or(|c| c.is_whitespace() || c == '%')
+                    || (next == Some('/') && self.converted(2)? == Some('*'))
+                {
+                    if text.trim().is_empty() {
+                        return Err(syntax("empty_term"));
+                    }
+                    return Ok(Some(text));
+                }
+            }
+            previous_graphic = graphic(c);
+            text.push(c);
+        }
+    }
+}

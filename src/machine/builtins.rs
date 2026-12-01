@@ -163,26 +163,16 @@ impl Machine {
         Ok(())
     }
 
-    /// Built–in predicate: writes a term from register 0.
-    /// **Changed:** If the term is a compound with functor "-" and two arguments,
-    /// print it in the format "arg0-arg1".
+    /// Standard term writer, also used by raw LAM builtin calls.
     pub fn builtin_write(&mut self) -> Result<(), MachineError> {
-        if let Some(Some(term)) = self.registers.get(0) {
-            // Deep-resolve so variables nested inside compound terms (e.g.
-            // list elements) print as their bound values.
-            let term = term.clone();
-            let resolved = self.uf.resolve_deep(&term);
-            print!("{}", Self::format_prolog_term(&resolved));
-            use std::io::{self, Write};
-            io::stdout().flush().unwrap();
-        }
-        Ok(())
+        let term = self.registers.first().and_then(Option::as_ref)
+            .ok_or(MachineError::UninitializedRegister(0))?.clone();
+        self.term_io_library("write", &[term])
     }
 
     /// Built–in predicate: outputs a newline.
     pub fn builtin_nl(&mut self) -> Result<(), MachineError> {
-        println!();
-        Ok(())
+        self.write_current_text("\n")
     }
 
     /// Built–in predicate for equality (unification).
