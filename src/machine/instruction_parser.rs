@@ -1,5 +1,5 @@
 use crate::machine::instruction::{CmpOp, Instruction};
-use crate::machine::arithmetic::parse_expression;
+use crate::machine::arithmetic::{parse_expression, checked_integer};
 use crate::machine::term::Term;
 
 /// Parse an input string (from a file) containing one LAM instruction per line.
@@ -40,9 +40,9 @@ pub fn parse_instructions(input: &str) -> Result<Vec<Instruction>, String> {
                 }
                 let register = parse_register(params[0])?;
                 let value = params[1]
-                    .parse::<i32>()
+                    .parse::<i64>()
                     .map_err(|e| format!("Line {}: failed to parse integer in PUT_CONST: {}", line_num + 1, e))?;
-                Instruction::PutConst { register, value }
+                Instruction::PutConst { register, value: checked_integer(value).map_err(|e| e.to_string())? }
             }
             "PUT_VAR" => {
                 if params.len() != 3 {
@@ -69,9 +69,9 @@ pub fn parse_instructions(input: &str) -> Result<Vec<Instruction>, String> {
                 }
                 let register = parse_register(params[0])?;
                 let value = params[1]
-                    .parse::<i32>()
+                    .parse::<i64>()
                     .map_err(|e| format!("Line {}: failed to parse integer in GET_CONST: {}", line_num + 1, e))?;
-                Instruction::GetConst { register, value }
+                Instruction::GetConst { register, value: checked_integer(value).map_err(|e| e.to_string())? }
             }
             "GET_VAR" => {
                 if params.len() != 3 {
@@ -563,8 +563,10 @@ fn parse_term_literal(token: &str) -> Result<Term, String> {
         Ok(Term::Var(reg))
     } else if token.starts_with('"') && token.ends_with('"') && token.len() >= 2 {
         Ok(Term::Str(token[1..token.len() - 1].to_string().into()))
-    } else if let Ok(n) = token.parse::<i32>() {
-        Ok(Term::Const(n))
+    } else if let Ok(n) = token.parse::<i64>() {
+        Ok(Term::Const(checked_integer(n).map_err(|e| e.to_string())?))
+    } else if token.trim_start_matches('-').chars().next().is_some_and(|c| c.is_ascii_digit()) {
+        Err(format!("Invalid integer: {}", token))
     } else {
         // If the token is unquoted and contains spaces, produce an error.
         if token.contains(' ') {
@@ -646,8 +648,8 @@ fn parse_term_at(chars: &[char], pos: usize) -> Result<(Term, usize), String> {
             if digits == "-" {
                 return Err("Expected digits after '-'".to_string());
             }
-            let n = digits.parse::<i32>().map_err(|e| format!("Invalid integer: {}", e))?;
-            Ok((Term::Const(n), end))
+            let n = digits.parse::<i64>().map_err(|e| format!("Invalid integer: {}", e))?;
+            Ok((Term::Const(checked_integer(n).map_err(|e| e.to_string())?), end))
         },
         c if c.is_alphabetic() || c == '_' => {
             // Bare identifier: atom (Str) or compound functor.

@@ -39,8 +39,7 @@ fn main() -> Result<(), Box<dyn Error>> {
             // If a .lam file is provided, parse its instructions and run it.
             let content = fs::read_to_string(filename)
                 .unwrap_or_else(|e| panic!("Failed to read file '{}': {}", filename, e));
-            let instructions = parse_instructions(&content)
-                .unwrap_or_else(|e| panic!("Failed to parse LAM instructions: {}", e));
+            let instructions = parse_instructions(&content)?;
             println!("Executing LAM program from file '{}':", filename);
             let mut machine = Machine::new(10, instructions);
             machine.run().unwrap_or_else(|e| {
@@ -55,8 +54,7 @@ fn main() -> Result<(), Box<dyn Error>> {
             // For Prolog (.pl) files, compile them to LAM instructions.
             let program = fs::read_to_string(filename)
                 .unwrap_or_else(|e| panic!("Failed to read file '{}': {}", filename, e));
-            let (instructions, _pred_table) = compile_prolog(&program)
-                .unwrap_or_else(|e| panic!("Failed to compile Prolog program: {}", e));
+            let (instructions, _pred_table) = compile_prolog(&program)?;
 
             if execute_flag {
                 // Prefer the tagged-heap engine; fall back to the legacy

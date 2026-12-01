@@ -16,6 +16,7 @@
 //!   or walks term structure it already understands.
 
 use std::rc::Rc;
+use crate::machine::arithmetic::{binary, negate, checked_integer};
 
 use crate::machine::core::{BuiltinPredicate, Machine};
 use crate::machine::error_handling::MachineError;
@@ -27,7 +28,7 @@ use crate::machine::term::Term;
 /// string matching and no term-tree walking.
 #[derive(Debug, Clone)]
 pub(crate) enum CExpr {
-    Const(i32),
+    Const(i64),
     /// Clause-relative variable offset.
     Var(usize),
     Add(Box<CExpr>, Box<CExpr>),
@@ -110,7 +111,7 @@ pub struct PredEntry {
 pub enum ClauseTag {
     Any,
     Str(Rc<str>),
-    Const(i32),
+    Const(i64),
     Struct(Rc<str>, usize),
 }
 
@@ -244,16 +245,16 @@ impl Machine {
 
 
     /// Evaluates a compiled arithmetic expression.
-    pub(crate) fn eval_cexpr(&self, e: &CExpr, fallback: &Term) -> Result<i32, MachineError> {
+    pub(crate) fn eval_cexpr(&self, e: &CExpr, fallback: &Term) -> Result<i64, MachineError> {
         match e {
-            CExpr::Const(n) => Ok(*n),
+            CExpr::Const(n) => checked_integer(*n),
             CExpr::Var(off) => {
                 let id = self.var_base + off;
                 match self.uf.binding(id) {
                     Some(bound) => {
                         let resolved = self.uf.resolve_ref(bound);
                         match resolved {
-                            Term::Const(n) => Ok(*n),
+                            Term::Const(n) => checked_integer(*n),
                             other => self.eval_arith_based(other, false),
                         }
                     },
@@ -261,26 +262,12 @@ impl Machine {
                         format!("Arguments are not sufficiently instantiated (unbound variable _G{})", id))),
                 }
             },
-            CExpr::Add(a, b) => Ok(self.eval_cexpr(a, fallback)?.wrapping_add(self.eval_cexpr(b, fallback)?)),
-            CExpr::Sub(a, b) => Ok(self.eval_cexpr(a, fallback)?.wrapping_sub(self.eval_cexpr(b, fallback)?)),
-            CExpr::Mul(a, b) => Ok(self.eval_cexpr(a, fallback)?.wrapping_mul(self.eval_cexpr(b, fallback)?)),
-            CExpr::Div(a, b) => {
-                let d = self.eval_cexpr(b, fallback)?;
-                if d == 0 {
-                    Err(MachineError::ArithmeticError("Division by zero".to_string()))
-                } else {
-                    Ok(self.eval_cexpr(a, fallback)? / d)
-                }
-            },
-            CExpr::Mod(a, b) => {
-                let d = self.eval_cexpr(b, fallback)?;
-                if d == 0 {
-                    Err(MachineError::ArithmeticError("Division by zero".to_string()))
-                } else {
-                    Ok(self.eval_cexpr(a, fallback)?.rem_euclid(d))
-                }
-            },
-            CExpr::Neg(a) => Ok(-self.eval_cexpr(a, fallback)?),
+            CExpr::Add(a, b) => binary("+", self.eval_cexpr(a, fallback)?, self.eval_cexpr(b, fallback)?),
+            CExpr::Sub(a, b) => binary("-", self.eval_cexpr(a, fallback)?, self.eval_cexpr(b, fallback)?),
+            CExpr::Mul(a, b) => binary("*", self.eval_cexpr(a, fallback)?, self.eval_cexpr(b, fallback)?),
+            CExpr::Div(a, b) => binary("/", self.eval_cexpr(a, fallback)?, self.eval_cexpr(b, fallback)?),
+            CExpr::Mod(a, b) => binary("mod", self.eval_cexpr(a, fallback)?, self.eval_cexpr(b, fallback)?),
+            CExpr::Neg(a) => negate(self.eval_cexpr(a, fallback)?),
             CExpr::Opaque => self.eval_arith_based(fallback, true),
         }
     }
@@ -289,9 +276,9 @@ impl Machine {
     /// offsets (as embedded in Compare/IsTerm instructions). `offsets` is
     /// true while walking instruction terms; once evaluation descends into a
     /// binding, variable ids are absolute runtime ids.
-    pub(crate) fn eval_arith_based(&self, term: &Term, offsets: bool) -> Result<i32, MachineError> {
+    pub(crate) fn eval_arith_based(&self, term: &Term, offsets: bool) -> Result<i64, MachineError> {
         match term {
-            Term::Const(n) => Ok(*n),
+            Term::Const(n) => checked_integer(*n),
             Term::Var(v) => {
                 let id = if offsets { self.var_base + v } else { *v };
                 match self.uf.binding(id) {
@@ -306,30 +293,10 @@ impl Machine {
             Term::Compound(op, args) if args.len() == 2 => {
                 let a = self.eval_arith_based(&args[0], offsets)?;
                 let b = self.eval_arith_based(&args[1], offsets)?;
-                match &**op {
-                    "+" => Ok(a + b),
-                    "-" => Ok(a - b),
-                    "*" => Ok(a * b),
-                    "/" => {
-                        if b == 0 {
-                            Err(MachineError::ArithmeticError("Division by zero".to_string()))
-                        } else {
-                            Ok(a / b)
-                        }
-                    },
-                    "mod" => {
-                        if b == 0 {
-                            Err(MachineError::ArithmeticError("Division by zero".to_string()))
-                        } else {
-                            Ok(a.rem_euclid(b))
-                        }
-                    },
-                    other => Err(MachineError::ArithmeticError(
-                        format!("Unknown arithmetic functor: {}", other))),
-                }
+                binary(op, a, b)
             },
             Term::Compound(op, args) if args.len() == 1 && &**op == "-" => {
-                Ok(-self.eval_arith_based(&args[0], offsets)?)
+                negate(self.eval_arith_based(&args[0], offsets)?)
             },
             other => Err(MachineError::ArithmeticError(
                 format!("Not an arithmetic term: {:?}", other))),
@@ -338,36 +305,30 @@ impl Machine {
 
     /// Evaluates an arithmetic expression over the registers, resolving
     /// bound variables through the union–find.
-    pub(crate) fn eval_register_expr(&self, expr: &crate::machine::arithmetic::Expression) -> Result<i32, MachineError> {
+    pub(crate) fn eval_register_expr(&self, expr: &crate::machine::arithmetic::Expression) -> Result<i64, MachineError> {
         use crate::machine::arithmetic::Expression;
         match expr {
-            Expression::Const(n) => Ok(*n),
+            Expression::Const(n) => checked_integer(*n),
             Expression::Var(idx) => {
                 let term = self.registers.get(*idx)
                     .and_then(|opt| opt.as_ref())
                     .ok_or(MachineError::UninitializedRegister(*idx))?;
                 match self.uf.resolve_ref(term) {
-                    Term::Const(v) => Ok(*v),
+                    Term::Const(v) => checked_integer(*v),
                     _ => Err(MachineError::UninitializedRegister(*idx)),
                 }
             },
-            Expression::Add(a, b) => Ok(self.eval_register_expr(a)? + self.eval_register_expr(b)?),
-            Expression::Sub(a, b) => Ok(self.eval_register_expr(a)? - self.eval_register_expr(b)?),
-            Expression::Mul(a, b) => Ok(self.eval_register_expr(a)? * self.eval_register_expr(b)?),
-            Expression::Div(a, b) => {
-                let d = self.eval_register_expr(b)?;
-                if d == 0 {
-                    return Err(MachineError::ArithmeticError("Division by zero".to_string()));
-                }
-                Ok(self.eval_register_expr(a)? / d)
-            },
+            Expression::Add(a, b) => binary("+", self.eval_register_expr(a)?, self.eval_register_expr(b)?),
+            Expression::Sub(a, b) => binary("-", self.eval_register_expr(a)?, self.eval_register_expr(b)?),
+            Expression::Mul(a, b) => binary("*", self.eval_register_expr(a)?, self.eval_register_expr(b)?),
+            Expression::Div(a, b) => binary("/", self.eval_register_expr(a)?, self.eval_register_expr(b)?),
         }
     }
 
     /// Evaluates a ground arithmetic term (integers combined with the
     /// functors +, -, *, /, mod) to an integer. Variables in `term` are
     /// absolute runtime ids (e.g. terms read from registers).
-    pub fn eval_arith_term(&mut self, term: &Term) -> Result<i32, MachineError> {
+    pub fn eval_arith_term(&mut self, term: &Term) -> Result<i64, MachineError> {
         self.eval_arith_based(term, false)
     }
 

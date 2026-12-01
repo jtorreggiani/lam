@@ -127,6 +127,25 @@ Below is the specification of each instruction in the LAM instruction set.
 
 ---
 
+### Numeric domain (all arithmetic instructions and builtins)
+
+Both engines evaluate integers in the signed 61-bit range `[-2^60, 2^60 - 1]`.
+Public numeric fields and results use `i64`; callers must keep arithmetic
+operands in this range. Source parsers reject numeric literals outside it.
+Every intermediate result is checked. Addition, subtraction, multiplication,
+and unary negation must never wrap or panic on overflow.
+
+`/` performs integer division truncated toward zero. `mod` computes a
+remainder with the divisor's sign (or zero). Division/modulo by zero is an
+arithmetic error. `MIN / -1` and negating `MIN` overflow, while `MIN mod -1`
+is exactly zero. Comparisons use the full numeric width without truncation.
+
+Overflow, unbound operands, non-arithmetic terms, and unsupported arithmetic
+functors are hard errors; they must not select alternative clauses through
+backtracking. These rules apply equally to compiled expressions, register
+expressions, term evaluation, and the tagged heap. This domain does not
+include floating-point, rational, arbitrary-precision, or transcendental math.
+
 ### 10. ArithmeticIs { target, expression }
 - Precondition:
   - target < R.
@@ -402,7 +421,7 @@ The machine registers the following built-ins (callable via Call):
   When a Fail instruction triggers backtracking, the machine’s state (registers, control stack, environment stack, variable base/base stack/fresh counter, variable bindings) is restored to the state at the most recent choice point by unwinding the change trail and union-find trail. Alternative clauses are retried in source order.
 
 - **Failure vs. Error:**  
-  Errors are partitioned into *logical failures* (unification failure, structure mismatch, missing matching clause, arithmetic failure) and *hard errors* (register out of bounds, uninitialized register, unknown predicate). During `run`, logical failures trigger backtracking when a choice point exists; hard errors abort execution immediately.
+  Errors are partitioned into *logical failures* (unification failure, structure mismatch, missing matching clause, false arithmetic comparison) and *hard errors* (register out of bounds, uninitialized register, unknown predicate, arithmetic evaluation error). During `run`, logical failures trigger backtracking when a choice point exists; hard errors abort execution immediately.
 
 - **Tail-Call Invariant:**  
   Executing a tail call deallocates the current environment frame, if any. That is, if epsilon is the current environment frame, then after a tail call epsilon is removed and the tail-called predicate reuses the caller’s control frame.

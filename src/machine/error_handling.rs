@@ -58,7 +58,6 @@ impl MachineError {
                 | MachineError::NoIndexedClause(_, _)
                 | MachineError::NoIndexEntry(_, _)
                 | MachineError::PredicateClauseNotFound(_)
-                | MachineError::ArithmeticError(_)
                 | MachineError::ComparisonFailed(_)
         )
     }

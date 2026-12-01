@@ -74,9 +74,9 @@ impl CmpOp {
 
 #[derive(Debug, PartialEq, Clone)]
 pub enum Instruction {
-    PutConst { register: usize, value: i32 },
+    PutConst { register: usize, value: i64 },
     PutVar { register: usize, var_id: usize, name: String },
-    GetConst { register: usize, value: i32 },
+    GetConst { register: usize, value: i64 },
     GetVar { register: usize, var_id: usize, name: String },
     Call { predicate: String },
     Proceed,

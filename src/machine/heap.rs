@@ -29,6 +29,7 @@
 //! the interpreter loop performs no string hashing or comparison.
 
 use std::rc::Rc;
+use crate::machine::arithmetic::{binary, negate, checked_integer};
 
 /// Heap cells before the first collection is considered (64K cells = 512KB).
 const GC_INITIAL_THRESHOLD: usize = 1 << 16;
@@ -376,7 +377,7 @@ impl Loader {
     fn cterm(&mut self, t: &Term) -> Option<CTerm> {
         Some(match t {
             Term::Var(off) => CTerm::Var(*off as u32),
-            Term::Const(n) => CTerm::Int(*n as i64),
+            Term::Const(n) => CTerm::Int(checked_integer(*n).ok()?),
             Term::Str(s) => CTerm::Atom(self.atom(s)),
             Term::Compound(f, args) if &**f == "." && args.len() == 2 => CTerm::List(
                 Box::new(self.cterm(&args[0])?),
@@ -394,7 +395,7 @@ impl Loader {
 
     fn aexpr(&mut self, t: &Term) -> Option<AExpr> {
         Some(match t {
-            Term::Const(n) => AExpr::Int(*n as i64),
+            Term::Const(n) => AExpr::Int(checked_integer(*n).ok()?),
             Term::Var(off) => AExpr::Var(*off as u32),
             Term::Compound(op, args) if args.len() == 2 => {
                 let a = Box::new(self.aexpr(&args[0])?);
@@ -1136,31 +1137,15 @@ impl HeapMachine {
                             "Arguments are not sufficiently instantiated".to_string(),
                         ))
                     },
-                    _ => {
-                        return Err(MachineError::ArithmeticError(
-                            "Not an arithmetic term".to_string(),
-                        ))
-                    },
+                    _ => self.eval_cell(d)?,
                 }
             },
-            AExpr::Add(a, b) => self.eval(a)?.wrapping_add(self.eval(b)?),
-            AExpr::Sub(a, b) => self.eval(a)?.wrapping_sub(self.eval(b)?),
-            AExpr::Mul(a, b) => self.eval(a)?.wrapping_mul(self.eval(b)?),
-            AExpr::Div(a, b) => {
-                let d = self.eval(b)?;
-                if d == 0 {
-                    return Err(MachineError::ArithmeticError("Division by zero".to_string()));
-                }
-                self.eval(a)? / d
-            },
-            AExpr::Mod(a, b) => {
-                let d = self.eval(b)?;
-                if d == 0 {
-                    return Err(MachineError::ArithmeticError("Division by zero".to_string()));
-                }
-                self.eval(a)?.rem_euclid(d)
-            },
-            AExpr::Neg(a) => -self.eval(a)?,
+            AExpr::Add(a, b) => binary("+", self.eval(a)?, self.eval(b)?)?,
+            AExpr::Sub(a, b) => binary("-", self.eval(a)?, self.eval(b)?)?,
+            AExpr::Mul(a, b) => binary("*", self.eval(a)?, self.eval(b)?)?,
+            AExpr::Div(a, b) => binary("/", self.eval(a)?, self.eval(b)?)?,
+            AExpr::Mod(a, b) => binary("mod", self.eval(a)?, self.eval(b)?)?,
+            AExpr::Neg(a) => negate(self.eval(a)?)?,
         })
     }
 
@@ -1180,22 +1165,9 @@ impl HeapMachine {
                 if fun.fun_arity() == 2 {
                     let x = self.eval_cell(self.heap[a + 1])?;
                     let y = self.eval_cell(self.heap[a + 2])?;
-                    match name {
-                        "+" => Ok(x.wrapping_add(y)),
-                        "-" => Ok(x.wrapping_sub(y)),
-                        "*" => Ok(x.wrapping_mul(y)),
-                        "/" if y != 0 => Ok(x / y),
-                        "mod" if y != 0 => Ok(x.rem_euclid(y)),
-                        "/" | "mod" => {
-                            Err(MachineError::ArithmeticError("Division by zero".to_string()))
-                        },
-                        _ => Err(MachineError::ArithmeticError(format!(
-                            "Unknown arithmetic functor: {}",
-                            name
-                        ))),
-                    }
+                    binary(name, x, y)
                 } else if fun.fun_arity() == 1 && name == "-" {
-                    Ok(-self.eval_cell(self.heap[a + 1])?)
+                    negate(self.eval_cell(self.heap[a + 1])?)
                 } else {
                     Err(MachineError::ArithmeticError("Not an arithmetic term".to_string()))
                 }
@@ -1613,7 +1585,7 @@ impl HeapMachine {
             Builtin::Cmp(op) => {
                 let a = self.eval_cell(self.regs[0])?;
                 let b = self.eval_cell(self.regs[1])?;
-                if op.holds(a as i32, b as i32) {
+                if op.holds(a, b) {
                     Ok(())
                 } else {
                     Err(MachineError::ComparisonFailed(String::new()))

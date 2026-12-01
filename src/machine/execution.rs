@@ -30,7 +30,7 @@ use crate::machine::error_handling::MachineError;
 use crate::machine::arithmetic;
 
 impl Machine {
-    pub fn execute_put_const(&mut self, register: usize, value: i32) -> Result<(), MachineError> {
+    pub fn execute_put_const(&mut self, register: usize, value: i64) -> Result<(), MachineError> {
         self.set_register(register, Some(Term::Const(value)))
     }
 
@@ -43,7 +43,7 @@ impl Machine {
         self.set_register(register, Some(Term::Var(var_id)))
     }
 
-    pub fn execute_get_const(&mut self, register: usize, value: i32) -> Result<(), MachineError> {
+    pub fn execute_get_const(&mut self, register: usize, value: i64) -> Result<(), MachineError> {
         match self.registers.get(register) {
             Some(Some(term)) => {
                 // Fast path: the register holds a constant already.

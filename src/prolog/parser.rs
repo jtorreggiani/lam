@@ -35,7 +35,7 @@ pub enum ParseError {
 enum Token {
     Atom(String),
     Var(String),
-    Int(i32),
+    Int(i64),
     LParen,
     RParen,
     LBracket,
@@ -91,7 +91,7 @@ fn tokenize(input: &str) -> Result<Vec<Token>, ParseError> {
                     digits.push(chars[i]);
                     i += 1;
                 }
-                let value = digits.parse::<i32>()
+                let value = digits.parse::<i64>()
                     .map_err(|e| ParseError::UnexpectedToken(format!("Invalid number: {}", e)))?;
                 tokens.push(Token::Int(value));
             },
@@ -273,7 +273,7 @@ impl Parser {
             Some(Token::Op(op)) if op == "-" => {
                 // Unary minus: fold into the literal when possible.
                 match self.parse_primary()? {
-                    Term::Number(n) => Ok(Term::Number(-n)),
+                    Term::Number(n) => n.checked_neg().map(Term::Number).ok_or_else(|| ParseError::UnexpectedToken("Integer overflow".into())),
                     other => Ok(Term::Compound("-".to_string(), vec![Term::Number(0), other])),
                 }
             },
@@ -447,6 +447,7 @@ pub fn parse_term(input: &str) -> Result<Term, ParseError> {
     let mut parser = Parser::new(tokens);
     let term = parser.parse_expr()?;
     parser.expect_end()?;
+    validate_numbers(&term)?;
     Ok(term)
 }
 
@@ -460,7 +461,28 @@ pub fn parse_program(input: &str) -> Result<Vec<Clause>, ParseError> {
             continue;
         }
         let mut parser = Parser::new(tokens);
-        clauses.push(parser.parse_clause()?);
+        let clause = parser.parse_clause()?;
+        match &clause {
+            Clause::Fact { head } => validate_numbers(head)?,
+            Clause::Rule { head, body } => {
+                validate_numbers(head)?;
+                for goal in body { validate_numbers(goal)?; }
+            },
+            Clause::Directive { goals } => {
+                for goal in goals { validate_numbers(goal)?; }
+            },
+        }
+        clauses.push(clause);
     }
     Ok(clauses)
+}
+
+fn validate_numbers(term: &Term) -> Result<(), ParseError> {
+    match term {
+        Term::Number(n) => { crate::machine::arithmetic::checked_integer(*n)
+            .map_err(|e| ParseError::UnexpectedToken(e.to_string()))?; },
+        Term::Compound(_, args) => { for arg in args { validate_numbers(arg)?; } },
+        _ => {},
+    }
+    Ok(())
 }

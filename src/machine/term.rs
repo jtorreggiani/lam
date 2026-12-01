@@ -13,7 +13,7 @@ use std::rc::Rc;
 #[derive(Debug, PartialEq, Eq, Clone, Hash)]
 pub enum Term {
     /// A constant integer.
-    Const(i32),
+    Const(i64),
     /// A variable (identified by an ID).
     Var(usize),
     /// A compound term with a functor and a list of arguments.

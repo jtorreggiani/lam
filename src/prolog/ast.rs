@@ -8,7 +8,7 @@ pub enum Term {
     /// An atom (a constant, typically starting with a lowercase letter).
     Atom(String),
     /// A number (we support integers for now).
-    Number(i32),
+    Number(i64),
     /// A compound term: functor with arguments.
     Compound(String, Vec<Term>),
 }

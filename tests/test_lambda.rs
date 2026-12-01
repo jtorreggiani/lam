@@ -9,7 +9,7 @@ mod tests {
     fn var(id: usize) -> Term {
         Term::Var(id)
     }
-    fn const_term(n: i32) -> Term {
+    fn const_term(n: i64) -> Term {
         Term::Const(n)
     }
     fn str_term(s: &str) -> Term {

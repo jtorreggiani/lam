@@ -32,7 +32,7 @@ impl Machine {
         self.unify(&target, &Term::Const(value))
     }
 
-    fn compare_args(&mut self) -> Result<(i32, i32), MachineError> {
+    fn compare_args(&mut self) -> Result<(i64, i64), MachineError> {
         let left = self.registers.get(0)
             .and_then(|opt| opt.as_ref())
             .ok_or(MachineError::UninitializedRegister(0))?;
@@ -44,7 +44,7 @@ impl Machine {
         Ok((a, b))
     }
 
-    fn comparison(&mut self, holds: impl Fn(i32, i32) -> bool) -> Result<(), MachineError> {
+    fn comparison(&mut self, holds: impl Fn(i64, i64) -> bool) -> Result<(), MachineError> {
         let (a, b) = self.compare_args()?;
         if holds(a, b) {
             Ok(())

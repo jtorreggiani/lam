@@ -97,6 +97,23 @@ LAM’s unification engine is built upon a union–find structure enhanced with:
 - **Lambda Calculus Support:**  
   Facilitates lambda abstractions, applications, and beta reductions, complete with capture–avoiding substitution. This module empowers LAM to handle higher–order logic programming.
 
+### Integer arithmetic contract
+
+Both execution engines use signed 61-bit integers, from `-1152921504606846976`
+to `1152921504606846975`, represented by `i64` in the Rust API. Direct `.pl`
+execution and compiled `.lam` execution have the same arithmetic semantics.
+
+- Addition, subtraction, multiplication, and negation are checked. Every
+  intermediate result must fit the range; overflow is an error, never wraparound.
+- `/` is integer division, truncating toward zero (`-7 / 3` is `-2`). It does
+  not produce a fraction or a floating-point result.
+- Prolog `mod` has the divisor's sign (`7 mod -3` is `-2`).
+- Division/modulo by zero, unbound arithmetic variables, and unsupported
+  arithmetic functions are errors that abort execution, even if another
+  predicate clause is available through backtracking.
+- Out-of-range source literals are rejected. Arbitrary-size integers,
+  fractions, floating-point numbers, and scientific functions are not supported.
+
 ### Dynamic Clause Management
 
 - **Runtime Clause Assertion & Retraction:**  
@@ -252,6 +269,31 @@ Run all tests with:
 ```bash
 cargo test
 ```
+
+Arithmetic verification includes reproducible differential fuzz tests in
+`tests/test_numeric_properties.rs`. They compare both engines (fused and
+builtin paths, plus compiled Prolog and serialized instructions) against an
+independent mathematical model. Each normal `cargo test` run checks 8,000
+small-domain/boundary combinations, 2,000 generated expression trees,
+2,000 comparison pairs, and 2,000 parser mutations. CI also runs the numeric
+suites in release mode with 10,000 generated cases per property.
+
+For a longer local run, choose a seed and case count:
+
+```bash
+LAM_FUZZ_SEED=42 LAM_FUZZ_CASES=100000 cargo test --release --test test_numeric_properties
+```
+
+Failures print the seed, case index, and input. Reuse the same seed and a
+case count greater than the failing index to reproduce them, then preserve
+the counterexample as a regression test. The generator is deterministic
+across runs; changing the seed explores a different corpus.
+
+These are bounded property-based fuzz tests, **not formal verification or
+coverage-guided fuzzing**. Generated expression depth is at most three;
+parser mutations are short and are never executed as arbitrary programs.
+The tests do not prove correctness for every input, GC state, recursive
+program, or future change. They add no runtime checks or production overhead.
 
 For a test coverage report (using [cargo-tarpaulin](https://github.com/xd009642/tarpaulin)):
 

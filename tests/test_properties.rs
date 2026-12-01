@@ -5,7 +5,7 @@ mod tests {
     use lam::machine::unification::UnionFind;
     
     quickcheck! {
-        fn prop_undo_binding(var_id: usize, value: i32) -> bool {
+        fn prop_undo_binding(var_id: usize, value: i64) -> bool {
             let mut uf = UnionFind::new();
             let initial_trail_len = uf.trail.len();
             if uf.bind(var_id, &Term::Const(value)).is_err() {
@@ -22,7 +22,7 @@ mod tests {
     }
 
     quickcheck! {
-        fn prop_unify_same_constants(n: i32) -> bool {
+        fn prop_unify_same_constants(n: i64) -> bool {
             let mut uf = UnionFind::new();
             uf.bind(0, &Term::Const(n)).is_ok() && uf.resolve(&Term::Const(n)) == Term::Const(n)
         }

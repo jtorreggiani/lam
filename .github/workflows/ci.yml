@@ -36,6 +36,13 @@ jobs:
       - name: Run tests
         run: cargo test --verbose
 
+      # Release arithmetic must preserve the same checked semantics.
+      - name: Numeric properties and regressions (release)
+        env:
+          LAM_FUZZ_SEED: "20261201"
+          LAM_FUZZ_CASES: "10000"
+        run: cargo test --release --test test_numeric_properties --test test_numeric_semantics
+
       # 5. Install cargo-tarpaulin.
       # - name: Install cargo-tarpaulin
       #   run: cargo install cargo-tarpaulin

@@ -12,8 +12,8 @@ mod tests {
         assert_ne!(Term::Const(10), Term::Var(10)); // Var(10) is a variable with id 10.
         assert_ne!(Term::Const(10), Term::compound("10".to_string(), vec![]));
         
-        let max = Term::Const(i32::MAX);
-        let min = Term::Const(i32::MIN);
+        let max = Term::Const(i64::MAX);
+        let min = Term::Const(i64::MIN);
         assert_ne!(max, min);
     }
 
