@@ -141,7 +141,7 @@ fn runtime_operator_fixities_and_shared_variables_round_trip() {
 #[test]
 fn failed_read_option_unification_rolls_back_bindings_but_not_input() {
     let (_dir, path) = file("f(X). next.");
-    check(&format!("main :- open('{path}',read,S),((read_term(S,T,[variable_names([wrong])]),fail);true),var(T),read(S,next),close(S),write(ok),nl."),"ok\n",true);
+    check(&format!("main :- open('{path}',read,S),(read_term(S,T,[variables([X]),variable_names([wrong])])->fail;true),var(T),var(X),read(S,next),close(S),write(ok),nl."),"ok\n",true);
 }
 #[test]
 fn read_quoted_delimiters_numeric_escapes_and_character_constants() {
@@ -208,4 +208,39 @@ fn numeric_representation_errors_consume_the_term_and_allow_recovery() {
             check(&format!("main :- open('{path}',read,S),catch({reader},error(representation_error(number),_),C=yes),C==yes,read(S,good),close(S),write(ok),nl."), "ok\n", true);
         }
     }
+}
+
+#[test]
+fn read_metadata_uses_nested_source_order_and_original_occurrences() {
+    let (_dir, path) = file("f(Z,[A,Z|Tail],{B},_,_Named,_Named,_).");
+    check(&format!("main :- open('{path}',read,S),read_term(S,T,[variables(Vs),variable_names(Ns),singletons(Ss)]),close(S),T=f(Z,[A,Z|Tail],{{B}},U,N,N,V),Vs==[Z,A,Tail,B,U,N,V],Ns==['Z'=Z,'A'=A,'Tail'=Tail,'B'=B,'_Named'=N],Ss==['A'=A,'Tail'=Tail,'B'=B],U\\==V,U\\==N,V\\==N,write(ok),nl."), "ok\n", true);
+}
+
+#[test]
+fn read_metadata_preserves_source_variables_after_output_aliasing() {
+    let (_dir, path) = file("f(X,Y,X). f(X,Y).");
+    check(&format!("main :- open('{path}',read,S),read_term(S,f(A,A,A),[variables(Vs),variable_names(Ns),singletons(Ss)]),Vs==[A,A],Ns==['X'=A,'Y'=A],Ss==['Y'=A],read_term(S,f(a,b),[variables([a,b]),variable_names(['X'=a,'Y'=b]),singletons(['X'=a,'Y'=b])]),close(S),write(ok),nl."), "ok\n", true);
+}
+
+#[test]
+fn read_option_output_unification_is_independent_of_option_order() {
+    for options in [
+        "variables([a,b]),variable_names(Ns),singletons(Ss)",
+        "variables([a,b]),singletons(Ss),variable_names(Ns)",
+        "variable_names(Ns),variables([a,b]),singletons(Ss)",
+        "variable_names(Ns),singletons(Ss),variables([a,b])",
+        "singletons(Ss),variables([a,b]),variable_names(Ns)",
+        "singletons(Ss),variable_names(Ns),variables([a,b])",
+    ] {
+        let (_dir, path) = file("f(X,Y,X).");
+        check(&format!("main :- open('{path}',read,S),read_term(S,T,[{options}]),close(S),T==f(a,b,a),Ns==['X'=a,'Y'=b],Ss==['Y'=b],write(ok),nl."), "ok\n", true);
+    }
+}
+
+#[test]
+fn wg17_read_variable_names_follow_first_occurrence_not_alphabetical_order() {
+    // Adapted WG17 variable_names cases 32/29 (retrieved 2026-12-01).
+    // https://www.complang.tuwien.ac.at/ulrich/iso-prolog/variable_names
+    let (_dir, path) = file("B+C+A+B+C+A.");
+    check(&format!("main :- open('{path}',read,S),read_term(S,T,[variable_names(Ns)]),close(S),Ns=[_=1,_=2,_=3],Ns==['B'=1,'C'=2,'A'=3],T==1+2+3+1+2+3,write(ok),nl."), "ok\n", true);
 }

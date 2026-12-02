@@ -59,3 +59,14 @@ the sign for odd integer exponents beyond binary64's exact integer range.
 Subnormal results, true zero results, undefined domains, overflow and evaluated
 operand errors have separate regressions. These close demonstrated defects;
 they do not constitute a full floating-point accuracy audit.
+
+## Reader metadata follow-up
+
+Inventory 0.9.0 expands the existing 7.10.3 requirements with nested source
+traversal, anonymous-variable identity, and metadata after output unification
+binds or aliases source variables. All six orders of the three read options
+produce matching metadata. Adapted WG17 cases 32/29 independently check first
+occurrence order. A strengthened failure test verifies rollback of both the
+term and option output while the stream advances. These cases confirm existing
+runtime behavior. Duplicate-option semantics and the broader reader audit remain
+open; this does not promote the requirements to normative verification.

@@ -1,10 +1,11 @@
 # Measuring general-core conformance
 
-The machine-readable source of truth is `requirements.json`. Version 0.7.0
-is a **partial inventory**, not the denominator of the complete standard.
-It currently focuses on stream/term I/O and character conversion, with
-explicit unresolved audits for the rest. Predicate names and clause-level
-headings are not exhaustive lists of the obligations within those clauses.
+The machine-readable source of truth is `requirements.json`. Version 0.10.0
+contains 103 tracked requirement records and a separate **255-task work
+inventory**. The work breakdown covers the identified general-core surfaces
+and the steps required to finish the audit. It is not an assertion that every
+normative obligation has been extracted: full-text reconciliation is explicitly
+scheduled, and `inventory_complete` remains false.
 
 The target is ISO/IEC 13211-1:1995 and all three corrigenda (2007, 2012,
 2017). Modules and DCGs are not part of this target. Clause locations were
@@ -161,3 +162,61 @@ Passing both platforms does not remove the normative inventory/review blockers.
   with conversion and stream-recovery requirements. Added WG17 floating-limit
   cases and processor integer/binary64 boundary regressions. Normative review
   and the complete external suites remain open.
+
+- **0.9.0:** expanded evidence for the existing three read-metadata requirements;
+  no requirements added or promoted. Covered nested traversal, original occurrence
+  counts after output aliasing, all six option orders, and WG17 read cases 32/29.
+  Strengthened the failed-option rollback test to reject unexpected success.
+
+## Remaining work inventory (0.10.0)
+
+`work_inventory.items` assigns concrete work to every existing broad audit.
+The old requirement IDs and test history are retained. Tasks are audits, not
+255 missing features: much of the implementation already exists. Candidate
+suite names are starting points for review, not claims that all relevant
+behaviors have tests. A task can uncover multiple normative requirements.
+
+| Work area | Tasks | Scope |
+| --- | ---: | --- |
+| Syntax | 15 | Each notation/token family, characters and collation |
+| Semantics | 21 | Types, order, unification, execution, individual controls, I/O, flags and errors |
+| Loading | 8 | Each directive family, replacement, dependencies and diagnostics |
+| Builtins | 119 | Explicit predicate/arity entries, including Cor.2 additions |
+| Arithmetic | 42 | Individual evaluable functors, numeric axioms and error interactions |
+| Corrigenda | 33 | Correction groups, supersession and editorial dispositions |
+| Documentation | 7 | Invocation, characters, numbers, streams, limits, extensions and undefined behavior |
+| Normative reconciliation | 5 | Four published documents and the formal-semantics annex |
+| Validation and closure | 5 | Independent suites, generated tests, execution paths, platforms and final review |
+
+Each item has a stable ID, priority, scope, clause references, parent requirement
+IDs, code paths, candidate test targets, specific acceptance criteria and a
+closure record. `common_acceptance` applies to every item. States are `pending`,
+`in_progress` and `closed`. Closure needs reviewer, date, evidence and mapped
+requirement IDs. Closing tasks does not automatically verify requirements.
+The gate rejects dangling references, uncovered audit placeholders and
+unsupported closure claims, and blocks completion while any task remains open.
+
+Suggested execution order:
+
+1. Reconcile the published documents and classify every obligation, editorial
+   change and implementation-defined choice. Drafts and contents previews are
+   indexing aids; their limitations are recorded with the sources.
+2. Finish read-option duplicates, control conversion/cut scope and the shared
+   error model (`semantics.read-options`, `semantics.clauses`, `semantics.cut`,
+   `semantics.errors`); these affect many later predicate checks.
+3. Audit the explicit builtin, arithmetic, syntax and loading entries. For each,
+   map existing tests, add missing cases, fix demonstrated defects and record
+   permitted alternatives. Apply corrigendum tasks alongside affected features.
+4. Complete implementation-choice documentation and independent-suite coverage.
+5. Freeze the source and collect both profiles on both platforms; close the
+   final review only when the existing normative completion gate also passes.
+
+Generate the browsable task table and full JSON details with
+`python3 scripts/conformance.py --output target/conformance-inventory`.
+This validates and reports without rerunning Rust tests. Source/ledger edits
+invalidate previous evidence; task inventory work is not new runtime evidence.
+
+The work breakdown is complete for the feature families identified from the
+published contents, correction material and repository. Exhaustive normative
+coverage remains a separate, unresolved claim until full-document reconciliation
+is finished. No overall compliance percentage can yet be justified.

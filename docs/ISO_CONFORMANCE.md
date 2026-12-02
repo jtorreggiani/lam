@@ -12,7 +12,10 @@ records individual behaviors, test mappings, unresolved audits and deviations.
 The [measurement workflow](../conformance/README.md) explains how to collect
 fresh debug/release evidence and run the fail-closed completion gate. CI
 publishes the report and raw logs. The inventory remains incomplete, so a
-global compliance percentage is deliberately unavailable.
+global compliance percentage is deliberately unavailable. The separate 255-task
+[remaining-work inventory](../conformance/README.md#remaining-work-inventory-0100)
+now breaks down the audit by callable, syntax/semantic family, correction and
+closure activity; it does not count tasks as normative requirements.
 
 ## Target and sources
 

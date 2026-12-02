@@ -50,6 +50,49 @@ def reviewed(review):
     return isinstance(review, dict) and all(review.get(k) for k in ('reviewer', 'date', 'evidence'))
 
 
+
+def validate_work_inventory(data, root=ROOT):
+    work = data.get('work_inventory')
+    if work is None:
+        return  # Older ledger versions remain readable.
+    require(work.get('version') == 1, 'unsupported work inventory version')
+    require(type(work.get('normative_reconciliation_complete')) is bool,
+            'work reconciliation status must be boolean')
+    require(work.get('scope') and work.get('sources') and work.get('common_acceptance') and work.get('items'),
+            'work inventory needs scope, sources and items')
+    requirements = {r['id']: r for r in data['requirements']}
+    ids = set()
+    parents = set()
+    for item in work['items']:
+        wid = item['id']
+        require(wid not in ids, f'duplicate work item: {wid}')
+        ids.add(wid)
+        require(item.get('status') in {'pending', 'in_progress', 'closed'}, f'{wid}: invalid work status')
+        require(item.get('priority') in {1, 2, 3}, f'{wid}: invalid work priority')
+        require(item.get('scope') and item.get('area') and item.get('acceptance'), f'{wid}: missing work scope or acceptance')
+        require(item.get('references'), f'{wid}: missing work references')
+        for ref in item['references']:
+            require(ref['document'] in DOCUMENTS and ref['clause'], f'{wid}: invalid work reference')
+        require(item.get('parent_requirements') and set(item['parent_requirements']) <= requirements.keys(),
+                f'{wid}: invalid parent requirements')
+        parents.update(item['parent_requirements'])
+        for path in item['implementation']:
+            require((root / path).is_file(), f'{wid}: missing work implementation {path}')
+        for target in item['candidate_test_targets']:
+            require((root / 'tests' / (target + '.rs')).is_file(), f'{wid}: missing candidate target {target}')
+        if item['status'] == 'closed':
+            require(reviewed(item.get('closure')), f'{wid}: closure needs review evidence')
+            require(item['closure'].get('requirements') and
+                    set(item['closure']['requirements']) <= requirements.keys(), f'{wid}: closure needs mapped requirements')
+    audits = {r['id'] for r in data['requirements'] if r['status'] == 'unreviewed'}
+    require(audits <= parents, 'unreviewed requirements need work inventory coverage')
+    if work['normative_reconciliation_complete']:
+        require(all(x['review_complete'] for x in data['documents']),
+                'work reconciliation needs complete document audits')
+    if data['inventory_complete']:
+        require(work['normative_reconciliation_complete'], 'complete inventory needs work reconciliation')
+
+
 def validate(data, root=ROOT):
     require(data.get('schema_version') == 1, 'unsupported schema_version')
     require(isinstance(data.get('inventory_complete'), bool), 'inventory_complete must be boolean')
@@ -91,6 +134,7 @@ def validate(data, root=ROOT):
         if req['status'] == 'not_applicable':
             require(req.get('exclusion_reason'), f'{rid}: explain exclusion')
     require(bool(ids), 'empty requirements inventory')
+    validate_work_inventory(data, root)
     for suite in data['independent_suites']:
         require(suite['source'] and suite['revision'] and suite['scope'], 'independent provenance required')
         require(type(suite['complete']) is bool, 'suite complete must be boolean')
@@ -155,6 +199,10 @@ def collect(data, output):
 def report(data, evidence, current):
     valid = [e for e in evidence if e.get('fingerprint') == current and e.get('schema_version') == 1 and e.get('ledger_digest') == ledger_digest(data)]
     reasons = []
+    work_items = data.get('work_inventory', {}).get('items', [])
+    pending_work = [w for w in work_items if w['status'] != 'closed']
+    if pending_work:
+        reasons.append(f'Work inventory has {len(pending_work)} unclosed tasks.')
     if not data['inventory_complete']:
         reasons.append('Requirement inventory is incomplete; global denominator unknown.')
     for item in data['areas'] + data['documents']:
@@ -200,6 +248,9 @@ def report(data, evidence, current):
         for req, rec in zip(data['requirements'], records))
     return {'local_test_gate': {'platform': local_platform, 'passed': local_test_gate, 'scope': 'mapped tests and full regressions, not normative compliance'},
             'inventory_version': data['inventory_version'], 'fingerprint': current,
+            'work_inventory': {'total': len(work_items), 'closed': len(work_items)-len(pending_work),
+                'by_area': dict(collections.Counter(w['area'] for w in work_items)),
+                'items': work_items},
             'complete': not reasons, 'global_verified_percent': round(100*verified/len(applied), 2) if data['inventory_complete'] and applied else None,
             'tracked_requirements': len(records), 'tracked_with_current_passing_evidence': sum(bool(r['passed_on']) for r in records),
             'normatively_verified': verified, 'status_counts': dict(collections.Counter(r['status'] for r in records)),
@@ -222,6 +273,11 @@ def markdown(result):
     lines += [f"| {r['id']} | {r['status']} | {', '.join(r['passed_on']) or 'none'} | {r['complete']} |" for r in result['requirements']]
     lines += ['', 'Local test gate: '+json.dumps(result['local_test_gate']), '', 'Inventory audits: '+str(result['inventory_audits']), 'Full regression passing platforms: '+(', '.join(result['regression_passing_platforms']) or 'none'), 'Independent subsets: '+json.dumps(result['independent_suites']), '']
     lines += ['', '## Completion blockers', ''] + ['- ' + reason for reason in result['blocking_reasons']]
+    work = result['work_inventory']
+    lines += ['', '## Work inventory', '',
+              f"{work['closed']}/{work['total']} tasks closed. Tasks are audit work, not missing features or a compliance percentage.", '',
+              '| Task | Area | Priority | Status | Scope |', '|---|---|---|---|---|']
+    lines += [f"| {w['id']} | {w['area']} | {w['priority']} | {w['status']} | {w['scope'].replace('|', '&#124;')} |" for w in work['items']]
     lines += ['', '## Run provenance', '', '```json', json.dumps(result['evidence_runs'], indent=2), '```', '']
     return '\n'.join(lines)
 

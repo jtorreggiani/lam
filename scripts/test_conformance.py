@@ -26,6 +26,7 @@ class GateTests(unittest.TestCase):
     def complete_fixture(self):
         # A synthetic reviewed inventory, not a claim about the actual standard.
         d=copy.deepcopy(self.data)
+        d.pop('work_inventory', None)  # Synthetic legacy ledger fixture.
         d['requirements']=[next(r for r in d['requirements'] if r['tests'])]
         d['requirements'][0]['status']='verified'
         review=dict(reviewer='test-only',date='2026-12-01',evidence='synthetic',normative=True)
@@ -38,6 +39,52 @@ class GateTests(unittest.TestCase):
         for suite in d['independent_suites']:
             suite.update(complete=True,requirements=[d['requirements'][0]['id']])
         return d
+
+    def test_work_inventory_rejects_duplicate_and_dangling_items(self):
+        work = self.data['work_inventory']
+        work['items'].append(copy.deepcopy(work['items'][0]))
+        with self.assertRaisesRegex(ValueError, 'duplicate work item'):
+            c.validate(self.data)
+        work['items'].pop()
+        work['items'][0]['parent_requirements'] = ['missing']
+        with self.assertRaisesRegex(ValueError, 'invalid parent requirements'):
+            c.validate(self.data)
+
+    def test_work_inventory_rejects_unmapped_audits(self):
+        work = self.data['work_inventory']
+        work['items'] = [w for w in work['items'] if 'audit.syntax' not in w['parent_requirements']]
+        with self.assertRaisesRegex(ValueError, 'work inventory coverage'):
+            c.validate(self.data)
+
+    def test_work_closure_requires_evidence_and_valid_requirement_links(self):
+        item = self.data['work_inventory']['items'][0]
+        item['status'] = 'closed'
+        with self.assertRaisesRegex(ValueError, 'closure needs review evidence'):
+            c.validate(self.data)
+        item['closure'] = dict(reviewer='test', date='today', evidence='fixture', requirements=['missing'])
+        with self.assertRaisesRegex(ValueError, 'closure needs mapped requirements'):
+            c.validate(self.data)
+
+    def test_work_reconciliation_cannot_bypass_document_audits(self):
+        self.data['work_inventory']['normative_reconciliation_complete'] = True
+        with self.assertRaisesRegex(ValueError, 'work reconciliation needs complete document audits'):
+            c.validate(self.data)
+
+    def test_pending_work_blocks_otherwise_complete_fixture(self):
+        d = self.complete_fixture()
+        item = copy.deepcopy(self.data['work_inventory']['items'][0])
+        item['parent_requirements'] = [d['requirements'][0]['id']]
+        d['work_inventory'] = dict(version=1, scope='synthetic', sources=['fixture'], common_acceptance=['fixture'],
+                                   normative_reconciliation_complete=True, items=[item])
+        c.validate(d)
+        report = c.report(d, [self.evidence(d)], self.current)
+        self.assertFalse(report['complete'])
+        self.assertEqual(report['work_inventory']['total'], 1)
+        self.assertIn('Work inventory has 1 unclosed tasks.', report['blocking_reasons'])
+        item.update(status='closed', closure=dict(reviewer='test', date='today', evidence='fixture',
+                                                 requirements=[d['requirements'][0]['id']]))
+        c.validate(d)
+        self.assertTrue(c.report(d, [self.evidence(d)], self.current)['complete'])
 
     def test_consecutive_execution_results_are_all_recorded(self):
         text = "test first ... ok\ntest second ... ok\ntest third ... ignored, reason\ntest fourth ... FAILED\n"
