@@ -181,3 +181,17 @@ fn generated_stream_sequences_match_cursor_model() {
         check(&source, "ok\n", true);
     }
 }
+
+#[test]
+fn buffered_unicode_boundary_and_seek_after_read_ahead() {
+    let mut bytes = vec![b'a'; 8191];
+    bytes.extend_from_slice("🙂z".as_bytes());
+    let (_dir, path) = file(&bytes);
+    check(&format!("skip(_,0). skip(S,N) :- N>0,get_char(S,a),M is N-1,skip(S,M). main :- open('{path}',read,S,[reposition(true)]),get_char(S,a),stream_property(S,position(Start)),skip(S,8190),stream_property(S,position(P)),peek_char(S,'🙂'),get_char(S,'🙂'),get_char(S,z),get_char(S,end_of_file),set_stream_position(S,P),get_char(S,'🙂'),set_stream_position(S,Start),skip(S,8190),get_char(S,'🙂'),get_char(S,z),close(S),write(ok),nl."), "ok\n", true);
+}
+
+#[test]
+fn buffered_binary_boundary_and_eof_reset_after_append() {
+    let (_dir, path) = file(b"");
+    check(&format!("put(_,0). put(S,N) :- N>0,put_byte(S,255),M is N-1,put(S,M). take(_,0). take(S,N) :- N>0,get_byte(S,255),M is N-1,take(S,M). main :- open('{path}',write,W,[type(binary)]),put(W,16385),close(W),open('{path}',read,S,[type(binary),eof_action(reset)]),take(S,16385),get_byte(S,-1),open('{path}',append,A,[type(binary)]),put_byte(A,0),close(A),get_byte(S,0),get_byte(S,-1),close(S),write(ok),nl."), "ok\n", true);
+}

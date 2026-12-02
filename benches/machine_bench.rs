@@ -1,61 +1,121 @@
-// benches/machine_bench.rs
-use criterion::{black_box, criterion_group, criterion_main, Criterion};
-use lam::core::Machine;
-use lam::instruction::Instruction;
-use lam::term::Term;
+//! Fresh-state, output-free benchmarks. Compile/load/setup/drop are outside
+//! execution timings; construction and compilation have separate measurements.
+use criterion::{black_box, criterion_group, criterion_main, BatchSize, Criterion};
+use lam::machine::{error_handling::MachineError, heap::HeapMachine};
+use lam::prolog::compiler::compile_prolog;
+use lam::{core::Machine, instruction::Instruction, term::Term};
+use std::time::Duration;
 
-/// Builds a sample program for the machine.
-/// This simple program puts a constant, performs a unification check, and proceeds.
-fn build_sample_program() -> Vec<Instruction> {
-    vec![
-        // Put the constant 42 in register 0.
-        Instruction::PutConst { register: 0, value: 42 },
-        // Put a variable in register 1.
-        Instruction::PutVar { register: 1, var_id: 1, name: "X".to_string() },
-        // Try to unify register 0 with constant 42.
-        Instruction::GetConst { register: 0, value: 42 },
-        // Proceed (simulate predicate return).
-        Instruction::Proceed,
-    ]
+// Match the production CLI allocator rather than benchmarking a different heap.
+#[global_allocator]
+static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
+fn checked(result: Result<(), MachineError>, failure: bool) {
+    if failure {
+        assert!(
+            matches!(&result,Err(e) if e.is_failure() || matches!(e,MachineError::NoChoicePoint)),
+            "{result:?}"
+        );
+    } else {
+        result.expect("benchmark program must succeed");
+    }
 }
-
-/// This benchmark initializes the machine with the sample program and runs it.
-fn benchmark_machine_run(c: &mut Criterion) {
-    // Define the number of registers needed (here 2 registers).
-    let num_registers = 2;
-    // Build the machine code (program)
-    let code = build_sample_program();
-
-    c.bench_function("machine_run", |b| {
-        b.iter(|| {
-            // Create a new machine instance for every iteration to ensure isolation.
-            let mut machine = Machine::new(num_registers, code.clone());
-            // Run the machine; black_box prevents the compiler from optimizing away the call.
-            let result = machine.run();
-            // Verify that the run completed successfully.
-            black_box(result.expect("Machine run should succeed"));
-        })
+fn execution(c: &mut Criterion, name: &str, source: &str, failure: bool) {
+    let (code, _) = compile_prolog(source).unwrap();
+    let heap = HeapMachine::try_new(&code).is_some();
+    eprintln!(
+        "workload={name} auto_engine={}",
+        if heap { "heap" } else { "reference" }
+    );
+    checked(Machine::new(16, code.clone()).run(), failure);
+    if heap {
+        checked(HeapMachine::try_new(&code).unwrap().run(), failure);
+    }
+    let mut group = c.benchmark_group(format!("execute/{name}"));
+    group.bench_function("reference", |b| {
+        b.iter_batched_ref(
+            || Machine::new(16, code.clone()),
+            |m| checked(black_box(m).run(), failure),
+            BatchSize::PerIteration,
+        )
     });
+    if heap {
+        group.bench_function("heap", |b| {
+            b.iter_batched_ref(
+                || HeapMachine::try_new(&code).unwrap(),
+                |m| checked(black_box(m).run(), failure),
+                BatchSize::PerIteration,
+            )
+        });
+    }
+    // Stable ID: compares real automatic engine selection before/after a change.
+    group.bench_function("auto", |b| {
+        if heap {
+            b.iter_batched_ref(
+                || HeapMachine::try_new(&code).unwrap(),
+                |m| checked(black_box(m).run(), failure),
+                BatchSize::PerIteration,
+            )
+        } else {
+            b.iter_batched_ref(
+                || Machine::new(16, code.clone()),
+                |m| checked(black_box(m).run(), failure),
+                BatchSize::PerIteration,
+            )
+        }
+    });
+    group.finish();
 }
-
-fn benchmark_unification(c: &mut Criterion) {
-  // Create two terms for unification.
-  let term1 = Term::compound("f".to_string(), vec![Term::Const(1), Term::Var(1)]);
-  let term2 = Term::compound("f".to_string(), vec![Term::Const(1), Term::Const(2)]);
-
-  // Setup a machine (or just the union-find if that’s separable) to call unify.
-  let mut machine = Machine::new(2, vec![]); // dummy code; we're directly calling unify
-
-  c.bench_function("unification", |b| {
-      b.iter(|| {
-          // We call unify; note that if unification changes machine state,
-          // you might need to reset the machine for each iteration.
-          let result = machine.unify(&term1, &term2);
-          let _ = black_box(result);
-      })
-  });
+fn benchmarks(c: &mut Criterion) {
+    let left = Term::compound("f", vec![Term::Const(1), Term::Var(1)]);
+    let right = Term::compound("f", vec![Term::Const(1), Term::Const(2)]);
+    c.bench_function("unify/fresh_variable", |b| {
+        b.iter_batched_ref(
+            || Machine::new(2, vec![]),
+            |m| {
+                m.unify(black_box(&left), black_box(&right)).unwrap();
+                assert_eq!(m.uf.resolve(&Term::Var(1)), Term::Const(2));
+            },
+            BatchSize::PerIteration,
+        )
+    });
+    c.bench_function("startup/reference_construct_drop", |b| {
+        b.iter(|| black_box(Machine::new(2, vec![Instruction::Halt])))
+    });
+    let counter = "count(0). count(N) :- N>0,M is N-1,count(M). main :- count(3000).";
+    c.bench_function("startup/compile_counter", |b| {
+        b.iter(|| black_box(compile_prolog(black_box(counter)).unwrap()))
+    });
+    execution(c, "counter", counter, false);
+    execution(
+        c,
+        "typed_counter",
+        "count(0). count(N) :- N>0,integer(N),M is N-1,count(M). main :- count(3000).",
+        false,
+    );
+    let fib = include_str!("prolog/fib.pl").split("\n?-").next().unwrap();
+    execution(c, "fib18", &format!("{fib}\nmain :- fib(18,2584)."), false);
+    let nrev = include_str!("prolog/nrev.pl").split("\n?-").next().unwrap();
+    execution(
+        c,
+        "nrev30x50",
+        &format!("{nrev}\nmain :- mklist(30,L),iter(50,L),nrev([3,2,1],[1,2,3])."),
+        false,
+    );
+    let queens = include_str!("prolog/queens.pl")
+        .split("\n?-")
+        .next()
+        .unwrap();
+    execution(
+        c,
+        "queens8_all",
+        &format!("{queens}\nmain :- queens(8,_),fail."),
+        true,
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("input.txt");
+    std::fs::write(&path, vec![b'a'; 4096]).unwrap();
+    execution(c,"read4096",&format!("scan(_,0). scan(S,N) :- N>0,get_code(S,97),M is N-1,scan(S,M). main :- open('{}',read,S),scan(S,4096),get_code(S,-1),close(S).",path.display()),false);
 }
-
-criterion_group!(benches, benchmark_machine_run, benchmark_unification);
+criterion_group! { name = benches; config = Criterion::default().sample_size(30).warm_up_time(Duration::from_millis(500)).measurement_time(Duration::from_secs(2)); targets = benchmarks }
 criterion_main!(benches);
-

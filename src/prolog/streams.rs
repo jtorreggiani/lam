@@ -5,7 +5,7 @@ use crate::machine::{core::Machine, error_handling::MachineError, term::Term};
 use std::{
     collections::{BTreeMap, VecDeque},
     fs::{File, OpenOptions},
-    io::{self, Read, Seek, SeekFrom, Write},
+    io::{self, BufReader, Read, Seek, SeekFrom, Write},
 };
 type Result<T> = std::result::Result<T, MachineError>;
 
@@ -52,7 +52,7 @@ fn system_error(e: io::Error) -> MachineError {
 }
 #[derive(Debug)]
 enum Device {
-    File(File),
+    File(BufReader<File>),
     Input,
     Output,
     Error,
@@ -208,7 +208,7 @@ impl Stream {
     fn write(&mut self, bytes: &[u8], binary: bool, culprit: &Term) -> Result<()> {
         self.check(false, Some(binary), culprit)?;
         let result = match &mut self.device {
-            Device::File(file) => file.write_all(bytes),
+            Device::File(file) => file.get_mut().write_all(bytes),
             Device::Output => io::stdout().write_all(bytes),
             Device::Error => io::stderr().write_all(bytes),
             _ => unreachable!("direction validated"),
@@ -230,7 +230,7 @@ impl Stream {
     }
     fn flush(&mut self) -> Result<()> {
         match &mut self.device {
-            Device::File(file) => file.flush(),
+            Device::File(file) => file.get_mut().flush(),
             Device::Output => io::stdout().flush(),
             Device::Error => io::stderr().flush(),
             Device::Input => Ok(()),
@@ -250,7 +250,7 @@ impl Stream {
             return Ok("at");
         }
         if let Device::File(file) = &self.device {
-            let metadata = file.metadata().map_err(system_error)?;
+            let metadata = file.get_ref().metadata().map_err(system_error)?;
             if metadata.is_file() && self.offset >= metadata.len() {
                 return Ok("at");
             }
@@ -710,7 +710,7 @@ impl Machine {
         if reposition && file.stream_position().is_err() {
             return Err(permission("open", "source_sink", &path));
         }
-        let mut s = Stream::new(Device::File(file), mode);
+        let mut s = Stream::new(Device::File(BufReader::new(file)), mode);
         s.binary = binary;
         s.reposition = reposition;
         s.eof_action = eof_action;
