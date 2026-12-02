@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "inventory_version": "0.3.0",
+  "inventory_version": "0.4.0",
   "target": "ISO/IEC 13211-1:1995 + Cor 1:2007 + Cor 2:2012 + Cor 3:2017",
   "inventory_complete": false,
   "documents": [
@@ -1943,6 +1943,94 @@
         }
       ],
       "review": null
+    },
+    {
+      "id": "arithmetic.power-underflow",
+      "references": [
+        {
+          "document": "cor-2012",
+          "clause": "9.3.10.3 g"
+        }
+      ],
+      "behavior": "Nonzero powers that round to zero raise underflow; subnormal and exact zero results remain valid.",
+      "status": "tested",
+      "implementation": [
+        "src/machine/numeric.rs"
+      ],
+      "tests": [
+        {
+          "target": "test_iso_power",
+          "name": "nonzero_power_underflow_is_an_error"
+        },
+        {
+          "target": "test_iso_power",
+          "name": "subnormal_and_exact_zero_results_remain_valid"
+        }
+      ],
+      "review": null
+    },
+    {
+      "id": "arithmetic.power-exponent-parity",
+      "references": [
+        {
+          "document": "cor-2012",
+          "clause": "9.3.10.1"
+        }
+      ],
+      "behavior": "Negative floating bases preserve the parity of large integer exponents.",
+      "status": "tested",
+      "implementation": [
+        "src/machine/numeric.rs"
+      ],
+      "tests": [
+        {
+          "target": "test_iso_power",
+          "name": "negative_float_base_retains_integer_exponent_parity"
+        }
+      ],
+      "review": null
+    },
+    {
+      "id": "arithmetic.power-domain-errors",
+      "references": [
+        {
+          "document": "cor-2012",
+          "clause": "9.3.10.3"
+        }
+      ],
+      "behavior": "Power domain, overflow and evaluated-operand errors are catchable formal errors.",
+      "status": "tested",
+      "implementation": [
+        "src/machine/numeric.rs"
+      ],
+      "tests": [
+        {
+          "target": "test_iso_power",
+          "name": "power_domain_overflow_and_evaluated_operand_errors"
+        }
+      ],
+      "review": null
+    },
+    {
+      "id": "write.fixity-context-matrix",
+      "references": [
+        {
+          "document": "cor-2017",
+          "clause": "7.10.5"
+        }
+      ],
+      "behavior": "Writer/reader preserve nested terms across all seven operator fixities and four enclosing contexts.",
+      "status": "tested",
+      "implementation": [
+        "src/prolog/term_io.rs"
+      ],
+      "tests": [
+        {
+          "target": "test_iso_writer_matrix",
+          "name": "all_fixities_preserve_nested_terms_in_four_contexts"
+        }
+      ],
+      "review": null
     }
   ],
   "independent_suites": [
@@ -2061,6 +2149,16 @@
       "state": "resolved",
       "description": "Clause inspection returned raw variable bodies.",
       "resolution": "Clause metadata now reflects term-to-body conversion for direct variable goals and control constructs."
+    },
+    {
+      "id": "D-floating-power",
+      "requirements": [
+        "arithmetic.power-underflow",
+        "arithmetic.power-exponent-parity"
+      ],
+      "state": "resolved",
+      "description": "Floating power could silently underflow or lose the parity of a large integer exponent.",
+      "resolution": "Detect rounded-zero nonzero powers and preserve integer parity before float conversion; focused regressions cover source and serialized execution."
     }
   ]
 }

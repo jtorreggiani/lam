@@ -256,7 +256,27 @@ pub fn apply_binary(op: &str, a: Number, b: Number) -> Result<Number, MachineErr
             if a.as_float() == 0.0 && b.as_float() < 0.0 {
                 return Err(error("undefined"));
             }
-            Number::float(a.as_float().powf(b.as_float()))
+            let base = a.as_float();
+            // Converting a large integer exponent to binary64 loses parity.
+            // Compute the magnitude in floating point, but retain its exact sign.
+            let result = if let I(exponent) = b {
+                if base < 0.0 {
+                    let magnitude = (-base).powf(exponent as f64);
+                    if exponent % 2 != 0 {
+                        -magnitude
+                    } else {
+                        magnitude
+                    }
+                } else {
+                    base.powf(exponent as f64)
+                }
+            } else {
+                base.powf(b.as_float())
+            };
+            if result == 0.0 && base != 0.0 {
+                return Err(error("underflow"));
+            }
+            Number::float(result)
         }
         "atan2" => {
             if a.as_float() == 0.0 && b.as_float() == 0.0 {

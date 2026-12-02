@@ -49,3 +49,13 @@ and odd exponents beyond binary64's exact integer range.
 
 These remaining items are concrete follow-ups under the retained audit
 placeholder, not exclusions or evidence of compliance.
+
+## Power and writer follow-up
+
+Inventory 0.4.0 adds power boundary tests and a 196-case writer matrix across
+seven fixities, seven operand shapes and four contexts. Every case runs through
+both CLI paths. Floating powers now detect rounded-zero underflow and retain
+the sign for odd integer exponents beyond binary64's exact integer range.
+Subnormal results, true zero results, undefined domains, overflow and evaluated
+operand errors have separate regressions. These close demonstrated defects;
+they do not constitute a full floating-point accuracy audit.

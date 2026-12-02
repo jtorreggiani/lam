@@ -1,6 +1,6 @@
 # Measuring general-core conformance
 
-The machine-readable source of truth is `requirements.json`. Version 0.3.0
+The machine-readable source of truth is `requirements.json`. Version 0.4.0
 is a **partial inventory**, not the denominator of the complete standard.
 It currently focuses on stream/term I/O and character conversion, with
 explicit unresolved audits for the rest. Predicate names and clause-level
@@ -119,3 +119,27 @@ Sources:
   notation/reader mismatches, option errors, integer negative powers and
   clause-body metadata. See [the focused review](CORRIGENDUM_3.md) for
   evidence and unresolved obligations. The inventory remains incomplete.
+
+- **0.4.0:** retained prior IDs; added power boundary/parity and the generated
+  operator matrix requirements. Added a reproducible Linux x86-64 container
+  runner. Platform evidence still requires a matching source/ledger fingerprint.
+
+## Local Linux validation from a Mac
+
+With Docker running, execute `scripts/conformance-linux.sh`. It uses a pinned
+Rust 1.93.1 Linux x86-64 image, mounts source read-only, writes reports under
+`target/conformance-linux`, and removes its container when done. On Apple
+silicon this uses emulation; it supplies correctness evidence, not native
+performance evidence. The first run downloads/builds dependencies. Do not edit
+source or the ledger during either platform's evidence collection.
+
+After collecting Mac evidence with `--run --require-local-tests`, combine it:
+
+```sh
+python3 scripts/conformance.py \
+  --evidence target/conformance/evidence.json \
+  --evidence target/conformance-linux/evidence.json \
+  --output target/conformance-combined
+```
+
+Passing both platforms does not remove the normative inventory/review blockers.
