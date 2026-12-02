@@ -228,6 +228,14 @@ pub fn apply_binary(op: &str, a: Number, b: Number) -> Result<Number, MachineErr
         "**" | "^" => {
             if op == "^" {
                 if let (I(x), I(y)) = (a, b) {
+                    if y < 0 {
+                        return match x {
+                            0 => Err(error("undefined")),
+                            1 => Ok(I(1)),
+                            -1 => Ok(I(if y % 2 == 0 { 1 } else { -1 })),
+                            _ => Err(MachineError::type_error("float", a.term())),
+                        };
+                    }
                     if y >= 0 {
                         let mut exponent = y as u64;
                         let mut base = x;

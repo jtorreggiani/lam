@@ -445,7 +445,7 @@ fn compile_clauses(clauses: Vec<Clause>) -> Result<(Vec<Instruction>, HashMap<St
         }
         let source_head=to_machine_term(head,&mut vars);
         let body_term=body.iter().cloned().rev().reduce(|tail,g| Term::Compound(",".into(),vec![g,tail])).unwrap_or(Term::Atom("true".into()));
-        let source_body=to_machine_term(&body_term,&mut vars);
+        let source_body=to_machine_term(&converted_clause_body(&body_term),&mut vars);
         sources.push((source_head,source_body));
         clause_entries.push((key, addr));
     }
@@ -486,10 +486,21 @@ pub(crate) fn compile_meta_template(goal: &Term, leaves: usize) -> Result<Vec<In
     Ok(code)
 }
 
+// Clause inspection exposes the converted body, including variable goals as
+// call/1. Arguments to ordinary predicates (including call/1) remain opaque.
+fn converted_clause_body(term: &Term) -> Term {
+    match term {
+        Term::Var(_) => Term::Compound("call".into(), vec![term.clone()]),
+        Term::Compound(f, args) if args.len() == 2 && matches!(f.as_str(), "," | ";" | "->") =>
+            Term::Compound(f.clone(), args.iter().map(converted_clause_body).collect()),
+        _ => term.clone(),
+    }
+}
+
 pub(crate) fn compile_runtime_clause(head:&Term, body:&Term)->Result<(String,Vec<Instruction>,MachineTerm,MachineTerm),Box<dyn Error>> {
     let mut vars=VarAllocator::new();
     let (key,patterns)=match head {Term::Atom(s)=>(mangle(s,0),vec![]),Term::Compound(f,args)=>(mangle(f,args.len()),args.iter().map(|t|to_machine_term(t,&mut vars)).collect()),_=>return Err("Invalid clause head".into())};
-    let source_head=to_machine_term(head,&mut vars);let source_body=to_machine_term(body,&mut vars);
+    let source_head=to_machine_term(head,&mut vars);let source_body=to_machine_term(&converted_clause_body(body),&mut vars);
     let mut instructions=Vec::new();compile_goal(&mut instructions,&mut vars,body)?;
     instructions.insert(0,Instruction::ClauseHead{nvars:vars.nvars(),patterns:patterns.into()});instructions.push(Instruction::Proceed);
     Ok((key,instructions,source_head,source_body))

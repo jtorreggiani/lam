@@ -80,7 +80,7 @@ area has passed a conformance audit.
 | Dynamic database and procedure properties | Partial | Dynamic declarations, asserta/assertz, retract, abolish, clause/current_predicate, static protection and logical update view. Complete directive, inspection and error audit remains. |
 | All-solutions predicates | Partial | findall/bagof/setof, existential variables, grouping, fresh answers and persistent database/stream side effects. Exhaustive scoping and ordering audit remains. |
 | Streams and character/byte I/O | Partial | Standard/current streams, open/close, aliases, properties, saved positions, flush, character/code/byte get/peek/put, EOF states and actions. Fixed and generated cursor-model regressions cover source and serialized execution. Full clause/error-precedence audit remains. |
-| Term I/O | Partial | read/read_term, writeq/write_canonical/write_term, variables/variable_names/singletons and quoted/ignore_ops/numbervars options. Runtime reader flags/operators, stream effects and generated round trips are tested. write/1–2 now share the standard renderer in both engines. Full lexical and normative error audits remain. |
+| Term I/O | Partial | read/read_term, writeq/write_canonical/write_term, variables/variable_names/singletons and quoted/ignore_ops/numbervars/variable_names write options. Runtime reader flags/operators, stream effects and generated round trips are tested. write/1–2 now share the standard renderer in both engines. Full lexical and normative error audits remain. |
 | Atom/number conversion | Partial | Atom concatenation/splitting, sub_atom, atom/number codes/chars, char_code and atom_length. Character conversion predicates and source/stream reader integration are implemented; complete lexical audit remains. |
 | Processor flags and directives | Partial | Current/set flags, operators, initialization and declaration validation. char_conversion now controls source/stream term reading; debug enables instruction tracing; include/ensure_loaded, source-unit ownership and deferred initialization have regressions. Complete directive/loading audits remain. |
 | Modules and DCGs | Future separate targets | No Part 2 or TS Part 3 claim. |
@@ -254,8 +254,9 @@ renderer with numbervars(true), including in the heap engine. Full published
 clause and error-precedence review is still outstanding.
 
 Supplemental reference: [GNU Prolog term I/O](https://www.gprolog.org/manual/html_node/gprolog038.html).
-Only the standard read options and three standard boolean write options
-are implemented here; GNU-specific options are not treated as ISO requirements.
+Standard read options, the three boolean write options and the Cor.3
+variable_names write option are implemented; GNU-specific options are not
+treated as ISO requirements.
 
 ## Character conversion and writer alignment evidence
 
@@ -332,3 +333,24 @@ for a fresh local closeout report. Both declared platforms, full normative
 reviews, complete independent-suite coverage and the complete inventory are
 still required by `--require-complete`. Passing the Mac gate is not full ISO
 sign-off and does not assert that no further Mac-fixable bugs exist.
+
+## Corrigendum 3 review checkpoint
+
+Inventory 0.3.0 records 17 additional focused requirements. The
+[review and remaining checklist](../conformance/CORRIGENDUM_3.md) links the
+published corrigendum and independent test source. `test_iso_cor3` covers
+writer variable names, option errors, brace/operator/minus notation, declared
+bar parsing, integer negative powers, empty source, existential goal shape,
+processor errors and converted clause bodies.
+
+The changes fix demonstrated gaps; they do not establish full compliance.
+In particular, `^` with integer operands no longer silently produces a float
+for negative exponents: nonunit nonzero bases require a float, unit bases
+produce integers, and zero to a negative power remains undefined. `**` and
+explicit floating-point alternatives retain their existing behavior.
+
+Clause inspection now exposes variable goals as call/1, including within
+conjunction, disjunction and if-then. Ordinary predicate arguments are not
+recursively converted. Writer/parser changes preserve unary-minus structures
+and declared bar operators during round trips. Existing expected output was
+updated for the required spaced prefix-minus notation.

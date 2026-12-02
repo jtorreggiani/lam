@@ -72,6 +72,7 @@ impl Machine {
         let explicit = args.len() == if has_options { 3 } else { 2 };
         let term = &args[usize::from(explicit)];
         let mut read_options = Vec::new();
+        let mut variable_names = HashMap::new();
         let mut write_options = WriteOptions {
             quoted: name == "writeq" || name == "write_canonical",
             ignore_ops: name == "write_canonical",
@@ -101,7 +102,17 @@ impl Machine {
                     }
                     read_options.push((f.to_string(), a[0].clone()));
                 } else {
+                    if f.as_ref() == "variable_names" {
+                        variable_names = self.write_variable_names(&a[0], &option)?;
+                        continue;
+                    }
+                    if !matches!(f.as_ref(), "quoted" | "ignore_ops" | "numbervars") {
+                        return Err(domain_error(kind, &option));
+                    }
                     let value = self.uf.resolve(&a[0]);
+                    if matches!(value, Term::Var(_)) {
+                        return Err(instantiation());
+                    }
                     let flag = match &value {
                         Term::Str(s) if s.as_ref() == "true" => true,
                         Term::Str(s) if s.as_ref() == "false" => false,
@@ -128,6 +139,7 @@ impl Machine {
             let text = Writer {
                 resolve: |t: &Term| self.uf.resolve(t),
                 operators: &self.prolog_operators,
+                variable_names: Some(&variable_names),
             }
             .render_term(term, write_options, 1200, 0)?;
             return self.write_stream_text(&stream, &text);
@@ -160,6 +172,42 @@ impl Machine {
         }
         Ok(())
     }
+    // Validate without unification: naming must not bind any supplied variables.
+    fn write_variable_names(&self, names: &Term, option: &Term) -> Result<HashMap<usize, String>> {
+        let entries = self.prolog_list(names).map_err(|e| {
+            if matches!(&e, MachineError::Exception(Term::Compound(_, a))
+                if matches!(a.first(), Some(Term::Str(s)) if s.as_ref() == "instantiation_error"))
+            {
+                e
+            } else {
+                domain_error("write_option", option)
+            }
+        })?;
+        let mut result = HashMap::new();
+        for entry in entries {
+            let entry = self.uf.resolve(&entry);
+            if matches!(entry, Term::Var(_)) {
+                return Err(instantiation());
+            }
+            let Term::Compound(f, a) = entry else {
+                return Err(domain_error("write_option", option));
+            };
+            if f.as_ref() != "=" || a.len() != 2 {
+                return Err(domain_error("write_option", option));
+            }
+            let name = self.uf.resolve(&a[0]);
+            if matches!(name, Term::Var(_)) {
+                return Err(instantiation());
+            }
+            let Term::Str(name) = name else {
+                return Err(domain_error("write_option", option));
+            };
+            if let Term::Var(id) = self.uf.resolve(&a[1]) {
+                result.entry(id).or_insert_with(|| name.to_string());
+            }
+        }
+        Ok(result)
+    }
     fn read_term_text(&self, stream: &Term) -> Result<Option<String>> {
         let enabled = matches!(self.prolog_flags.get("char_conversion"), Some(Term::Str(s)) if s.as_ref()=="on");
         scan_term(
@@ -182,6 +230,7 @@ pub(crate) fn write_heap_term(
     Writer {
         resolve: |t: &Term| t.clone(),
         operators,
+        variable_names: None,
     }
     .render_term(
         term,
@@ -196,6 +245,7 @@ pub(crate) fn write_heap_term(
 struct Writer<'a, F> {
     resolve: F,
     operators: &'a super::operators::Operators,
+    variable_names: Option<&'a HashMap<usize, String>>,
 }
 impl<F: Fn(&Term) -> Term> Writer<'_, F> {
     fn render_term(
@@ -224,11 +274,15 @@ impl<F: Fn(&Term) -> Term> Writer<'_, F> {
             }
         };
         match value {
-            Term::Var(id) => Ok(format!("_G{id}")),
+            Term::Var(id) => Ok(self
+                .variable_names
+                .and_then(|names| names.get(&id))
+                .cloned()
+                .unwrap_or_else(|| format!("_G{id}"))),
             Term::Str(s) => {
                 let text = atom(&s);
-                if options.quoted
-                    && !options.ignore_ops
+                if !options.ignore_ops
+                    && context < 1200
                     && self.operators.0.contains_key(s.as_ref())
                 {
                     Ok(format!("({text})"))
@@ -287,12 +341,13 @@ impl<F: Fn(&Term) -> Term> Writer<'_, F> {
                         }
                     }
                 }
-                // Keep unary minus applied to a number in functional notation:
-                // the reader folds prefix-minus numeric literals into numbers.
-                let minus_number = f.as_ref() == "-"
-                    && args.len() == 1
-                    && matches!((self.resolve)(&args[0]), Term::Const(_) | Term::Float(_));
-                if !options.ignore_ops && !minus_number {
+                if !options.ignore_ops && f.as_ref() == "{}" && args.len() == 1 {
+                    return Ok(format!(
+                        "{{{}}}",
+                        self.render_term(&args[0], options, 1200, depth + 1)?
+                    ));
+                }
+                if !options.ignore_ops {
                     if let Some((p, s)) = self.operators.0.get(f.as_ref()).and_then(|ops| {
                         ops.iter().find(|(_, s)| {
                             if args.len() == 1 {
@@ -302,21 +357,42 @@ impl<F: Fn(&Term) -> Term> Writer<'_, F> {
                             }
                         })
                     }) {
-                        let name = if f.as_ref() == "," {
-                            ",".into()
+                        let name = if matches!(f.as_ref(), "," | "|") {
+                            f.to_string()
                         } else {
                             atom(&f)
                         };
                         let text = if s.starts_with('f') {
-                            format!(
-                                "{name} {}",
-                                self.render_term(
-                                    &args[0],
-                                    options,
-                                    if s == "fx" { p - 1 } else { *p },
-                                    depth + 1
-                                )?
-                            )
+                            let mut operand = self.render_term(
+                                &args[0],
+                                options,
+                                if s == "fx" { p - 1 } else { *p },
+                                depth + 1,
+                            )?;
+                            if f.as_ref() == "-" {
+                                if matches!((self.resolve)(&args[0]), Term::Const(n) if n >= 0)
+                                    || matches!((self.resolve)(&args[0]), Term::Float(n) if n.value() >= 0.0)
+                                {
+                                    operand = format!("({operand})");
+                                }
+                                if let Term::Compound(inner, a) = (self.resolve)(&args[0]) {
+                                    let infix_or_postfix = self
+                                        .operators
+                                        .0
+                                        .get(inner.as_ref())
+                                        .and_then(|ops| {
+                                            ops.iter().find(|(_, spec)| {
+                                                (a.len() == 1 && spec.len() == 2)
+                                                    || (a.len() == 2 && spec.len() == 3)
+                                            })
+                                        })
+                                        .is_some_and(|(_, spec)| !spec.starts_with('f'));
+                                    if infix_or_postfix {
+                                        operand = format!("({operand})");
+                                    }
+                                }
+                            }
+                            format!("{name} {operand}")
                         } else if s.ends_with('f') {
                             format!(
                                 "{} {name}",

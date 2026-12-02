@@ -428,6 +428,14 @@ impl Machine {
                 if a.len() != 1 {
                     return Err(domain_error(kind, &t));
                 }
+                let known = if kind == "close_option" {
+                    f.as_ref() == "force"
+                } else {
+                    matches!(f.as_ref(), "alias" | "type" | "reposition" | "eof_action")
+                };
+                if !known {
+                    return Err(domain_error(kind, &t));
+                }
                 let value = self.uf.resolve(&a[0]);
                 if matches!(value, Term::Var(_)) {
                     return Err(instantiation());

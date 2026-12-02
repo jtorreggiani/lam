@@ -35,7 +35,8 @@ class GateTests(unittest.TestCase):
         d['inventory_complete']=True
         d['supported_platforms']=['linux-x86_64']
         d['deviations']=[]
-        d['independent_suites'][0].update(complete=True,requirements=[d['requirements'][0]['id']])
+        for suite in d['independent_suites']:
+            suite.update(complete=True,requirements=[d['requirements'][0]['id']])
         return d
 
     def test_consecutive_execution_results_are_all_recorded(self):

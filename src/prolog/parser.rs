@@ -229,13 +229,15 @@ impl Parser {
     }
     fn parse_disjunction(&mut self)->Result<Term,ParseError>{Ok(self.parse_operator(1200)?.0)}
     fn parse_expr(&mut self)->Result<Term,ParseError>{Ok(self.parse_operator(999)?.0)}
-    fn operator_name(token:&Token)->Option<&str>{match token {Token::Atom(s)|Token::Op(s)=>Some(s),Token::Comma=>Some(","),_=>None}}
+    fn operator_name(token:&Token)->Option<&str>{match token {Token::Atom(s)|Token::Op(s)=>Some(s),Token::Comma=>Some(","),Token::Bar=>Some("|"),_=>None}}
     fn parse_operator(&mut self,max:u16)->Result<(Term,u16),ParseError>{
         let prefix=self.peek().and_then(Self::operator_name).and_then(|name|self.operators.0.get(name).and_then(|ops|ops.iter().find(|(p,s)|*p<=max&&s.starts_with('f'))).map(|(p,s)|(name.to_string(),*p,s.clone())));
         let has_operand=!matches!(self.tokens.get(self.pos+1),None|Some(Token::Comma|Token::RParen|Token::RBracket|Token::RBrace|Token::Bar));
         let (mut left,mut priority)=if let Some((name,p,s))=prefix.filter(|_|has_operand&&!matches!(self.tokens.get(self.pos+1),Some(Token::LParen))) {
-            self.advance();let arg=self.parse_operator(if s=="fx"{p-1}else{p})?.0;
-            let value=match (name.as_str(),arg){("-",Term::Number(n))=>Term::Number(n.checked_neg().ok_or_else(||ParseError::UnexpectedToken("Integer overflow".into()))?),("-",Term::Float(n))=>Term::Float(crate::machine::numeric::Float::new(-n.value()).unwrap()),(_,arg)=>Term::Compound(name,vec![arg])};
+            self.advance();
+            let numeric_token = matches!(self.peek(), Some(Token::Int(_) | Token::Float(_)));
+            let arg=self.parse_operator(if s=="fx"{p-1}else{p})?.0;
+            let value=match (name.as_str(),arg){("-",Term::Number(n)) if numeric_token=>Term::Number(n.checked_neg().ok_or_else(||ParseError::UnexpectedToken("Integer overflow".into()))?),("-",Term::Float(n)) if numeric_token=>Term::Float(crate::machine::numeric::Float::new(-n.value()).unwrap()),(_,arg)=>Term::Compound(name,vec![arg])};
             (value,p)
         }else{(self.parse_primary()?,0)};
         loop {

@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "inventory_version": "0.2.0",
+  "inventory_version": "0.3.0",
   "target": "ISO/IEC 13211-1:1995 + Cor 1:2007 + Cor 2:2012 + Cor 3:2017",
   "inventory_complete": false,
   "documents": [
@@ -26,7 +26,7 @@
       "id": "cor-2017",
       "review_complete": false,
       "review": null,
-      "availability": "Public preview or supplemental material only; full normative review pending."
+      "availability": "Published 2017 corrigendum text visible in ANSI/DS preview; focused implementation review recorded in conformance/CORRIGENDUM_3.md. Full audit remains open."
     }
   ],
   "areas": [
@@ -1548,6 +1548,401 @@
         }
       ],
       "review": null
+    },
+    {
+      "id": "write.variable-names",
+      "references": [
+        {
+          "document": "cor-2017",
+          "clause": "7.10.4"
+        }
+      ],
+      "behavior": "Named variables preserve aliases and use the first matching association.",
+      "status": "tested",
+      "implementation": [
+        "src/prolog/term_io.rs"
+      ],
+      "tests": [
+        {
+          "target": "test_iso_cor3",
+          "name": "named_variables_preserve_aliases_and_leftmost_name"
+        },
+        {
+          "target": "test_iso_cor3",
+          "name": "named_variables_explicit_stream_round_trip"
+        }
+      ],
+      "review": null
+    },
+    {
+      "id": "write.raw-variable-names",
+      "references": [
+        {
+          "document": "cor-2017",
+          "clause": "7.10.5 a1"
+        }
+      ],
+      "behavior": "Names are emitted without quoting, including nonidentifier atoms.",
+      "status": "tested",
+      "implementation": [
+        "src/prolog/term_io.rs"
+      ],
+      "tests": [
+        {
+          "target": "test_iso_cor3",
+          "name": "names_are_raw_atoms_not_restricted_variable_identifiers"
+        }
+      ],
+      "review": null
+    },
+    {
+      "id": "write.naming-does-not-bind",
+      "references": [
+        {
+          "document": "cor-2017",
+          "clause": "7.10.4"
+        }
+      ],
+      "behavior": "Naming ignores nonvariable targets and leaves bindings unchanged.",
+      "status": "tested",
+      "implementation": [
+        "src/prolog/term_io.rs"
+      ],
+      "tests": [
+        {
+          "target": "test_iso_cor3",
+          "name": "names_ignore_bound_values_and_do_not_bind_variables"
+        }
+      ],
+      "review": null
+    },
+    {
+      "id": "write.naming-option-precedence",
+      "references": [
+        {
+          "document": "cor-2017",
+          "clause": "7.10.4"
+        }
+      ],
+      "behavior": "The final naming option replaces earlier mappings; names are local to a call.",
+      "status": "tested",
+      "implementation": [
+        "src/prolog/term_io.rs"
+      ],
+      "tests": [
+        {
+          "target": "test_iso_cor3",
+          "name": "last_variable_names_option_replaces_previous_mapping"
+        },
+        {
+          "target": "test_iso_cor3",
+          "name": "naming_is_local_to_each_write_call"
+        }
+      ],
+      "review": null
+    },
+    {
+      "id": "write.naming-errors",
+      "references": [
+        {
+          "document": "cor-2017",
+          "clause": "8.14.2.3"
+        }
+      ],
+      "behavior": "Malformed naming options fail before output.",
+      "status": "tested",
+      "implementation": [
+        "src/prolog/term_io.rs"
+      ],
+      "tests": [
+        {
+          "target": "test_iso_cor3",
+          "name": "invalid_names_raise_option_errors_before_output"
+        },
+        {
+          "target": "test_iso_cor3",
+          "name": "later_invalid_options_prevent_all_output"
+        },
+        {
+          "target": "test_iso_cor3",
+          "name": "cyclic_name_lists_are_rejected_without_output"
+        }
+      ],
+      "review": null
+    },
+    {
+      "id": "write.boolean-option-instantiation",
+      "references": [
+        {
+          "document": "cor-2017",
+          "clause": "8.14.2.3 b"
+        }
+      ],
+      "behavior": "Unbound boolean option arguments raise instantiation errors.",
+      "status": "tested",
+      "implementation": [
+        "src/prolog/term_io.rs"
+      ],
+      "tests": [
+        {
+          "target": "test_iso_cor3",
+          "name": "boolean_option_variables_require_instantiation"
+        }
+      ],
+      "review": null
+    },
+    {
+      "id": "options.unknown-variable-component",
+      "references": [
+        {
+          "document": "cor-2017",
+          "clause": "5.5.12"
+        }
+      ],
+      "behavior": "Unknown option constructors raise domain errors even with variable arguments.",
+      "status": "tested",
+      "implementation": [
+        "src/prolog/term_io.rs",
+        "src/prolog/streams.rs"
+      ],
+      "tests": [
+        {
+          "target": "test_iso_cor3",
+          "name": "unknown_options_with_variables_raise_domain_errors"
+        }
+      ],
+      "review": null
+    },
+    {
+      "id": "options.outer-list-errors",
+      "references": [
+        {
+          "document": "cor-2017",
+          "clause": "8.1.3 Note 7"
+        }
+      ],
+      "behavior": "Outer malformed option lists retain list errors, distinct from invalid inner option values.",
+      "status": "tested",
+      "implementation": [
+        "src/prolog/term_io.rs",
+        "src/prolog/streams.rs"
+      ],
+      "tests": [
+        {
+          "target": "test_iso_cor3",
+          "name": "outer_option_lists_keep_list_type_errors"
+        }
+      ],
+      "review": null
+    },
+    {
+      "id": "write.brace-notation",
+      "references": [
+        {
+          "document": "cor-2017",
+          "clause": "7.10.5 e3"
+        }
+      ],
+      "behavior": "Brace terms use brace notation unless ignore_ops is true.",
+      "status": "tested",
+      "implementation": [
+        "src/prolog/term_io.rs"
+      ],
+      "tests": [
+        {
+          "target": "test_iso_cor3",
+          "name": "braces_use_syntax_except_when_operators_are_ignored"
+        }
+      ],
+      "review": null
+    },
+    {
+      "id": "write.minus-infix-parentheses",
+      "references": [
+        {
+          "document": "cor-2017",
+          "clause": "7.10.5 h"
+        }
+      ],
+      "behavior": "Unary minus brackets an infix operand.",
+      "status": "tested",
+      "implementation": [
+        "src/prolog/term_io.rs"
+      ],
+      "tests": [
+        {
+          "target": "test_iso_cor3",
+          "name": "unary_minus_parenthesizes_infix_operand"
+        }
+      ],
+      "review": null
+    },
+    {
+      "id": "write.operator-atom-and-bar",
+      "references": [
+        {
+          "document": "cor-2017",
+          "clause": "7.10.5 h"
+        }
+      ],
+      "behavior": "Operator atoms in arguments are bracketed and bar operators are emitted unquoted.",
+      "status": "tested",
+      "implementation": [
+        "src/prolog/term_io.rs"
+      ],
+      "tests": [
+        {
+          "target": "test_iso_cor3",
+          "name": "operator_atoms_and_bar_are_unambiguous_in_output"
+        },
+        {
+          "target": "test_iso_cor3",
+          "name": "bar_operator_round_trips_without_changing_list_tails"
+        }
+      ],
+      "review": null
+    },
+    {
+      "id": "syntax.minus-grouped-number",
+      "references": [
+        {
+          "document": "cor-2017",
+          "clause": "7.10.5 h"
+        }
+      ],
+      "behavior": "Reading writer output preserves unary-minus structures around parenthesized numbers.",
+      "status": "tested",
+      "implementation": [
+        "src/prolog/parser.rs",
+        "src/prolog/term_io.rs"
+      ],
+      "tests": [
+        {
+          "target": "test_iso_cor3",
+          "name": "prefix_minus_distinguishes_numbers_from_structures"
+        }
+      ],
+      "review": null
+    },
+    {
+      "id": "arithmetic.negative-integer-power",
+      "references": [
+        {
+          "document": "cor-2017",
+          "clause": "9.3.10.3 e"
+        }
+      ],
+      "behavior": "Negative integer exponents require a float base except the exceptional integer bases.",
+      "status": "tested",
+      "implementation": [
+        "src/machine/numeric.rs"
+      ],
+      "tests": [
+        {
+          "target": "test_iso_cor3",
+          "name": "integer_negative_powers_require_a_float_base"
+        },
+        {
+          "target": "test_iso_cor3",
+          "name": "integer_power_exceptional_bases_keep_integer_results"
+        },
+        {
+          "target": "test_iso_cor3",
+          "name": "negative_integer_power_matrix_including_large_exponents"
+        }
+      ],
+      "review": null
+    },
+    {
+      "id": "processor.cor3-error-examples",
+      "references": [
+        {
+          "document": "cor-2017",
+          "clause": "8.5.1.4; 8.17.1.4"
+        }
+      ],
+      "behavior": "Processor limit and unknown-flag examples raise the specified formal errors.",
+      "status": "tested",
+      "implementation": [
+        "src/prolog/config.rs",
+        "src/prolog/library.rs"
+      ],
+      "tests": [
+        {
+          "target": "test_iso_cor3",
+          "name": "processor_limit_and_unknown_flag_errors"
+        }
+      ],
+      "review": null
+    },
+    {
+      "id": "syntax.empty-text",
+      "references": [
+        {
+          "document": "cor-2017",
+          "clause": "6.2.1"
+        }
+      ],
+      "behavior": "Empty or layout-only source text is accepted.",
+      "status": "tested",
+      "implementation": [
+        "src/prolog/parser.rs",
+        "src/prolog/term_io.rs"
+      ],
+      "tests": [
+        {
+          "target": "test_iso_cor3",
+          "name": "empty_and_layout_only_sources_are_valid_texts"
+        }
+      ],
+      "review": null
+    },
+    {
+      "id": "solutions.iterated-goal-shape",
+      "references": [
+        {
+          "document": "cor-2017",
+          "clause": "7.1.6.3"
+        }
+      ],
+      "behavior": "Existential recognition examines shape without binding an unbound goal.",
+      "status": "tested",
+      "implementation": [
+        "src/prolog/solutions.rs"
+      ],
+      "tests": [
+        {
+          "target": "test_iso_cor3",
+          "name": "variable_iterated_goal_is_not_instantiated_to_existential"
+        }
+      ],
+      "review": null
+    },
+    {
+      "id": "database.converted-clause-body",
+      "references": [
+        {
+          "document": "cor-2017",
+          "clause": "8.9.2.1 e"
+        }
+      ],
+      "behavior": "Stored clause bodies expose converted variable goals through clause/2.",
+      "status": "tested",
+      "implementation": [
+        "src/prolog/compiler.rs",
+        "src/prolog/database.rs"
+      ],
+      "tests": [
+        {
+          "target": "test_iso_cor3",
+          "name": "asserted_variable_body_is_converted_to_call"
+        },
+        {
+          "target": "test_iso_cor3",
+          "name": "body_conversion_recurses_only_through_control_constructs"
+        }
+      ],
+      "review": null
     }
   ],
   "independent_suites": [
@@ -1570,6 +1965,22 @@
         "external.wg17-11",
         "external.wg17-16",
         "external.wg17-17"
+      ]
+    },
+    {
+      "id": "wg17-variable-names-subset",
+      "source": "https://www.complang.tuwien.ac.at/ulrich/iso-prolog/variable_names",
+      "revision": "Retrieved 2026-12-01; adapted grouped cases 1,2,4-12,14-16,21,22,27,30,31,33,34,36,43,44,50-52,56,65,67,68,71,74.",
+      "scope": "Grouped write-name, option-error and unary-minus cases; finite-file execution in source and serialized paths. Individual source cases are not counted as separate ledger requirements.",
+      "complete": false,
+      "requirements": [
+        "write.variable-names",
+        "write.raw-variable-names",
+        "write.naming-does-not-bind",
+        "write.naming-option-precedence",
+        "write.naming-errors",
+        "options.unknown-variable-component",
+        "write.minus-infix-parentheses"
       ]
     }
   ],
@@ -1610,6 +2021,46 @@
       "state": "resolved",
       "description": "Raw tabs and newlines in quoted text were accepted.",
       "resolution": "Rejected unescaped control characters; retained escaped newline continuation with external regressions."
+    },
+    {
+      "id": "D-write-names",
+      "requirements": [
+        "write.variable-names",
+        "write.naming-errors"
+      ],
+      "state": "resolved",
+      "description": "Standard write variable_names option was rejected.",
+      "resolution": "Added validated per-call names, alias handling, raw output and option errors."
+    },
+    {
+      "id": "D-power-negative",
+      "requirements": [
+        "arithmetic.negative-integer-power"
+      ],
+      "state": "resolved",
+      "description": "Integer negative powers silently converted to floats.",
+      "resolution": "Nonintegral integer powers raise type_error(float,Base); unit bases retain integer results."
+    },
+    {
+      "id": "D-writer-syntax",
+      "requirements": [
+        "write.brace-notation",
+        "write.minus-infix-parentheses",
+        "syntax.minus-grouped-number",
+        "write.operator-atom-and-bar"
+      ],
+      "state": "resolved",
+      "description": "Writer notation and parser did not preserve all reviewed Cor.3 structures.",
+      "resolution": "Added brace notation, parentheses, numeric-token-sensitive minus folding and declared bar parsing."
+    },
+    {
+      "id": "D-clause-conversion",
+      "requirements": [
+        "database.converted-clause-body"
+      ],
+      "state": "resolved",
+      "description": "Clause inspection returned raw variable bodies.",
+      "resolution": "Clause metadata now reflects term-to-body conversion for direct variable goals and control constructs."
     }
   ]
 }

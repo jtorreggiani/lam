@@ -1,6 +1,6 @@
 # Measuring general-core conformance
 
-The machine-readable source of truth is `requirements.json`. Version 0.2.0
+The machine-readable source of truth is `requirements.json`. Version 0.3.0
 is a **partial inventory**, not the denominator of the complete standard.
 It currently focuses on stream/term I/O and character conversion, with
 explicit unresolved audits for the rest. Predicate names and clause-level
@@ -113,3 +113,9 @@ Sources:
   now has execution evidence. Added the Mac platform and a separately named
   local-test gate. These additions change the tracked denominator, not an
   overall compliance estimate.
+
+- **0.3.0:** retained every earlier ID; added 17 focused Corrigendum 3
+  requirements and an adapted WG17 variable-names subset. Fixed writer names,
+  notation/reader mismatches, option errors, integer negative powers and
+  clause-body metadata. See [the focused review](CORRIGENDUM_3.md) for
+  evidence and unresolved obligations. The inventory remains incomplete.

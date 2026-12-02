@@ -181,7 +181,7 @@ fn heap_and_reference_share_standard_write_semantics() {
     let source = "main :- write((a+b)*c),nl,write('$VAR'(27)),nl,write([a-b,'-'(1)]),nl.";
     let (code, _) = compile_prolog(source).unwrap();
     assert!(HeapMachine::try_new(&code).is_some());
-    let expected = "(a + b) * c\nB1\n[a-b, -(1)]\n";
+    let expected = "(a + b) * c\nB1\n[a-b, - (1)]\n";
     check(source, expected, true);
     check(
         "main :- call(write((a+b)*c)),nl,call(write('$VAR'(27))),nl,call(write([a-b,'-'(1)])),nl.",
