@@ -152,7 +152,10 @@ impl Machine {
                 _ => "codes",
             };
             let ast = super::parser::parse_term_in_context(&text, &self.prolog_operators, quotes)
-                .map_err(|e| syntax(format!("{e:?}")))?;
+                .map_err(|e| {
+                    let detail = format!("{e:?}");
+                    e.into_input_error(detail)
+                })?;
             variables.convert(self, ast)
         } else {
             Term::str("end_of_file")
@@ -544,6 +547,8 @@ impl<F: FnMut(usize) -> Result<Option<char>>> TermReader<'_, F> {
             }
             if c == '\'' || c == '"' {
                 let char_code = c == '\''
+                    && !(self.raw(1)? == Some('\'') && self.raw(2)? != Some('\''))
+                    && !(self.raw(1)? == Some('\\') && self.raw(2)? == Some('\n'))
                     && text.ends_with('0')
                     && text
                         .chars()
@@ -556,6 +561,9 @@ impl<F: FnMut(usize) -> Result<Option<char>>> TermReader<'_, F> {
                     text.push(c);
                     if c == '\\' {
                         self.read_escape_text(&mut text)?;
+                    } else if c == '\'' {
+                        // A quote character code contains two quotes after 0'.
+                        text.push(self.required_char()?);
                     }
                 } else {
                     loop {

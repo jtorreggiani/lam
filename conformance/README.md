@@ -1,6 +1,6 @@
 # Measuring general-core conformance
 
-The machine-readable source of truth is `requirements.json`. Version 0.4.0
+The machine-readable source of truth is `requirements.json`. Version 0.7.0
 is a **partial inventory**, not the denominator of the complete standard.
 It currently focuses on stream/term I/O and character conversion, with
 explicit unresolved audits for the rest. Predicate names and clause-level
@@ -87,8 +87,8 @@ agreement are regression evidence, not substitutes for normative review.
 
 ## Independent evidence
 
-`test_iso_external` adapts twelve WG17 syntax cases (5, 6, 7, 9, 10, 11,
-16, 17, 101, 102, 104, 108),
+`test_iso_external` adapts sixteen WG17 syntax cases (5, 6, 7, 9, 10, 11,
+16, 17, 101, 102, 104, 108, 116, 117, 177, 213),
 recording provenance in the test and ledger. They run through read/2 and
 call/1 in both source and serialized execution. The external-suite record
 is explicitly incomplete. Expansion must preserve each case's identity,
@@ -143,3 +143,21 @@ python3 scripts/conformance.py \
 ```
 
 Passing both platforms does not remove the normative inventory/review blockers.
+
+- **0.5.0:** added four numeric-text mode/error requirements and a WG17
+  subset. Recorded the separately identified numeric lexical gap as `missing`
+  with an open deviation; the general term parser remains too permissive.
+
+- **0.6.0:** closed the recorded numeric lexical-isolation gap with a dedicated
+  numeric entry point sharing token scanning with the source parser. Added
+  leading-layout/comment, full-consumption, nonnumeric-syntax and reader-setting
+  regressions. No requirements were removed or promoted to normative verification.
+
+- **0.7.0:** added character-code quote/control and continued-operator
+  requirements. The source/stream scanners and numeric conversion agree on
+  the corrected lexical forms. Four additional WG17 reader cases are mapped.
+
+- **0.8.0:** distinguished unrepresentable numeric literals from malformed syntax,
+  with conversion and stream-recovery requirements. Added WG17 floating-limit
+  cases and processor integer/binary64 boundary regressions. Normative review
+  and the complete external suites remain open.

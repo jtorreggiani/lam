@@ -19,7 +19,11 @@ fn atom(t: &Term) -> Result<&str> {
     }
 }
 fn character(t: &Term) -> Result<char> {
-    let s = atom(t)?;
+    let s = match t {
+        Term::Str(s) => s,
+        Term::Var(_) => return Err(instantiation()),
+        _ => return Err(type_error("character", t)),
+    };
     let mut chars = s.chars();
     match (chars.next(), chars.next()) {
         (Some(c), None) => Ok(c),
@@ -66,6 +70,62 @@ impl Machine {
         }
         self.invoke_prolog(vec![goal])
     }
+    /// A complete character/code list selects parsing, independently of whether
+    /// Number is bound. Otherwise a bound Number selects output unification.
+    fn number_text(&mut self, args: &[Term], codes: bool) -> Result<()> {
+        let number = self.uf.resolve(&args[0]);
+        if !matches!(number, Term::Var(_) | Term::Const(_) | Term::Float(_)) {
+            return Err(type_error("number", &number));
+        }
+        let mut cursor = &args[1];
+        let mut seen = std::collections::HashSet::new();
+        let mut complete = true;
+        let mut text = String::new();
+        loop {
+            match self.uf.resolve_ref(cursor) {
+                Term::Var(_) => {
+                    complete = false;
+                    break;
+                }
+                Term::Str(s) if s.as_ref() == "[]" => break,
+                Term::Compound(f, a) if f.as_ref() == "." && a.len() == 2 => {
+                    if !seen.insert(a.as_ptr()) {
+                        return Err(type_error("list", &args[1]));
+                    }
+                    let head = self.uf.resolve_ref(&a[0]);
+                    if matches!(head, Term::Var(_)) {
+                        complete = false;
+                    } else {
+                        text.push(if codes { code(head)? } else { character(head)? });
+                    }
+                    cursor = &a[1];
+                }
+                _ => return Err(type_error("list", &args[1])),
+            }
+        }
+        if complete {
+            let parsed = match super::parser::parse_number_text(&text) {
+                Ok(super::ast::Term::Number(n)) => Term::Const(n),
+                Ok(super::ast::Term::Float(n)) => Term::Float(n),
+                Err(e) => return Err(e.into_input_error("number".into())),
+                Ok(_) => unreachable!("numeric entry point only produces numbers"),
+            };
+            return self.unify(&args[0], &parsed);
+        }
+        let spelling = match number {
+            Term::Const(n) => n.to_string(),
+            Term::Float(n) => n.to_string(),
+            _ => return Err(instantiation()),
+        };
+        let output = list(spelling.chars().map(|c| {
+            if codes {
+                Term::Const(c as i64)
+            } else {
+                Term::str(c.to_string())
+            }
+        }));
+        self.unify(&args[1], &output)
+    }
     pub(crate) fn text_library(&mut self, name: &str, args: &[Term]) -> Result<()> {
         let values: Vec<_> = args.iter().map(|a| self.uf.resolve(a)).collect();
         match name {
@@ -86,19 +146,11 @@ impl Machine {
                     self.unify(&args[1], &Term::Const(c as i64))
                 }
             }
-            "atom_codes" | "atom_chars" | "number_codes" | "number_chars" => {
+            "number_codes" | "number_chars" => self.number_text(args, name.ends_with("codes")),
+            "atom_codes" | "atom_chars" => {
                 let codes = name.ends_with("codes");
-                let numeric = name.starts_with("number");
                 if !matches!(values[0], Term::Var(_)) {
-                    let text = if numeric {
-                        match &values[0] {
-                            Term::Const(n) => n.to_string(),
-                            Term::Float(f) => f.to_string(),
-                            t => return Err(type_error("number", t)),
-                        }
-                    } else {
-                        atom(&values[0])?.to_string()
-                    };
+                    let text = atom(&values[0])?.to_string();
                     // Validate instantiated list elements, while allowing an open output tail.
                     let mut cursor = &args[1];
                     let mut seen = std::collections::HashSet::new();
@@ -138,20 +190,7 @@ impl Machine {
                         let t = self.uf.resolve(&item);
                         text.push(if codes { code(&t)? } else { character(&t)? });
                     }
-                    let result = if numeric {
-                        match super::parser::parse_term(&text) {
-                            Ok(super::ast::Term::Number(n)) => Term::Const(n),
-                            Ok(super::ast::Term::Float(f)) => Term::Float(f),
-                            _ => {
-                                return Err(error(Term::compound(
-                                    "syntax_error",
-                                    vec![Term::str("number")],
-                                )))
-                            }
-                        }
-                    } else {
-                        Term::str(text)
-                    };
+                    let result = Term::str(text);
                     self.unify(&args[0], &result)
                 }
             }

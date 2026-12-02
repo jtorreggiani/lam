@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "inventory_version": "0.4.0",
+  "inventory_version": "0.8.0",
   "target": "ISO/IEC 13211-1:1995 + Cor 1:2007 + Cor 2:2012 + Cor 3:2017",
   "inventory_complete": false,
   "documents": [
@@ -2031,14 +2031,284 @@
         }
       ],
       "review": null
+    },
+    {
+      "id": "number-text.complete-input",
+      "references": [
+        {
+          "document": "iso-1995",
+          "clause": "8.16.7; 8.16.8"
+        },
+        {
+          "document": "cor-2012",
+          "clause": "8.16.7.3; 8.16.8.3"
+        }
+      ],
+      "behavior": "Complete lists select numeric parsing even with a bound number.",
+      "status": "tested",
+      "implementation": [
+        "src/prolog/text.rs"
+      ],
+      "tests": [
+        {
+          "target": "test_iso_number_text",
+          "name": "complete_lists_are_parsed_even_when_number_is_bound"
+        },
+        {
+          "target": "test_iso_number_text",
+          "name": "parsing_preserves_number_types_and_does_not_evaluate_expressions"
+        }
+      ],
+      "review": null
+    },
+    {
+      "id": "number-text.syntax-errors",
+      "references": [
+        {
+          "document": "iso-1995",
+          "clause": "8.16.7; 8.16.8"
+        },
+        {
+          "document": "cor-2012",
+          "clause": "8.16.7.3; 8.16.8.3"
+        }
+      ],
+      "behavior": "Complete invalid numeric text raises syntax errors rather than logical failure.",
+      "status": "tested",
+      "implementation": [
+        "src/prolog/text.rs"
+      ],
+      "tests": [
+        {
+          "target": "test_iso_number_text",
+          "name": "complete_invalid_spelling_raises_syntax_error"
+        }
+      ],
+      "review": null
+    },
+    {
+      "id": "number-text.partial-output",
+      "references": [
+        {
+          "document": "iso-1995",
+          "clause": "8.16.7; 8.16.8"
+        },
+        {
+          "document": "cor-2012",
+          "clause": "8.16.7.3; 8.16.8.3"
+        }
+      ],
+      "behavior": "Partial lists generate the number spelling by ordinary unification.",
+      "status": "tested",
+      "implementation": [
+        "src/prolog/text.rs"
+      ],
+      "tests": [
+        {
+          "target": "test_iso_number_text",
+          "name": "incomplete_lists_generate_spelling_and_preserve_failure_bindings"
+        }
+      ],
+      "review": null
+    },
+    {
+      "id": "number-text.argument-errors",
+      "references": [
+        {
+          "document": "iso-1995",
+          "clause": "8.16.7; 8.16.8"
+        },
+        {
+          "document": "cor-2012",
+          "clause": "8.16.7.3; 8.16.8.3"
+        }
+      ],
+      "behavior": "Malformed lists, characters and codes produce formal errors without binding variables.",
+      "status": "tested",
+      "implementation": [
+        "src/prolog/text.rs"
+      ],
+      "tests": [
+        {
+          "target": "test_iso_number_text",
+          "name": "noncharacters_raise_character_errors_before_generation"
+        },
+        {
+          "target": "test_iso_number_text",
+          "name": "partial_input_and_malformed_lists_have_structured_errors"
+        },
+        {
+          "target": "test_iso_number_text",
+          "name": "cyclic_lists_and_invalid_codes_terminate_with_formal_errors"
+        }
+      ],
+      "review": null
+    },
+    {
+      "id": "number-text.lexical-isolation",
+      "references": [
+        {
+          "document": "iso-1995",
+          "clause": "8.16.7.1; 8.16.8.1"
+        }
+      ],
+      "behavior": "Numeric conversion must enforce numeric text syntax rather than general term syntax, including rejecting trailing layout and parenthesized terms.",
+      "status": "tested",
+      "implementation": [
+        "src/prolog/text.rs",
+        "src/prolog/parser.rs"
+      ],
+      "tests": [
+        {
+          "target": "test_iso_number_text",
+          "name": "numeric_text_accepts_leading_layout_comments_and_numeric_notations"
+        },
+        {
+          "target": "test_iso_number_text",
+          "name": "numeric_text_rejects_trailing_text_and_general_term_syntax"
+        },
+        {
+          "target": "test_iso_number_text",
+          "name": "numeric_text_ignores_reader_operator_and_conversion_settings"
+        }
+      ],
+      "review": null
+    },
+    {
+      "id": "syntax.character-code-quote",
+      "references": [
+        {
+          "document": "iso-1995",
+          "clause": "6.4.4"
+        }
+      ],
+      "behavior": "Doubled quote character codes are distinguished from an adjacent empty quoted atom.",
+      "status": "tested",
+      "implementation": [
+        "src/prolog/parser.rs",
+        "src/prolog/term_io.rs"
+      ],
+      "tests": [
+        {
+          "target": "test_iso_external",
+          "name": "wg17_116_doubled_quote_character_code"
+        },
+        {
+          "target": "test_iso_external",
+          "name": "wg17_117_single_quote_character_code_is_invalid"
+        },
+        {
+          "target": "test_iso_number_text",
+          "name": "empty_atom_operators_are_not_mistaken_for_character_codes"
+        }
+      ],
+      "review": null
+    },
+    {
+      "id": "syntax.character-code-controls",
+      "references": [
+        {
+          "document": "iso-1995",
+          "clause": "6.4.4"
+        }
+      ],
+      "behavior": "Unescaped control characters are rejected in character-code constants; escaped controls remain valid.",
+      "status": "tested",
+      "implementation": [
+        "src/prolog/parser.rs",
+        "src/prolog/term_io.rs"
+      ],
+      "tests": [
+        {
+          "target": "test_iso_external",
+          "name": "wg17_177_raw_tab_character_code_is_invalid"
+        },
+        {
+          "target": "test_iso_number_text",
+          "name": "character_code_quotes_and_controls_follow_numeric_grammar"
+        }
+      ],
+      "review": null
+    },
+    {
+      "id": "syntax.zero-continued-operator",
+      "references": [
+        {
+          "document": "iso-1995",
+          "clause": "6.4.4"
+        }
+      ],
+      "behavior": "A quoted operator with escaped newline after zero is not consumed as a character-code constant.",
+      "status": "tested",
+      "implementation": [
+        "src/prolog/parser.rs",
+        "src/prolog/term_io.rs"
+      ],
+      "tests": [
+        {
+          "target": "test_iso_external",
+          "name": "wg17_213_continued_quoted_operator_after_zero"
+        }
+      ],
+      "review": null
+    },
+    {
+      "id": "number-text.representation",
+      "references": [
+        {
+          "document": "iso-1995",
+          "clause": "8.16.7; 8.16.8"
+        }
+      ],
+      "behavior": "Out-of-range numeric input raises representation_error(number); representable boundary values parse and arithmetic retains evaluation errors.",
+      "status": "tested",
+      "implementation": [
+        "src/prolog/parser.rs",
+        "src/prolog/text.rs",
+        "src/prolog/term_io.rs"
+      ],
+      "tests": [
+        {
+          "target": "test_iso_number_text",
+          "name": "numeric_limits_raise_representation_errors"
+        },
+        {
+          "target": "test_iso_number_text",
+          "name": "representable_numeric_boundaries_remain_valid"
+        }
+      ],
+      "review": null
+    },
+    {
+      "id": "read.numeric-representation",
+      "references": [
+        {
+          "document": "iso-1995",
+          "clause": "7.12.2; 8.14.1"
+        }
+      ],
+      "behavior": "Term readers preserve numeric representation errors and resume at the following term.",
+      "status": "tested",
+      "implementation": [
+        "src/prolog/parser.rs",
+        "src/prolog/text.rs",
+        "src/prolog/term_io.rs"
+      ],
+      "tests": [
+        {
+          "target": "test_iso_term_io",
+          "name": "numeric_representation_errors_consume_the_term_and_allow_recovery"
+        }
+      ],
+      "review": null
     }
   ],
   "independent_suites": [
     {
       "id": "wg17-syntax-subset",
       "source": "https://www.complang.tuwien.ac.at/ulrich/iso-prolog/conformity_testing",
-      "revision": "Public table retrieved 2026-12-01; adapted cases 5, 6, 7, 9, 10, 11, 16, 17, 101, 102, 104, 108.",
-      "scope": "Twelve adapted reader cases only; not the full external suite.",
+      "revision": "Retrieved 2026-12-01; adapted cases 5,6,7,9,10,11,16,17,101,102,104,108,116,117,177,213.",
+      "scope": "Sixteen adapted reader cases; not the full external suite.",
       "complete": false,
       "requirements": [
         "external.octal-escape",
@@ -2052,7 +2322,10 @@
         "external.wg17-10",
         "external.wg17-11",
         "external.wg17-16",
-        "external.wg17-17"
+        "external.wg17-17",
+        "syntax.character-code-quote",
+        "syntax.character-code-controls",
+        "syntax.zero-continued-operator"
       ]
     },
     {
@@ -2069,6 +2342,30 @@
         "write.naming-errors",
         "options.unknown-variable-component",
         "write.minus-infix-parentheses"
+      ]
+    },
+    {
+      "id": "wg17-number-text-subset",
+      "source": "https://www.complang.tuwien.ac.at/ulrich/iso-prolog/number_chars",
+      "revision": "Retrieved 2026-12-01; adapted grouped mode/error cases 2-15,31-36,47,53 and lexical cases 16-29,48-50.",
+      "scope": "Selected mode, argument-error and lexical assertions; grouped cases do not constitute the complete independent suite.",
+      "complete": false,
+      "requirements": [
+        "number-text.complete-input",
+        "number-text.syntax-errors",
+        "number-text.partial-output",
+        "number-text.argument-errors",
+        "number-text.lexical-isolation"
+      ]
+    },
+    {
+      "id": "wg17-number-limits-subset",
+      "source": "https://www.complang.tuwien.ac.at/ulrich/iso-prolog/number_chars_cont",
+      "revision": "Retrieved 2026-12-01; adapted cases 80 and 82.",
+      "scope": "Floating literal underflow/overflow: representation_error(number) is one permitted outcome. Not the full suite.",
+      "complete": false,
+      "requirements": [
+        "number-text.representation"
       ]
     }
   ],
@@ -2159,6 +2456,36 @@
       "state": "resolved",
       "description": "Floating power could silently underflow or lose the parity of a large integer exponent.",
       "resolution": "Detect rounded-zero nonzero powers and preserve integer parity before float conversion; focused regressions cover source and serialized execution."
+    },
+    {
+      "id": "D-number-text-mode",
+      "requirements": [
+        "number-text.complete-input",
+        "number-text.syntax-errors"
+      ],
+      "state": "resolved",
+      "description": "A bound number incorrectly forced output mode for complete input lists.",
+      "resolution": "Complete validated lists now select parsing; partial lists select generation when the number is bound."
+    },
+    {
+      "id": "D-number-text-grammar",
+      "requirements": [
+        "number-text.lexical-isolation"
+      ],
+      "state": "resolved",
+      "description": "Numeric text still uses the general term parser, which trims trailing layout and accepts parenthesized numbers. Requires a dedicated numeric entry point.",
+      "resolution": "Dedicated numeric entry point uses the shared unsigned-token scanner, requires full consumption, and handles leading layout/comments and minus independently of the operator parser."
+    },
+    {
+      "id": "D-character-code-lexing",
+      "requirements": [
+        "syntax.character-code-quote",
+        "syntax.character-code-controls",
+        "syntax.zero-continued-operator"
+      ],
+      "state": "resolved",
+      "description": "Character-code scanning consumed a single apostrophe, rejected doubled apostrophes, accepted raw controls, and misclassified continued quoted operators.",
+      "resolution": "Shared numeric token and source/stream boundary scanners now distinguish these forms; corrected an existing nonconforming fixture and added independent regressions."
     }
   ]
 }

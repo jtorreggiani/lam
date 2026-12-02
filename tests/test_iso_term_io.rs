@@ -145,7 +145,7 @@ fn failed_read_option_unification_rolls_back_bindings_but_not_input() {
 }
 #[test]
 fn read_quoted_delimiters_numeric_escapes_and_character_constants() {
-    let (_dir, path) = file(r#"f('a''b','\x2e\','\056\',0'',0'%,0'/,0'\n). next."#);
+    let (_dir, path) = file(r#"f('a''b','\x2e\','\056\',0''',0'%,0'/,0'\n). next."#);
     check(&format!("main :- open('{path}',read,S),read(S,f('a\\'b','.','.',39,37,47,10)),read(S,next),close(S),write(ok),nl."),"ok\n",true);
 }
 #[test]
@@ -198,4 +198,14 @@ fn heap_writer_handles_long_flat_lists_without_nesting_limit() {
     let (code, _) = compile_prolog(&source).unwrap();
     assert!(HeapMachine::try_new(&code).is_some());
     check(&source, &format!("[{}]\n", items.join(", ")), true);
+}
+
+#[test]
+fn numeric_representation_errors_consume_the_term_and_allow_recovery() {
+    for text in ["9.9e999", "0.1e-999", "1152921504606846976", "-1152921504606846977", "0xffffffffffffffffffff"] {
+        for reader in ["read(S,_)", "read_term(S,_,[])"] {
+            let (_dir, path) = file(&format!("f({text}). good."));
+            check(&format!("main :- open('{path}',read,S),catch({reader},error(representation_error(number),_),C=yes),C==yes,read(S,good),close(S),write(ok),nl."), "ok\n", true);
+        }
+    }
 }

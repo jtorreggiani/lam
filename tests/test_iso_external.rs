@@ -1,7 +1,7 @@
-//! Adapted WG17 syntax subset: 5,6,7,9,10,11,16,17,101,102,104,108.
+//! Adapted WG17 syntax subset: 5,6,7,9,10,11,16,17,101,102,104,108,116,117,177,213.
 //! Source: https://www.complang.tuwien.ac.at/ulrich/iso-prolog/conformity_testing
 //! Retrieved 2026-12-01. These exercise read/2 followed by call/1, not merely
-//! our source compiler. This is twelve cases, not the complete external suite.
+//! our source compiler. This is sixteen cases, not the complete external suite.
 mod support;
 use support::check;
 fn reader_case(input: &str, syntax_error: bool) {
@@ -72,4 +72,22 @@ fn wg17_16_control_escape_extension_rejected() {
 #[test]
 fn wg17_17_escape_extension_rejected() {
     reader_case("Z = '\\e'.\n", true);
+}
+
+#[test]
+fn wg17_116_doubled_quote_character_code() {
+    reader_case("0''' = 39.\n", false);
+}
+#[test]
+fn wg17_117_single_quote_character_code_is_invalid() {
+    reader_case("integer(0'').\n", true);
+}
+#[test]
+fn wg17_177_raw_tab_character_code_is_invalid() {
+    reader_case("0'\\t = 0'\t.\n", true);
+}
+
+#[test]
+fn wg17_213_continued_quoted_operator_after_zero() {
+    reader_case("X is 0'\\\n+'1, X = 1.\n", false);
 }

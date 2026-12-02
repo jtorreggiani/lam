@@ -354,3 +354,43 @@ conjunction, disjunction and if-then. Ordinary predicate arguments are not
 recursively converted. Writer/parser changes preserve unary-minus structures
 and declared bar operators during round trips. Existing expected output was
 updated for the required spaced prefix-minus notation.
+
+## Numeric text conversion checkpoint
+
+`number_chars/2` and `number_codes/2` now parse complete input lists even when
+the numeric argument is bound; partial lists generate output using ordinary
+unification. Character validation reports character errors for noncharacters.
+The focused tests retain WG17 provenance and run both CLI paths.
+
+Inventory 0.5.0 recorded a lexical-isolation gap; 0.6.0 closes it with a
+dedicated numeric entry point that shares unsigned-token scanning with source
+parsing. It accepts leading layout/comments and whitespace after minus, but
+requires the numeric token to consume the remaining input. General expressions,
+parentheses, trailing layout and comments after minus are rejected. Runtime
+operator declarations and character-conversion settings do not affect numeric
+conversion. Selected WG17 lexical cases run through both conversion predicates
+and both CLI paths. Full numeric range/error and character-code lexical audits
+remain necessary before claiming complete conversion compliance.
+
+## Character-code lexical checkpoint
+
+Inventory 0.7.0 adds regressions for doubled apostrophes, rejected raw controls,
+empty-atom operators adjacent to zero, and continued quoted operators. The
+shared numeric scanner and source/stream boundary scanner were corrected
+together. An existing test fixture used the previously accepted single quote
+form and now uses the standard doubled form. Four additional WG17 syntax
+cases (116, 117, 177, 213) provide independent expectations. Numeric range/error
+classification remains a separate audit item.
+
+## Numeric representation checkpoint
+
+Inventory 0.8.0 preserves `representation_error(number)` for numeric literals
+outside the processor's signed 61-bit integer or finite binary64 range, including
+nonzero floating literals rounded to zero. Syntax failures retain `syntax_error`;
+arithmetic failures retain `evaluation_error`. Integer bounds are checked after
+sign folding so the minimum integer remains readable. Both conversion predicates
+and stream readers have boundary regressions, including reading the next term
+after an error. The floating policy matches a permitted outcome in
+[WG17 cases 80 and 82](https://www.complang.tuwien.ac.at/ulrich/iso-prolog/number_chars_cont).
+This closes the demonstrated error-classification defect, not the full normative
+audit or the remaining independent-suite coverage.

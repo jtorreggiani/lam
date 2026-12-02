@@ -26,6 +26,32 @@ pub enum ParseError {
     UnexpectedToken(String),
     /// The input was empty.
     IncompleteInput,
+    /// Valid numeric syntax whose value cannot be represented by this processor.
+    NumberRepresentation,
+}
+impl ParseError {
+    pub(crate) fn into_input_error(
+        self,
+        syntax_detail: String,
+    ) -> crate::machine::error_handling::MachineError {
+        use crate::machine::term::Term as RuntimeTerm;
+        let formal = match self {
+            Self::NumberRepresentation => {
+                RuntimeTerm::compound("representation_error", vec![RuntimeTerm::str("number")])
+            }
+            _ => RuntimeTerm::compound("syntax_error", vec![RuntimeTerm::str(syntax_detail)]),
+        };
+        super::library::error(formal)
+    }
+}
+
+fn integer_literal_error(error: std::num::ParseIntError) -> ParseError {
+    match error.kind() {
+        std::num::IntErrorKind::PosOverflow | std::num::IntErrorKind::NegOverflow => {
+            ParseError::NumberRepresentation
+        }
+        _ => ParseError::UnexpectedToken(error.to_string()),
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -52,6 +78,95 @@ enum Token {
     /// `*`, `/`, `mod`
     Op(String),
 }
+
+// Shared unsigned numeric token scanner. The caller owns surrounding syntax.
+fn numeric_token(chars: &[char], start: usize) -> Result<(Token, usize), ParseError> {
+    let mut i = start;
+    let n = chars.len();
+    let c = chars[i];
+    let token = (|| -> Result<Token, ParseError> {
+        let quote_code = chars.get(i + 2) == Some(&'\'');
+        let continued_atom = chars.get(i + 2..i + 4) == Some(&['\\', '\n']);
+        if c == '0'
+            && chars.get(i + 1) == Some(&'\'')
+            && (!quote_code || chars.get(i + 3) == Some(&'\''))
+            && !continued_atom
+        {
+            i += 2;
+            let value = if chars.get(i) == Some(&'\\') {
+                i += 1;
+                super::strings::escape_char(&chars, &mut i)
+                    .map_err(ParseError::UnexpectedToken)?
+                    .ok_or_else(|| ParseError::UnexpectedToken("Empty character code".into()))?
+            } else {
+                let c = *chars
+                    .get(i)
+                    .ok_or_else(|| ParseError::UnexpectedToken("Missing character code".into()))?;
+                if c.is_control() {
+                    return Err(ParseError::UnexpectedToken(
+                        "Unescaped control character in character code".into(),
+                    ));
+                }
+                i += if c == '\'' { 2 } else { 1 };
+                c
+            };
+            return Ok(Token::Int(value as i64));
+        }
+        if c == '0' && matches!(chars.get(i + 1), Some('x' | 'o' | 'b')) {
+            let base = match chars[i + 1] {
+                'x' => 16,
+                'o' => 8,
+                _ => 2,
+            };
+            i += 2;
+            let start = i;
+            while i < n && chars[i].is_digit(base) {
+                i += 1;
+            }
+            let text: String = chars[start..i].iter().collect();
+            let value = i64::from_str_radix(&text, base).map_err(integer_literal_error)?;
+            return Ok(Token::Int(value));
+        }
+        let start = i;
+        while i < n && chars[i].is_ascii_digit() {
+            i += 1;
+        }
+        let floating =
+            chars.get(i) == Some(&'.') && chars.get(i + 1).is_some_and(|c| c.is_ascii_digit());
+        if floating {
+            i += 1;
+            while i < n && chars[i].is_ascii_digit() {
+                i += 1;
+            }
+            if matches!(chars.get(i), Some('e' | 'E')) {
+                i += 1;
+                if matches!(chars.get(i), Some('+' | '-')) {
+                    i += 1;
+                }
+                let exp_start = i;
+                while i < n && chars[i].is_ascii_digit() {
+                    i += 1;
+                }
+                if i == exp_start {
+                    return Err(ParseError::UnexpectedToken(
+                        "Missing exponent digits".into(),
+                    ));
+                }
+            }
+        }
+        let number: String = chars[start..i].iter().collect();
+        if floating {
+            let value = crate::machine::numeric::Float::parse_literal(&number)
+                .map_err(|_| ParseError::NumberRepresentation)?;
+            Ok(Token::Float(value))
+        } else {
+            let value = number.parse::<i64>().map_err(integer_literal_error)?;
+            Ok(Token::Int(value))
+        }
+    })()?;
+    Ok((token, i))
+}
+
 
 fn tokenize(input: &str) -> Result<Vec<Token>, ParseError> {
     let chars: Vec<char> = input.chars().collect();
@@ -97,36 +212,9 @@ fn tokenize(input: &str) -> Result<Vec<Token>, ParseError> {
                 tokens.push(if c=='\''{Token::Atom(value)}else{Token::Text(value)});i=end;
             },
             '0'..='9' => {
-                if c=='0' && chars.get(i+1)==Some(&'\'') {
-                    i+=2;let value=if chars.get(i)==Some(&'\\'){i+=1;super::strings::escape_char(&chars,&mut i).map_err(ParseError::UnexpectedToken)?.ok_or_else(||ParseError::UnexpectedToken("Empty character code".into()))?}else{let c=*chars.get(i).ok_or_else(||ParseError::UnexpectedToken("Missing character code".into()))?;i+=1;c};
-                    tokens.push(Token::Int(value as i64));continue;
-                }
-                if c=='0' && matches!(chars.get(i+1),Some('x'|'o'|'b')) {
-                    let base=match chars[i+1]{'x'=>16,'o'=>8,_=>2};i+=2;let start=i;while i<n && chars[i].is_digit(base){i+=1;}
-                    let text:String=chars[start..i].iter().collect();let value=i64::from_str_radix(&text,base).map_err(|e|ParseError::UnexpectedToken(e.to_string()))?;tokens.push(Token::Int(value));continue;
-                }
-                let start = i;
-                while i < n && chars[i].is_ascii_digit() { i += 1; }
-                let floating = chars.get(i) == Some(&'.') && chars.get(i+1).is_some_and(|c| c.is_ascii_digit());
-                if floating {
-                    i += 1;
-                    while i < n && chars[i].is_ascii_digit() { i += 1; }
-                    if matches!(chars.get(i), Some('e' | 'E')) {
-                        i += 1;
-                        if matches!(chars.get(i), Some('+' | '-')) { i += 1; }
-                        let exp_start = i;
-                        while i < n && chars[i].is_ascii_digit() { i += 1; }
-                        if i == exp_start { return Err(ParseError::UnexpectedToken("Missing exponent digits".into())); }
-                    }
-                }
-                let number: String = chars[start..i].iter().collect();
-                if floating {
-                    let value = crate::machine::numeric::Float::parse_literal(&number).map_err(|e| ParseError::UnexpectedToken(e.to_string()))?;
-                    tokens.push(Token::Float(value));
-                } else {
-                    let value = number.parse::<i64>().map_err(|e| ParseError::UnexpectedToken(format!("Invalid number: {}", e)))?;
-                    tokens.push(Token::Int(value));
-                }
+                let (token, end) = numeric_token(&chars, i)?;
+                tokens.push(token);
+                i = end;
             },
             _ => {
                 // Try symbolic operators.
@@ -427,6 +515,66 @@ pub fn split_program_into_clauses(input: &str) -> Result<Vec<String>, ParseError
 // Public API
 // ---------------------------------------------------------------------------
 
+/// Numeric conversion has a narrower grammar than a general Prolog term.
+/// Leading layout/comments are allowed; after an optional minus only layout
+/// characters may precede the unsigned token. No trailing text is accepted.
+pub(crate) fn parse_number_text(input: &str) -> Result<Term, ParseError> {
+    let chars: Vec<_> = input.chars().collect();
+    let mut pos = 0;
+    loop {
+        while chars.get(pos).is_some_and(|c| c.is_whitespace()) {
+            pos += 1;
+        }
+        if chars.get(pos) == Some(&'%') {
+            while chars.get(pos).is_some_and(|c| *c != '\n') {
+                pos += 1;
+            }
+        } else if chars.get(pos..pos + 2) == Some(&['/', '*']) {
+            pos += 2;
+            while pos < chars.len() && chars.get(pos..pos + 2) != Some(&['*', '/']) {
+                pos += 1;
+            }
+            if pos == chars.len() {
+                return Err(ParseError::IncompleteInput);
+            }
+            pos += 2;
+        } else {
+            break;
+        }
+    }
+    let negative = chars.get(pos) == Some(&'-');
+    if negative {
+        pos += 1;
+        while chars.get(pos).is_some_and(|c| c.is_whitespace()) {
+            pos += 1;
+        }
+    }
+    if !chars.get(pos).is_some_and(|c| c.is_ascii_digit()) {
+        return Err(ParseError::UnexpectedToken("Expected numeric token".into()));
+    }
+    let (token, end) = numeric_token(&chars, pos)?;
+    if end != chars.len() {
+        return Err(ParseError::UnexpectedToken("Trailing numeric text".into()));
+    }
+    let term = match token {
+        Token::Int(n) => Term::Number(if negative {
+            n.checked_neg()
+                .ok_or_else(|| ParseError::UnexpectedToken("Integer overflow".into()))?
+        } else {
+            n
+        }),
+        Token::Float(n) => Term::Float(if negative {
+            crate::machine::numeric::Float::new(-n.value())
+                .map_err(|e| ParseError::UnexpectedToken(e.to_string()))?
+        } else {
+            n
+        }),
+        _ => unreachable!("numeric scanner only returns numeric tokens"),
+    };
+    validate_numbers(&term)?;
+    Ok(term)
+}
+
 /// Parses a single term from the given input string.
 pub fn parse_term(input: &str) -> Result<Term, ParseError> {
     let s = input.trim();
@@ -535,7 +683,7 @@ pub fn parse_program(input: &str) -> Result<Vec<Clause>, ParseError> {
 fn validate_numbers(term: &Term) -> Result<(), ParseError> {
     match term {
         Term::Number(n) => { crate::machine::arithmetic::checked_integer(*n)
-            .map_err(|e| ParseError::UnexpectedToken(e.to_string()))?; },
+            .map_err(|_| ParseError::NumberRepresentation)?; },
         Term::Compound(_, args) => { for arg in args { validate_numbers(arg)?; } },
         _ => {},
     }
