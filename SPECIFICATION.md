@@ -375,7 +375,7 @@ capabilities, not a claim of complete ISO language conformance.
 
 ### 31. CallArgs { predicate, args }
 - Effect:
-  - Fused call: materializes each argument term into argument register `i`, then performs the Call protocol (builtin dispatch, or user-predicate transfer with first-argument indexing: clauses whose head tag cannot match the first argument are skipped, and no choice point is created when at most one candidate remains).
+  - Fused call: materializes each argument term into argument register `i`, then performs the Call protocol (builtin dispatch, or user-predicate transfer with clause indexing based on bound arguments and no choice point when at most one candidate remains).
 
 ---
 
@@ -447,14 +447,14 @@ The machine registers the following built-ins (callable via Call):
   
   The union-find mechanism (with trailing and rollback via undo_trail) guarantees this invariant.
 
-- **First-Argument Indexing:**  
-  Each predicate's clauses carry a tag describing their head's first argument (constant, string, functor/arity, or any). A call filters candidate clauses by the resolved first argument; calls with a single candidate create no choice point.
+- **Clause indexing**
+  An index may reject only clauses whose heads cannot unify with the call. Bound arguments may select different indexes. Preserve variable-headed clauses, duplicates and source order. A single candidate needs no alternative.
 
-- **Choice Point Representation:**  
-  A choice point stores the clause list (shared), trail positions, and shallow snapshots of the register prefix (up to the predicate's arity), control stack, and variable-base stack. Registers/stacks are restored from the snapshots; variable bindings and environments are restored by unwinding the trails.
+- **Storage and backtracking**
+  Clause offsets describe logical variables. A temporary register may hold a value when no continuation or retry needs that register. An escaping unbound variable must have stable, shared identity. The heap engine saves argument cells and a continuation link, protects frames and rewinds the trail and heap on retry. The reference machine restores its saved state and trails. Both must restore observable bindings, alternatives and cut boundaries. Collection must preserve aliases and live rollback positions.
 
-- **Backtracking Invariant:**  
-  When a Fail instruction triggers backtracking, the machine’s state (registers, control stack, environment stack, variable base/base stack/fresh counter, variable bindings) is restored to the state at the most recent choice point by unwinding the change trail and union-find trail. Alternative clauses are retried in source order.
+- **Optimization equivalence**
+  Transformations must preserve the complete ordered answer stream, side effects, exceptions, logical failure and termination behavior for supported modes. Never identify a benchmark algorithm or substitute its result. See [performance integrity](AGENTS.md#performance-integrity).
 
 - **Failure vs. Error:**  
   Errors are partitioned into *logical failures* (unification failure, structure mismatch, missing matching clause, false arithmetic comparison) and *hard errors* (register out of bounds, uninitialized register, unknown predicate, arithmetic evaluation error). During `run`, logical failures trigger backtracking when a choice point exists; `Exception` errors search active handlers; other hard errors abort execution immediately.

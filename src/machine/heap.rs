@@ -28,6 +28,10 @@
 //! Atoms and predicate names are interned to integer ids at load time, so
 //! the interpreter loop performs no string hashing or comparison.
 
+mod index;
+mod allocate;
+use allocate::TEMP;
+use index::{Candidates, Index};
 use std::rc::Rc;
 use crate::machine::arithmetic::{binary, negate, checked_integer};
 
@@ -166,6 +170,12 @@ enum HOp {
     GetInt { val: i64, loc: Loc },
     /// Enter list mode (read if bound, write if unbound); 2 U-ops follow.
     GetList { loc: Loc },
+    /// Both fields define registers. A fresh variable that escapes through
+    /// a list still needs its own heap cell outside the two list fields.
+    SplitList { reg: u32, head: u32, tail: u32 },
+    /// Unify a live register with the head and define the tail register.
+    MatchListHead { reg: u32, head: u32, tail: u32 },
+    GetListPair { loc: Loc, head: u32, tail: u32, fresh_head: bool, fresh_tail: bool },
     /// Enter structure mode; `arity` U-ops follow.
     GetStruct { fun: u32, arity: u32, loc: Loc },
     // --- body: write a call-argument register ---
@@ -174,6 +184,7 @@ enum HOp {
     PutInt { val: i64, reg: u32 },
     /// Build a list cell into `loc`; 2 U-ops follow in write mode.
     PutList { loc: Loc },
+    PutListPair { loc: Loc, head: u32, tail: u32 },
     PutStruct { fun: u32, arity: u32, loc: Loc },
     // --- subterm ops under the active mode ---
     /// read: store the next cell into the slot; write: emit a slot handle.
@@ -227,26 +238,72 @@ enum Builtin {
     Unify, // '='
     Is,
     Cmp(CmpOp),
+    Type(u8),
     Print,      // debug: ignore quietly
     PrintSubst, // debug: ignore quietly
+}
+
+/// A successful match may also prepare the arguments of the immediately
+/// following tail call. Failures always go through ordinary backtracking.
+#[derive(Debug, Clone, Copy)]
+enum HeadExit {
+    Next,
+    Return,
+    Tail { pred: u32, by_tag: [u32; 5] },
+}
+
+// Only immediate arguments in register order can bypass location decoding.
+// Repeated variables, compounds and non-facts retain the normal match stream.
+fn fact_row(hops: &[HOp], arity: u32) -> Option<Rc<[Cell]>> {
+    if hops.len() != arity as usize { return None; }
+    hops.iter().enumerate().map(|(i, h)| match *h {
+        HOp::GetAtom { atom, loc: Loc::Reg(r) } if r as usize == i => Some(Cell::atm(atom)),
+        HOp::GetInt { val, loc: Loc::Reg(r) } if r as usize == i => Some(Cell::immediate(val)),
+        _ => None,
+    }).collect()
+}
+
+// A known outer tag can rule out every clause but one. The target still
+// executes its complete head (including constant and functor checks).
+// References, overlapping keys and unclassified arguments use normal entry.
+fn tag_targets(pred: &Pred) -> [u32; 5] {
+    let mut targets = [u32::MAX; 5];
+    if pred.width == 0 { return targets; }
+    for tag in [TAG_STR, TAG_LIS, TAG_ATM, TAG_INT] {
+        let mut choices = pred.tags.iter().zip(&pred.clauses).filter(|(&key, _)| {
+            key == ANY_KEY || match tag {
+                TAG_STR => Cell(key).tag() == TAG_FUN,
+                TAG_LIS => key == LIS_KEY,
+                _ => Cell(key).tag() == tag,
+            }
+        });
+        if let Some((_, &addr)) = choices.next() {
+            if choices.next().is_none() { targets[tag as usize] = addr; }
+        }
+    }
+    targets
 }
 
 /// One executable op. Translation is 1:1 with the source instructions, so
 /// clause addresses carry over unchanged.
 #[derive(Debug, Clone)]
 enum Op {
-    /// Fused clause head: allocate `nvars` fresh variables (natural +
-    /// hidden), then run the flattened match stream. `arity` is the number
+    /// Allocate `nvars` permanent slots and run the match stream. `arity` is the number
     /// of argument registers the head consumes.
-    Head { nvars: u32, arity: u32, hops: Rc<[HOp]> },
+    Head { nvars: u32, arity: u32, prefix: u32, exit: HeadExit, hops: Rc<[HOp]> },
+    /// A fact consisting solely of immediate argument values.
+    Fact(Rc<[Cell]>),
     /// Fused call: run the flattened argument-build stream, then transfer.
     Call { target: Target, hops: Rc<[HOp]> },
     /// Fused last call: like Call but pushes no frame.
     TailCall { target: Target, hops: Rc<[HOp]> },
     Compare { op: CmpOp, lhs: AExpr, rhs: AExpr },
-    Is { target: CTerm, expr: AExpr },
+    Is { target: CTerm, expr: AExpr, fresh: bool },
+    Offset { dst: u32, src: u32, delta: i64, fresh: bool },
+    CompareInt { op: CmpOp, src: u32, value: i64 },
+    TypeTest { mask: u8, src: u32 },
     /// Register a clause (preamble). Tag key and width are precomputed.
-    Assert { pred: u32, addr: u32, tag: u64, width: u32 },
+    Assert { pred: u32, addr: u32 },
     /// Query-output helpers.
     PutAtom { reg: u32, atom: u32 },
     PutVar { reg: u32, off: u32 },
@@ -263,6 +320,7 @@ struct Pred {
     clauses: Vec<u32>,
     /// First-argument index key per clause (see `ANY_KEY`).
     tags: Vec<u64>,
+    indexes: Box<[Index]>,
     /// Argument registers a retry must restore (max head arity).
     width: u32,
 }
@@ -273,6 +331,7 @@ struct Pred {
 
 #[derive(Debug, Clone, Copy)]
 struct Frame {
+    parent: u32,
     ret_pc: u32,
     cut_boundary: usize,
     var_base: u32,
@@ -285,6 +344,7 @@ struct ChoicePoint {
     pred: u32,
     /// Next clause index to try in the predicate's clause list.
     next: u32,
+    remaining: Candidates,
     /// Restoration points.
     heap_len: u32,
     trail_len: u32,
@@ -295,10 +355,8 @@ struct ChoicePoint {
     /// Saved argument registers live in `arg_bank[arg_start..arg_start+arg_count]`.
     arg_start: u32,
     arg_count: u32,
-    /// Snapshot of the whole frame stack in `frame_bank[frame_start..]`
-    /// (`frame_len` entries). Truncation alone cannot restore frames that
-    /// were popped by Proceed after the choice point was created.
-    frame_start: u32,
+    frame: u32,
+    cut_boundary: usize,
 }
 
 /// The tagged-heap machine.
@@ -315,8 +373,10 @@ pub struct HeapMachine {
     cps: Vec<ChoicePoint>,
     /// Flat bank of saved argument registers for the choice points.
     arg_bank: Vec<Cell>,
-    /// Flat bank of saved control frames for the choice points.
-    frame_bank: Vec<Frame>,
+    /// One-based top of the active continuation chain. Returned frames
+    /// remain in the arena while a choice point can still resume them.
+    frame: u32,
+    cut_boundary: usize,
     /// Trailed binding addresses (old value is always `REF(addr)`).
     trail: Vec<u32>,
     /// Heap boundary of the newest choice point; bindings below it are
@@ -326,7 +386,7 @@ pub struct HeapMachine {
     var_base: usize,
     /// Variable-block length of the current activation (GC root info).
     cur_nvars: usize,
-    /// GC trigger: collect at the next choice-point-free call once the heap
+    /// GC trigger: collect at the next call once the heap
     /// reaches this many cells. Grows with the live set.
     gc_threshold: usize,
     /// Retired semispace, kept to reuse its capacity next collection.
@@ -422,6 +482,15 @@ impl Loader {
 
     fn target(&mut self, name: &str) -> Target {
         match name {
+            "var" => Target::Builtin(Builtin::Type(1 << TAG_REF)),
+            "nonvar" => Target::Builtin(Builtin::Type(!(1 << TAG_REF))),
+            "integer" | "number" => Target::Builtin(Builtin::Type(1 << TAG_INT)),
+            // Programs containing float cells fall back at load time.
+            "float" => Target::Builtin(Builtin::Type(0)),
+            "atom" => Target::Builtin(Builtin::Type(1 << TAG_ATM)),
+            "atomic" => Target::Builtin(Builtin::Type((1 << TAG_ATM) | (1 << TAG_INT))),
+            "compound" => Target::Builtin(Builtin::Type((1 << TAG_LIS) | (1 << TAG_STR))),
+            "callable" => Target::Builtin(Builtin::Type((1 << TAG_LIS) | (1 << TAG_STR) | (1 << TAG_ATM))),
             "write" => Target::Builtin(Builtin::Write),
             "nl" => Target::Builtin(Builtin::Nl),
             "halt" => Target::Builtin(Builtin::Halt),
@@ -574,40 +643,37 @@ fn flatten_build_into(ct: &CTerm, loc: Loc, out: &mut Vec<HOp>, ctx: &mut Clause
     out.extend_from_slice(&sub_ops);
 }
 
-/// Index tag + head arity of a translated clause, read from its Head op.
-fn head_info(ops: &[Op], addr: usize) -> (u64, u32) {
-    match ops.get(addr) {
-        Some(Op::Head { arity, hops, .. }) => {
-            // The flattened stream begins with argument 0's top-level op.
-            let tag = match hops.first() {
-                Some(HOp::GetInt { val, loc: Loc::Reg(0) }) => Cell::immediate(*val).0,
-                Some(HOp::GetAtom { atom, loc: Loc::Reg(0) }) => Cell::atm(*atom).0,
-                Some(HOp::GetList { loc: Loc::Reg(0) }) => LIS_KEY,
-                Some(HOp::GetStruct { fun, arity, loc: Loc::Reg(0) }) => {
-                    Cell::fun(*fun, *arity as usize).0
-                },
-                _ => ANY_KEY,
-            };
-            (tag, *arity)
-        },
-        _ => (ANY_KEY, u32::MAX),
+fn offset(expr: &AExpr) -> Option<(u32, i64)> {
+    let (a, b, sign) = match expr {
+        AExpr::Add(a, b) => (a, b, 1),
+        AExpr::Sub(a, b) => (a, b, -1),
+        _ => return None,
+    };
+    match (&**a, &**b) {
+        (AExpr::Var(x), AExpr::Int(k)) => Some((*x, k * sign)),
+        _ => None,
     }
+}
+
+fn head_key(op: &Op, arg: u32) -> u64 {
+    let Op::Head { hops, .. } = op else { return ANY_KEY };
+    for hop in hops.iter() {
+        match *hop {
+            HOp::GetInt { val, loc: Loc::Reg(r) } if r == arg => return Cell::immediate(val).0,
+            HOp::GetAtom { atom, loc: Loc::Reg(r) } if r == arg => return Cell::atm(atom).0,
+            HOp::GetList { loc: Loc::Reg(r) } if r == arg => return LIS_KEY,
+            HOp::GetStruct { fun, arity, loc: Loc::Reg(r) } if r == arg =>
+                return Cell::fun(fun, arity as usize).0,
+            _ => {}
+        }
+    }
+    ANY_KEY
 }
 
 impl HeapMachine {
     /// Translates a compiled program. Returns `None` if it uses instructions
     /// outside the fused tier (the caller falls back to the legacy engine).
     pub fn try_new(code: &[Instruction]) -> Option<HeapMachine> {
-        // These builtins currently execute in the reference engine. Check
-        // eligibility before loading so no partial run can produce side effects.
-        for instr in code {
-            let target = match instr {
-                Instruction::Call { predicate } | Instruction::CallArgs { predicate, .. }
-                | Instruction::TailCallArgs { predicate, .. } => Some(predicate.as_str()),
-                _ => None,
-            };
-            if matches!(target, Some("var" | "nonvar" | "integer" | "float" | "number" | "atom" | "atomic" | "compound" | "callable")) { return None; }
-        }
         let mut ld = Loader {
             atoms: Vec::new(),
             atom_ids: FxHashMap::default(),
@@ -737,6 +803,8 @@ impl HeapMachine {
                     Op::Head {
                         nvars,
                         arity: patterns.len() as u32,
+                        prefix: 0,
+                        exit: HeadExit::Next,
                         hops: Rc::from(hops),
                     }
                 },
@@ -752,9 +820,9 @@ impl HeapMachine {
                     }
                 },
                 Pre::Compare { op, lhs, rhs } => Op::Compare { op, lhs, rhs },
-                Pre::Is { target, expr } => Op::Is { target, expr },
+                Pre::Is { target, expr } => Op::Is { target, expr, fresh: false },
                 Pre::Assert { pred, addr } => {
-                    Op::Assert { pred, addr, tag: ANY_KEY, width: u32::MAX }
+                    Op::Assert { pred, addr }
                 },
                 Pre::PutAtom { reg, atom } => Op::PutAtom { reg, atom },
                 Pre::PutVar { reg, off } => Op::PutVar { reg, off },
@@ -768,17 +836,33 @@ impl HeapMachine {
         }
         finish_ctx!();
 
-        // Pass 3: fill clause tags/widths now every Head is flattened.
+        // The compiler emits a static registration preamble. Build dispatch
+        // tables once. Non-preamble assertions require the dynamic engine.
+        let mut entry = 0;
         for i in 0..ops.len() {
-            if let Op::Assert { addr, .. } = ops[i] {
-                let (tag, width) = head_info(&ops, addr as usize);
-                if let Op::Assert { tag: t, width: w, .. } = &mut ops[i] {
-                    *t = tag;
-                    *w = width;
+            if let Op::Assert { pred, addr, .. } = ops[i] {
+                let head = ops.get(addr as usize)?;
+                let tag = head_key(head, 0);
+                let width = match head {
+                    Op::Head { arity, .. } => *arity,
+                    _ => u32::MAX,
+                };
+                if i == entry {
+                    let p = &mut ld.preds[pred as usize];
+                    p.tags.push(tag);
+                    p.clauses.push(addr);
+                    p.width = p.width.max(width);
+                    entry += 1;
+                } else {
+                    return None;
                 }
+            } else if i == entry && matches!(ops[i], Op::Nop) {
+                entry += 1;
             }
         }
-
+        for pred in &mut ld.preds {
+            pred.indexes = Index::build(pred, &ops);
+        }
         // Register file: widest op footprint.
         let mut nregs = 8usize;
         for op in &ops {
@@ -805,6 +889,103 @@ impl HeapMachine {
             }
         }
 
+        // Unary tag tests neither allocate nor transfer control. Reading
+        // their operand in place allows liveness across the test.
+        for op in &mut ops {
+            if let Op::Call {target: Target::Builtin(Builtin::Type(mask)), hops} = op {
+                if let [HOp::PutVar {off, reg: 0}] = hops.as_ref() {
+                    *op = Op::TypeTest {mask: *mask, src: *off};
+                }
+            }
+        }
+        let ntemps = allocate::allocate(&mut ops, nregs as u32)?;
+
+        // Lower builders first so that a head can absorb the complete
+        // argument stream of its immediately following tail call.
+        let targets: Vec<_> = ld.preds.iter().map(tag_targets).collect();
+        for op in &mut ops {
+            if let Op::Call { hops, .. } | Op::TailCall { hops, .. } = op {
+                if !hops.iter().any(|h| matches!(h, HOp::PutList { .. })) { continue; }
+                let mut rest = hops.as_ref();
+                let mut out = Vec::with_capacity(rest.len());
+                while !rest.is_empty() {
+                    if let [HOp::PutList { loc }, HOp::UVal { off: head }, HOp::UVal { off: tail }, more @ ..] = rest {
+                        out.push(HOp::PutListPair { loc: *loc, head: *head, tail: *tail });
+                        rest = more;
+                    } else {
+                        out.push(rest[0]);
+                        rest = &rest[1..];
+                    }
+                }
+                *hops = Rc::from(out);
+            }
+        }
+        for i in 0..ops.len() {
+            let (here, after) = ops[i..].split_first_mut()?;
+            match here {
+                Op::Head { nvars, arity, prefix, hops, exit } => {
+                    if *nvars == 0 && matches!(after.first(), Some(Op::Proceed)) {
+                        if let Some(row) = fact_row(hops, *arity) {
+                            *here = Op::Fact(row);
+                            continue;
+                        }
+                    }
+                    *exit = match after.first() {
+                        Some(Op::Proceed) => HeadExit::Return,
+                        Some(Op::TailCall { target: Target::Pred(p), .. }) =>
+                            HeadExit::Tail { pred: *p, by_tag: targets[*p as usize] },
+                        _ => HeadExit::Next,
+                    };
+                    // The compiler numbers fresh head variables in encounter
+                    // order. Initialize the leading block from registers once.
+                    while matches!(hops.get(*prefix as usize),
+                        Some(HOp::GetVar {off, loc: Loc::Reg(r)}) if *off == *prefix && *r == *prefix)
+                    {
+                        *prefix += 1;
+                    }
+                    let mut rest = &hops[*prefix as usize..];
+                    let mut fused = Vec::with_capacity(rest.len());
+                    while !rest.is_empty() {
+                        if let [HOp::GetList {loc}, a, b, more @ ..] = rest {
+                            let variable = |op: &HOp| match *op {
+                                HOp::UVar {off} => Some((off, true)),
+                                HOp::UVal {off} => Some((off, false)),
+                                _ => None,
+                            };
+                            if let (Some((head, fresh_head)), Some((tail, fresh_tail))) =
+                                (variable(a), variable(b))
+                            {
+                                fused.push(match *loc {
+                                    Loc::Reg(reg) if fresh_tail && head & TEMP != 0 && tail & TEMP != 0 => {
+                                        let (head, tail) = (head ^ TEMP, tail ^ TEMP);
+                                        if fresh_head { HOp::SplitList { reg, head, tail } }
+                                        else { HOp::MatchListHead { reg, head, tail } }
+                                    }
+                                    _ => HOp::GetListPair {loc: *loc, head, tail, fresh_head, fresh_tail},
+                                });
+                                rest = more;
+                                continue;
+                            }
+                        }
+                        fused.push(rest[0]);
+                        rest = &rest[1..];
+                    }
+                    if let Some(Op::TailCall { target: Target::Pred(_), hops: args }) = after.first() {
+                        fused.extend_from_slice(args);
+                    }
+                    *hops = Rc::from(fused);
+                }
+                Op::Is {target: CTerm::Var(dst), expr, fresh} => {
+                    if let Some((src, delta)) = offset(expr) {
+                        *here = Op::Offset {dst: *dst, src, delta, fresh: *fresh};
+                    }
+                }
+                Op::Compare {op: cmp, lhs: AExpr::Var(src), rhs: AExpr::Int(value)} =>
+                    *here = Op::CompareInt {op: *cmp, src: *src, value: *value},
+                _ => {}
+            }
+        }
+
         // Pre-allocate the entry segment's variables at the heap bottom.
         let mut heap = Vec::with_capacity(1024);
         for i in 0..entry_vars {
@@ -813,14 +994,15 @@ impl HeapMachine {
 
         Some(HeapMachine {
             ops: Rc::from(ops),
-            pc: 0,
+            pc: entry,
             halted: false,
             heap,
-            regs: vec![Cell::EMPTY; nregs],
+            regs: vec![Cell::EMPTY; nregs + ntemps],
             frames: Vec::with_capacity(64),
             cps: Vec::with_capacity(64),
             arg_bank: Vec::with_capacity(256),
-            frame_bank: Vec::with_capacity(256),
+            frame: 0,
+            cut_boundary: 0,
             trail: Vec::with_capacity(256),
             hb: 0,
             var_base: 0,
@@ -948,10 +1130,40 @@ impl HeapMachine {
     // Term construction and head matching
     // -----------------------------------------------------------------
 
+    #[inline(always)]
+    fn slot(&self, off: u32) -> Cell {
+        if off & TEMP != 0 {
+            self.regs[(off ^ TEMP) as usize]
+        } else {
+            self.heap[self.var_base + off as usize]
+        }
+    }
+
+    #[inline(always)]
+    fn store(&mut self, off: u32, c: Cell) {
+        if off & TEMP != 0 {
+            self.regs[(off ^ TEMP) as usize] = c;
+        } else {
+            self.heap[self.var_base + off as usize] = c;
+        }
+    }
+
+    // A variable synthesized in write mode can escape through the term.
+    // Give it stable identity even when its local handle is temporary.
+    fn fresh_ref(&mut self, off: u32) -> Cell {
+        if off & TEMP == 0 {
+            return Cell::r#ref(self.var_base + off as usize);
+        }
+        let c = Cell::r#ref(self.heap.len());
+        self.heap.push(c);
+        self.store(off, c);
+        c
+    }
+
     /// Materializes a template as a cell, building structure on the heap.
     fn build(&mut self, t: &CTerm) -> Cell {
         match t {
-            CTerm::Var(off) => self.deref(Cell::r#ref(self.var_base + *off as usize)),
+            CTerm::Var(off) => self.deref(self.slot(*off)),
             CTerm::Int(n) => Cell::immediate(*n),
             CTerm::Atom(a) => Cell::atm(*a),
             CTerm::List(h, tl) => {
@@ -972,13 +1184,12 @@ impl HeapMachine {
         }
     }
 
-    /// Reads the cell at a micro-op location (registers hold cells; slots
-    /// are clause variables, read as handles).
+    /// Read an argument or a compiler-assigned variable location.
     #[inline(always)]
     fn loc_cell(&self, loc: Loc) -> Cell {
         match loc {
             Loc::Reg(r) => self.regs[r as usize],
-            Loc::Slot(off) => Cell::r#ref(self.var_base + off as usize),
+            Loc::Slot(off) => self.slot(off),
         }
     }
 
@@ -987,22 +1198,22 @@ impl HeapMachine {
     /// Mode discipline (guaranteed by the flattener): every GetList/
     /// GetStruct/PutList/PutStruct is followed by exactly its component
     /// count of U-ops; U-ops never appear outside a mode.
+    #[inline(always)]
     fn run_hops(&mut self, hops: &[HOp]) -> bool {
         // Read mode: `rs` walks existing heap cells. Write mode: components
-        // are appended at the heap tail.
+        // occupy reserved cells so fresh variables can be allocated separately.
         let mut rs: usize = 0;
         let mut writing = false;
-        let base = self.var_base;
         for &op in hops {
             match op {
                 HOp::GetVar { off, loc } => {
                     // First occurrence: the slot is fresh — store directly.
                     let c = self.loc_cell(loc);
-                    self.heap[base + off as usize] = c;
+                    self.store(off, c);
                 },
                 HOp::GetVal { off, loc } => {
                     let c = self.loc_cell(loc);
-                    if !self.unify(Cell::r#ref(base + off as usize), c) {
+                    if !self.unify(self.slot(off), c) {
                         return false;
                     }
                 },
@@ -1022,6 +1233,66 @@ impl HeapMachine {
                         _ => return false,
                     }
                 },
+                HOp::SplitList { reg, head, tail } => {
+                    let d = self.deref(self.regs[reg as usize]);
+                    match d.tag() {
+                        TAG_LIS => {
+                            let pair = &self.heap[d.addr()..d.addr() + 2];
+                            self.regs[head as usize] = pair[0];
+                            self.regs[tail as usize] = pair[1];
+                        }
+                        TAG_REF => {
+                            let a = self.heap.len();
+                            let h = Cell::r#ref(a + 2);
+                            let t = Cell::r#ref(a + 3);
+                            self.bind(d.addr(), Cell::lis(a));
+                            self.heap.extend_from_slice(&[h, t, h, t]);
+                            self.regs[head as usize] = h;
+                            self.regs[tail as usize] = t;
+                        }
+                        _ => return false,
+                    }
+                }
+                HOp::MatchListHead { reg, head, tail } => {
+                    let d = self.deref(self.regs[reg as usize]);
+                    let h = self.regs[head as usize];
+                    match d.tag() {
+                        TAG_LIS => {
+                            if !self.unify(h, self.heap[d.addr()]) { return false; }
+                            self.regs[tail as usize] = self.heap[d.addr() + 1];
+                        }
+                        TAG_REF => {
+                            let a = self.heap.len();
+                            let t = Cell::r#ref(a + 2);
+                            self.bind(d.addr(), Cell::lis(a));
+                            self.heap.extend_from_slice(&[h, t, t]);
+                            self.regs[tail as usize] = t;
+                        }
+                        _ => return false,
+                    }
+                }
+                HOp::GetListPair {loc, head, tail, fresh_head, fresh_tail} => {
+                    let d = self.deref(self.loc_cell(loc));
+                    match d.tag() {
+                        TAG_LIS => {
+                            let h = self.heap[d.addr()];
+                            if fresh_head { self.store(head, h); }
+                            else if !self.unify(self.slot(head), h) { return false; }
+                            let t = self.heap[d.addr() + 1];
+                            if fresh_tail { self.store(tail, t); }
+                            else if !self.unify(self.slot(tail), t) { return false; }
+                        }
+                        TAG_REF => {
+                            // Preserve aliasing when a component shares the
+                            // destination or when both components are equal.
+                            let h = if fresh_head {self.fresh_ref(head)} else {self.slot(head)};
+                            let t = if fresh_tail {self.fresh_ref(tail)} else {self.slot(tail)};
+                            self.bind(d.addr(), Cell::lis(self.heap.len()));
+                            self.heap.extend_from_slice(&[h, t]);
+                        }
+                        _ => return false,
+                    }
+                }
                 HOp::GetList { loc } => {
                     let d = self.deref(self.loc_cell(loc));
                     match d.tag() {
@@ -1032,6 +1303,8 @@ impl HeapMachine {
                         TAG_REF => {
                             let a = self.heap.len();
                             self.bind(d.addr(), Cell::lis(a));
+                            rs = a;
+                            self.heap.resize(rs + 2, Cell::EMPTY);
                             writing = true;
                         },
                         _ => return false,
@@ -1052,13 +1325,15 @@ impl HeapMachine {
                             let fa = self.heap.len();
                             self.heap.push(Cell::fun(fun, arity as usize));
                             self.bind(d.addr(), Cell::str(fa));
+                            rs = fa + 1;
+                            self.heap.resize(rs + arity as usize, Cell::EMPTY);
                             writing = true;
                         },
                         _ => return false,
                     }
                 },
                 HOp::PutVar { off, reg } => {
-                    self.regs[reg as usize] = Cell::r#ref(base + off as usize);
+                    self.regs[reg as usize] = self.slot(off);
                 },
                 HOp::PutAtom { atom, reg } => {
                     self.regs[reg as usize] = Cell::atm(atom);
@@ -1066,49 +1341,66 @@ impl HeapMachine {
                 HOp::PutInt { val, reg } => {
                     self.regs[reg as usize] = Cell::immediate(val);
                 },
+                HOp::PutListPair { loc, head, tail } => {
+                    let h = self.deref(self.slot(head));
+                    let t = self.deref(self.slot(tail));
+                    let pair = Cell::lis(self.heap.len());
+                    self.heap.extend_from_slice(&[h, t]);
+                    match loc {
+                        Loc::Reg(r) => self.regs[r as usize] = pair,
+                        Loc::Slot(off) => self.store(off, pair),
+                    }
+                }
                 HOp::PutList { loc } => {
-                    let c = Cell::lis(self.heap.len());
+                    rs = self.heap.len();
+                    let c = Cell::lis(rs);
+                    self.heap.resize(rs + 2, Cell::EMPTY);
                     match loc {
                         Loc::Reg(r) => self.regs[r as usize] = c,
                         // Hidden slot, fresh by construction.
-                        Loc::Slot(off) => self.heap[base + off as usize] = c,
+                        Loc::Slot(off) => self.store(off, c),
                     }
                     writing = true;
                 },
                 HOp::PutStruct { fun, arity, loc } => {
                     let fa = self.heap.len();
                     self.heap.push(Cell::fun(fun, arity as usize));
+                    rs = fa + 1;
+                    self.heap.resize(rs + arity as usize, Cell::EMPTY);
                     let c = Cell::str(fa);
                     match loc {
                         Loc::Reg(r) => self.regs[r as usize] = c,
-                        Loc::Slot(off) => self.heap[base + off as usize] = c,
+                        Loc::Slot(off) => self.store(off, c),
                     }
                     writing = true;
                 },
                 HOp::UVar { off } => {
                     if writing {
-                        self.heap.push(Cell::r#ref(base + off as usize));
+                        self.heap[rs] = self.fresh_ref(off);
+                        rs += 1;
                     } else {
                         let c = self.heap[rs];
                         rs += 1;
-                        self.heap[base + off as usize] = c;
+                        self.store(off, c);
                     }
                 },
                 HOp::UVal { off } => {
                     if writing {
-                        let v = self.deref(Cell::r#ref(base + off as usize));
-                        self.heap.push(v);
+                        let v = self.deref(self.slot(off));
+                        self.heap[rs] = v;
+                        rs += 1;
                     } else {
                         let c = self.heap[rs];
                         rs += 1;
-                        if !self.unify(Cell::r#ref(base + off as usize), c) {
+                        if !self.unify(self.slot(off), c) {
                             return false;
                         }
                     }
                 },
                 HOp::UAtom { atom } => {
                     if writing {
-                        self.heap.push(Cell::atm(atom));
+                        self.heap[rs] = Cell::atm(atom);
+                        rs += 1;
                     } else {
                         let c = self.heap[rs];
                         rs += 1;
@@ -1122,7 +1414,8 @@ impl HeapMachine {
                 },
                 HOp::UInt { val } => {
                     if writing {
-                        self.heap.push(Cell::immediate(val));
+                        self.heap[rs] = Cell::immediate(val);
+                        rs += 1;
                     } else {
                         let c = self.heap[rs];
                         rs += 1;
@@ -1147,7 +1440,7 @@ impl HeapMachine {
         Ok(match e {
             AExpr::Int(n) => *n,
             AExpr::Var(off) => {
-                let d = self.deref(Cell::r#ref(self.var_base + *off as usize));
+                let d = self.deref(self.slot(*off));
                 match d.tag() {
                     TAG_INT => d.int(),
                     TAG_REF => {
@@ -1257,8 +1550,7 @@ impl HeapMachine {
     // heap crosses a threshold. It works with live choice points:
     //
     // - Roots: registers, the variable blocks of every activation (current,
-    //   suspended frames, choice points' callers, and the frame snapshots
-    //   in the frame bank), and the choice points' saved argument cells.
+    //   suspended frames, choice points' callers), and the choice points' saved argument cells.
     // - The trail is compacted: entries whose cell survived are remapped,
     //   entries whose cell died are dropped (nothing can observe their
     //   undo), and each choice point's trail anchor is adjusted.
@@ -1288,7 +1580,10 @@ impl HeapMachine {
                 }
                 // Unbound, or bound but undoable: keep the cell.
                 let n = to.len();
-                to.push(if f == c { Cell::r#ref(n) } else { f });
+                // Cheney scans every copied cell once. Leave even a self
+                // reference in from-space coordinates until that scan, or
+                // the new address would be translated a second time.
+                to.push(f);
                 from[a] = Cell::fwd(n);
                 Cell::r#ref(n)
             },
@@ -1361,9 +1656,6 @@ impl HeapMachine {
         for f in self.frames.iter_mut() {
             f.var_base = Self::gc_block(from, &mut to, f.var_base as usize, f.nvars as usize) as u32;
         }
-        for f in self.frame_bank.iter_mut() {
-            f.var_base = Self::gc_block(from, &mut to, f.var_base as usize, f.nvars as usize) as u32;
-        }
         for i in 0..self.cps.len() {
             let (b, n) = (self.cps[i].var_base as usize, self.cps[i].var_nvars as usize);
             self.cps[i].var_base = Self::gc_block(from, &mut to, b, n) as u32;
@@ -1422,37 +1714,51 @@ impl HeapMachine {
     // Control
     // -----------------------------------------------------------------
 
-    /// Transfers to a predicate: first-argument indexing selects candidate
+    #[inline]
+    fn trim_frames(&mut self) {
+        let protected = self.cps.last().map_or(0, |cp| cp.frame_len);
+        self.frames.truncate(self.frame.max(protected) as usize);
+    }
+
+    /// Transfers to a predicate: argument indexing selects candidate
     /// clauses; more than one candidate leaves a choice point.
+    #[inline(always)]
     fn enter_pred(&mut self, id: u32) -> Result<(), MachineError> {
+        self.cut_boundary = self.cps.len();
         let pred = &self.preds[id as usize];
-        match pred.clauses.len() {
-            0 => return Err(MachineError::PredicateNotFound(pred.name.to_string())),
-            1 => {
-                self.pc = pred.clauses[0] as usize;
-                return Ok(());
-            },
-            _ => {},
-        }
-        let key = arg_key(&self.heap, self.deref(self.regs[0]));
-        let n = pred.clauses.len();
-        let mut first = None;
-        let mut second = None;
-        for i in 0..n {
-            if key_matches(pred.tags[i], key) {
-                if first.is_none() {
-                    first = Some(i);
-                } else {
-                    second = Some(i);
-                    break;
-                }
+        match pred.clauses.as_slice() {
+            [pc] => self.pc = *pc as usize,
+            [first, second] if pred.width != 0 => {
+                let Some(key) = arg_key(&self.heap, self.deref(self.regs[0])) else {
+                    return self.choose_clause(id);
+                };
+                let a = pred.tags[0] == ANY_KEY || pred.tags[0] == key;
+                let b = pred.tags[1] == ANY_KEY || pred.tags[1] == key;
+                self.pc = match (a, b) {
+                    (true, false) => *first,
+                    (false, true) => *second,
+                    (false, false) => return Err(MachineError::UnificationFailed(String::new())),
+                    (true, true) => return self.choose_clause(id),
+                } as usize;
             }
+            _ => return self.choose_clause(id),
         }
+        Ok(())
+    }
+
+    fn choose_clause(&mut self, id: u32) -> Result<(), MachineError> {
+        let pred = &self.preds[id as usize];
+        if pred.clauses.is_empty() {
+            return Err(MachineError::PredicateNotFound(pred.name.to_string()));
+        }
+        let mut remaining = Candidates::new(self, pred);
+        let first = remaining.take(pred);
+        let second = remaining.take(pred);
         let pred_width = pred.width;
         match (first, second) {
             (None, _) => Err(MachineError::UnificationFailed(String::new())),
             (Some(i), None) => {
-                self.pc = self.preds[id as usize].clauses[i] as usize;
+                self.pc = self.preds[id as usize].clauses[i as usize] as usize;
                 Ok(())
             },
             (Some(i), Some(next)) => {
@@ -1460,11 +1766,10 @@ impl HeapMachine {
                 let width = (pred_width as usize).min(self.regs.len());
                 let arg_start = self.arg_bank.len() as u32;
                 self.arg_bank.extend_from_slice(&self.regs[..width]);
-                let frame_start = self.frame_bank.len() as u32;
-                self.frame_bank.extend_from_slice(&self.frames);
                 self.cps.push(ChoicePoint {
                     pred: id,
-                    next: next as u32,
+                    next,
+                    remaining,
                     heap_len: self.heap.len() as u32,
                     trail_len: self.trail.len() as u32,
                     frame_len: self.frames.len() as u32,
@@ -1472,10 +1777,11 @@ impl HeapMachine {
                     var_nvars: self.cur_nvars as u32,
                     arg_start,
                     arg_count: width as u32,
-                    frame_start,
+                    frame: self.frame,
+                    cut_boundary: self.cut_boundary,
                 });
                 self.hb = self.heap.len();
-                self.pc = self.preds[id as usize].clauses[i] as usize;
+                self.pc = self.preds[id as usize].clauses[i as usize] as usize;
                 Ok(())
             },
         }
@@ -1483,74 +1789,46 @@ impl HeapMachine {
 
     /// Backtracks to the newest viable choice point.
     fn backtrack(&mut self) -> Result<(), MachineError> {
-        while let Some(mut cp) = self.cps.pop() {
+        if let Some(cp) = self.cps.last_mut() {
             // Rewind: unbind trailed cells, then free everything younger.
             while self.trail.len() > cp.trail_len as usize {
                 let a = self.trail.pop().unwrap() as usize;
                 self.heap[a] = Cell::r#ref(a);
             }
             self.heap.truncate(cp.heap_len as usize);
-            // Restore the control stack from its snapshot (frames may have
-            // been pushed above OR popped below the saved depth since).
-            let (fs, fl) = (cp.frame_start as usize, cp.frame_len as usize);
-            self.frames.clear();
-            self.frames.extend_from_slice(&self.frame_bank[fs..fs + fl]);
+            self.frames.truncate(cp.frame_len as usize);
+            self.frame = cp.frame;
+            self.cut_boundary = cp.cut_boundary;
             self.var_base = cp.var_base as usize;
             self.cur_nvars = cp.var_nvars as usize;
             let (s, n) = (cp.arg_start as usize, cp.arg_count as usize);
             self.regs[..n].copy_from_slice(&self.arg_bank[s..s + n]);
 
-            // Next candidate clause under the (restored) first argument.
             let pred = &self.preds[cp.pred as usize];
-            let key = arg_key(&self.heap, self.deref(self.regs[0]));
-            let mut i = cp.next as usize;
-            let mut chosen = None;
-            while i < pred.clauses.len() {
-                if key_matches(pred.tags[i], key) {
-                    chosen = Some(i);
-                    break;
-                }
-                i += 1;
+            self.pc = pred.clauses[cp.next as usize] as usize;
+            if let Some(next) = cp.remaining.take(pred) {
+                cp.next = next;
+                self.hb = cp.heap_len as usize;
+            } else {
+                self.cps.pop();
+                self.arg_bank.truncate(s);
+                self.trim_frames();
+                self.hb = self.cps.last().map_or(0, |c| c.heap_len as usize);
             }
-            match chosen {
-                None => {
-                    // Exhausted: release its saved state and keep popping.
-                    self.arg_bank.truncate(s);
-                    self.frame_bank.truncate(fs);
-                    self.hb = self.cps.last().map_or(0, |c| c.heap_len as usize);
-                    continue;
-                },
-                Some(i) => {
-                    let clause = pred.clauses[i] as usize;
-                    // Does another candidate remain after this one?
-                    let mut j = i + 1;
-                    let mut more = false;
-                    while j < pred.clauses.len() {
-                        if key_matches(pred.tags[j], key) {
-                            more = true;
-                            break;
-                        }
-                        j += 1;
-                    }
-                    if more {
-                        cp.next = (i + 1) as u32;
-                        self.cps.push(cp);
-                        self.hb = cp.heap_len as usize;
-                    } else {
-                        self.arg_bank.truncate(s);
-                        self.frame_bank.truncate(fs);
-                        self.hb = self.cps.last().map_or(0, |c| c.heap_len as usize);
-                    }
-                    self.pc = clause;
-                    return Ok(());
-                },
-            }
+            return Ok(());
         }
         Err(MachineError::NoChoicePoint)
     }
 
     fn builtin(&mut self, b: Builtin) -> Result<(), MachineError> {
         match b {
+            Builtin::Type(mask) => {
+                if mask & (1 << self.deref(self.regs[0]).tag()) != 0 {
+                    Ok(())
+                } else {
+                    Err(MachineError::UnificationFailed(String::new()))
+                }
+            },
             Builtin::Write => {
                 let c = self.regs[0];
                 let term = self.output_term(c, &mut std::collections::HashSet::new(), 0)?;
@@ -1607,7 +1885,7 @@ impl HeapMachine {
             }
             let pc = self.pc;
             self.pc += 1;
-            let result = self.execute(&ops[pc]).map_err(MachineError::into_prolog);
+            let result = self.execute(&ops[pc]);
             match result {
                 Ok(()) => {},
                 Err(e) if e.is_failure() => {
@@ -1622,61 +1900,135 @@ impl HeapMachine {
                 },
                 Err(e) => {
                     self.flush();
-                    return Err(e);
+                    return Err(e.into_prolog());
                 },
             }
         }
     }
 
+    #[inline]
+    fn proceed(&mut self) {
+        if self.frame != 0 {
+            let f = self.frames[self.frame as usize - 1];
+            self.frame = f.parent;
+            self.cut_boundary = f.cut_boundary;
+            self.trim_frames();
+            self.pc = f.ret_pc as usize;
+            self.var_base = f.var_base as usize;
+            self.cur_nvars = f.nvars as usize;
+        }
+    }
+
+    #[cold]
+    fn collect_for(&mut self, target: Target) {
+        let live = match &target {
+            Target::Pred(id) => self.preds[*id as usize].width as usize,
+            Target::Builtin(Builtin::Nl | Builtin::Halt) => 0,
+            Target::Builtin(Builtin::Unify | Builtin::Is | Builtin::Cmp(_)) => 2,
+            _ => 1,
+        };
+        if let Some(dead) = self.regs.get_mut(live..) { dead.fill(Cell::EMPTY); }
+        self.gc();
+    }
+
+    #[inline(always)]
     fn execute(&mut self, op: &Op) -> Result<(), MachineError> {
         match op {
-            Op::Head { nvars, arity: _, hops } => {
+            Op::Fact(row) => {
+                self.var_base = self.heap.len();
+                self.cur_nvars = 0;
+                for (i, &value) in row.iter().enumerate() {
+                    let arg = self.deref(self.regs[i]);
+                    if arg.tag() == TAG_REF {
+                        self.bind(arg.addr(), value);
+                    } else if arg != value {
+                        return Err(MachineError::UnificationFailed(String::new()));
+                    }
+                }
+                self.proceed();
+                Ok(())
+            }
+            Op::Head { nvars, prefix, hops, exit, .. } => {
                 let nvars = *nvars;
                 let base = self.heap.len();
-                for i in 0..nvars as usize {
+                if *prefix != 0 {
+                    self.heap.extend_from_slice(&self.regs[..*prefix as usize]);
+                }
+                for i in *prefix as usize..nvars as usize {
                     self.heap.push(Cell::r#ref(base + i));
                 }
                 self.var_base = base;
                 self.cur_nvars = nvars as usize;
-                let hops = Rc::clone(hops);
-                if self.run_hops(&hops) {
+                if !hops.is_empty() && !self.run_hops(hops) {
+                    return Err(MachineError::UnificationFailed(String::new()));
+                }
+                match *exit {
+                    HeadExit::Next => Ok(()),
+                    HeadExit::Return => {
+                        self.proceed();
+                        Ok(())
+                    }
+                    HeadExit::Tail { pred, ref by_tag } => {
+                        if self.heap.len() >= self.gc_threshold { self.collect_for(Target::Pred(pred)); }
+                        if let Some(&addr) = by_tag.get(self.regs[0].tag() as usize) {
+                            if addr != u32::MAX {
+                                self.cut_boundary = self.cps.len();
+                                self.pc = addr as usize;
+                                return Ok(());
+                            }
+                        }
+                        self.enter_pred(pred)
+                    }
+                }
+            },
+            Op::Call { target, hops } | Op::TailCall { target, hops } => {
+                // Build arguments before collecting. Temporaries are dead at
+                // this point, and all escaping handles are in the arguments.
+                if !hops.is_empty() { let _ = self.run_hops(hops); }
+                if self.heap.len() >= self.gc_threshold {
+                    self.collect_for(*target);
+                }
+                match target {
+                    Target::Builtin(b) => self.builtin(*b),
+                    Target::Pred(id) => {
+                        if matches!(op, Op::TailCall {..}) { return self.enter_pred(*id); }
+                        self.frames.push(Frame {
+                            parent: self.frame,
+                            ret_pc: self.pc as u32,
+                            cut_boundary: self.cut_boundary,
+                            var_base: self.var_base as u32,
+                            nvars: self.cur_nvars as u32,
+                        });
+                        self.frame = self.frames.len() as u32;
+                        self.enter_pred(*id)
+                    },
+                }
+            },
+            Op::TypeTest {mask, src} => {
+                if mask & (1 << self.deref(self.slot(*src)).tag()) != 0 {
                     Ok(())
                 } else {
                     Err(MachineError::UnificationFailed(String::new()))
                 }
-            },
-            Op::Call { target, hops } => {
-                if self.heap.len() >= self.gc_threshold {
-                    self.gc();
-                }
-                let hops = Rc::clone(hops);
-                // Build streams cannot fail (they only write).
-                let _ = self.run_hops(&hops);
-                match target {
-                    Target::Builtin(b) => self.builtin(*b),
-                    Target::Pred(id) => {
-                        self.frames.push(Frame {
-                            ret_pc: self.pc as u32,
-                            cut_boundary: self.cps.len(),
-                            var_base: self.var_base as u32,
-                            nvars: self.cur_nvars as u32,
-                        });
-                        self.enter_pred(*id)
-                    },
+            }
+            Op::CompareInt {op, src, value} => {
+                if op.holds(self.eval_cell(self.slot(*src))?, *value) {
+                    Ok(())
+                } else {
+                    Err(MachineError::ComparisonFailed(String::new()))
                 }
             },
-            Op::TailCall { target, hops } => {
-                if self.heap.len() >= self.gc_threshold {
-                    self.gc();
+            Op::Offset {dst, src, delta, fresh} => {
+                let x = self.eval_cell(self.slot(*src))?;
+                let v = Cell::immediate(checked_integer(x + delta)?);
+                if *fresh {
+                    self.store(*dst, v);
+                    return Ok(());
                 }
-                let hops = Rc::clone(hops);
-                let _ = self.run_hops(&hops);
-                match target {
-                    Target::Builtin(b) => self.builtin(*b),
-                    Target::Pred(id) => {
-                        if let Some(frame) = self.frames.last_mut() { frame.cut_boundary = self.cps.len(); }
-                        self.enter_pred(*id)
-                    },
+                if self.unify(self.slot(*dst), v) {
+                    Ok(())
+                } else {
+                    Err(MachineError::UnificationFailed(String::new()))
                 }
             },
             Op::Compare { op, lhs, rhs } => {
@@ -1688,8 +2040,13 @@ impl HeapMachine {
                     Err(MachineError::ComparisonFailed(String::new()))
                 }
             },
-            Op::Is { target, expr } => {
+            Op::Is { target, expr, fresh } => {
                 let v = self.eval(expr)?;
+                if *fresh {
+                    let CTerm::Var(off) = target else { unreachable!() };
+                    self.store(*off, Cell::immediate(v));
+                    return Ok(());
+                }
                 let t = self.build(target);
                 if self.unify(t, Cell::immediate(v)) {
                     Ok(())
@@ -1697,40 +2054,31 @@ impl HeapMachine {
                     Err(MachineError::UnificationFailed(String::new()))
                 }
             },
-            Op::Assert { pred, addr, tag, width } => {
-                let p = &mut self.preds[*pred as usize];
-                p.clauses.push(*addr);
-                p.tags.push(*tag);
-                p.width = p.width.max(*width);
-                Ok(())
-            },
+            Op::Assert { .. } => unreachable!("registration precedes the entry point"),
             Op::PutAtom { reg, atom } => {
                 self.regs[*reg as usize] = Cell::atm(*atom);
                 Ok(())
             },
             Op::PutVar { reg, off } => {
-                self.regs[*reg as usize] = Cell::r#ref(self.var_base + *off as usize);
+                self.regs[*reg as usize] = self.slot(*off);
                 Ok(())
             },
             Op::Proceed => {
-                if let Some(f) = self.frames.pop() {
-                    self.pc = f.ret_pc as usize;
-                    self.var_base = f.var_base as usize;
-                    self.cur_nvars = f.nvars as usize;
-                }
+                self.proceed();
                 Ok(())
             },
             Op::Cut => {
-                let boundary = self.frames.last().map_or(0, |f| f.cut_boundary);
-                self.cps.truncate(boundary);
+                self.cps.truncate(self.cut_boundary);
+                self.trim_frames();
                 self.hb = self.cps.last().map_or(0, |c| c.heap_len as usize);
+                self.arg_bank.truncate(self.cps.last().map_or(0, |c| (c.arg_start + c.arg_count) as usize));
                 if self.cps.is_empty() {
                     self.trail.clear();
-                    self.arg_bank.clear();
-                    self.frame_bank.clear();
                 }
                 Ok(())
             },
+            // Explicit failure only needs a diagnostic at final exhaustion.
+            Op::Fail if !self.cps.is_empty() => self.backtrack(),
             Op::Fail => Err(MachineError::UnificationFailed(String::new())),
             Op::Nop => Ok(()),
             Op::Halt => {

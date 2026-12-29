@@ -2,6 +2,8 @@
 
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
+Read [AGENTS.md](AGENTS.md) before editing. For optimization work follow [the project skill](.agents/skills/lam-performance/SKILL.md) and [measurement protocol](docs/PERFORMANCE.md). Benchmark or algorithm recognition, skipped work and weakened tests are prohibited.
+
 ## Project
 
 LAM (Logic Abstract Machine) — a register-based abstract machine for logic programming in Rust, modeled loosely on the WAM. It ships a library (`lam`) plus a `lamc` binary that can either run `.lam` instruction files or compile/execute `.pl` Prolog files. Work in progress; the Prolog frontend and the `.lam` instruction parser are both incomplete.
@@ -17,7 +19,7 @@ cargo test                        # all tests (integration tests under tests/)
 cargo test --test test_cut        # one test file
 cargo test test_cut_basic         # one test by name substring
 cargo bench                       # criterion benches (benches/machine_bench.rs)
-./bin/benchmark                   # N-Queens head-to-head vs SWI-Prolog (benches/prolog/queens.pl)
+./bin/benchmark                   # paired suite vs available SWI-Prolog and Scryer
 ./bin/coverage                    # tarpaulin HTML + lcov into coverage/, then regenerate coverage.svg
 ```
 
@@ -31,13 +33,13 @@ cargo run -- examples/hello_world.pl           # compile only -> writes examples
 RUST_LOG=debug cargo run -- <file>             # env_logger tracing (debug! calls in core/unification)
 ```
 
-CI (`.github/workflows/ci.yml`) only runs `cargo build` and `cargo test`; the coverage/badge steps are commented out. The badge is regenerated locally via `./bin/coverage` (requires `npm install`).
+[CI](.github/workflows/ci.yml) builds LAM, runs the debug suite, checks heap, numeric and ISO regressions in release mode, and collects conformance evidence. Hardware-dependent performance ratios are local measurements.
 
 ## Architecture
 
 Two layers, with a one-way dependency: `src/prolog/` (surface language) compiles down to `src/machine/` (execution engines — plural):
 
-**Two engines.** `machine/heap.rs` is the fast, WAM-style tagged-word heap engine: it translates the compiler's fused instruction tier 1:1 into integer-indexed ops at load (atoms/predicates interned to ids, arithmetic precompiled, head patterns and call arguments flattened into WAM-style micro-op streams (`HOp`) with hidden slots for nested compounds, clause index tags precomputed as u64 keys), stores terms as 8-byte cells on a flat heap, trails bare addresses (only below the newest choice point's heap boundary), and **truncates the heap on backtracking**. `main.rs` runs compiled `.pl` programs there, falling back to the legacy machine when `HeapMachine::try_new` meets an instruction outside the fused tier. The legacy boxed-`Term` machine (`core.rs` et al.) is the reference semantics, the public API, and the `.lam`-file interpreter; the e2e tests in `test_prolog_semantics.rs` exercise the heap engine through the binary, while the unit suites pin the legacy engine. The engine includes a Cheney-style copying GC (triggered at call boundaries past `gc_threshold`) that works with live choice points: activation variable blocks + saved cp state are roots, the trail is compacted with cp anchors adjusted, and all heap anchors rebase to the post-GC top. Known limits: 61-bit integer wraparound; the frame/arg/trail bank model and GC invariants are documented in its header. `LAM_GC_DEBUG=1` traces collections.
+**Two engines.** The CLI loads eligible Prolog programs into `src/machine/heap.rs`. It interns symbols, flattens term operations, indexes bound argument positions and assigns short-lived variables to temporary registers. See `heap/index.rs` and `heap/allocate.rs`. Calls materialize escaping values before collection. Choice points protect linked continuations and saved arguments. The copying collector rebases heap and trail positions. Use `LAM_GC_DEBUG=1` for diagnostics. Integer arithmetic checks the signed 61-bit range. Unsupported programs and hand-written `.lam` files use the boxed reference machine.
 
 ### `src/machine/` — the abstract machine
 
@@ -51,7 +53,6 @@ Two layers, with a one-way dependency: `src/prolog/` (surface language) compiles
 - **Performance invariants**: failure-path errors (`UnificationFailed`, `ComparisonFailed`) carry empty strings — never `format!` on a path that backtracking consumes. `step()` dispatches on `&self.code[pc]` with per-arm field copies (no per-step `Instruction` clone). Hot tables use `FxHashMap`. `Term::Compound(Rc<str>, Rc<[Term]>)` / `Str(Rc<str>)` make term clones O(1) per node — terms are immutable once built, which is what makes the sharing safe; construct with `Term::compound("f", vec![…])` / `Term::str("s")` or `.into()` the fields. `lamc` links mimalloc; the release profile uses fat LTO, `codegen-units = 1`, and `panic = "abort"`. `Term` must stay ≤ 40 bytes (its size taxes every register write/binding/trail entry — `tests/test_term_size.rs` guards this; reserved variants use `Rc`/`Box` fields precisely to stay under the `Compound` ceiling).
 - **Speed machinery** (all in core.rs/execution.rs): first-argument clause indexing (`ClauseTag` per clause in `PredEntry`, computed at `register_predicate` from head code; determinate calls create no choice point); fused superinstructions `ClauseHead`/`CallArgs`/`TailCallArgs` (the compiler's primary output; `TailCallArgs` is last-call optimization — constant-stack recursion — emitted only for cut-free in-program targets); `Compare`/`IsTerm` arithmetic instructions with load-time compiled `CExpr` forms in `arith_cache` (pc-indexed); a pc-indexed `call_cache` (invalidated via `call_gen`, bumped by assert/retract); `unify_pattern` unifies instruction-embedded patterns against runtime terms without materializing renamed copies; choice points are pooled (`cp_pool`) and snapshot registers (arity-width), control stack, and var-base stack shallowly while the uf/env trails handle the rest; functors are interned at `Machine::new` so `Rc::ptr_eq` fast paths hit.
 - **Adding an instruction now also means updating**: `max_register_used`, `max_var_used`, `intern_code_terms`, possibly `head_tag`/`arith_cache`/`call_cache` construction, the `step()` arm, `Instruction::execute`, Display + parser, and the round-trip test.
-- **Known gap**: list/structure-heavy workloads (nrev) run ~7x slower than SWI — binding slots are never reclaimed (no GC), so long deterministic runs grow the binding store unboundedly. The fix is a tagged-word heap with deterministic truncation/GC.
 - **`error_handling.rs`** — `MachineError::is_failure()` partitions errors into logical failures (which `run()` turns into backtracking when a choice point exists) and hard errors (which abort).
 - **`instruction_parser.rs`** — hand-written line-oriented parser for `.lam` files: one instruction per line, `;` and `#` comments, `R<n>` register syntax.
 - **`arithmetic.rs`** — `Expression` tree plus its own recursive-descent tokenizer/parser (`parse_expression`) with standard precedence; `Expression::Var(idx)` refers to a *register index*, not a variable id.
@@ -64,9 +65,8 @@ Two layers, with a one-way dependency: `src/prolog/` (surface language) compiles
 
 `compiler.rs` (`compile_prolog`) emits one instruction block per clause and returns `(Vec<Instruction>, predicate_table)`. The compilation model (documented in the module header):
 
-- Arguments pass positionally in registers: call sites PUT (`PutStr`/`PutConst`/`PutVar`, or `PutTerm` for structured terms), clause heads GET (`GetStr`/`GetConst`/`GetVar`/`GetTerm`), so calls genuinely unify with heads. Lists desugar to `'.'/2` chains ending in the atom `[]`.
-- Clause variables compile to clause-relative *offsets*; every clause starts with `EnterClause { nvars }`, which allocates fresh runtime ids per activation (this is what makes recursion sound). `Proceed`/`TailCall` restore the caller's base.
-- User predicates are keyed `name/arity` in the predicate table; builtin names (`core::is_builtin_name`) stay unmangled. `X = Y`, `X is E`, and comparisons are ordinary compound goals feeding builtins via R0/R1.
+- Arguments pass positionally in registers. Fused `ClauseHead`, `CallArgs` and `TailCallArgs` use clause-relative variable offsets. Lists use `.`/2 and `[]`.
+- Predicates use name and arity keys. Builtins stay unmangled. Arithmetic uses `IsTerm` and `Compare`.
 - `true` compiles to nothing, `fail`/`false` to `Fail`, `!` to `Cut`.
 - `?-` directives compile into the entry block in source order; each prints its bindings (`X = value`) or `true`. Without directives, `main/0` (if defined) is the entry. A failed goal prints `false.` and exits nonzero.
 - The emitted program is self-contained: a preamble of `AssertClause` instructions registers the predicate table at runtime, then the entry code and `Halt`. A compiled `.lam` file therefore runs on a fresh machine, and `main.rs` does not need to inject the table.
@@ -75,4 +75,4 @@ Two layers, with a one-way dependency: `src/prolog/` (surface language) compiles
 
 ### Tests
 
-Everything lives in `tests/` as integration tests against the public library API (there are no `#[cfg(test)]` modules in `src/`), one file per concern, named `test_<area>.rs`. `test_main.rs` and `test_prolog_interpreter.rs` drive the `lamc` binary end-to-end via `assert_cmd` + `tempfile`; `test_properties.rs` uses `quickcheck`. Tests typically build a `Machine::new(n, vec![...])` by hand and assert on `machine.registers` / `machine.uf.bindings`.
+Integration tests live in `tests/`. Internal allocator and forced-collection tests live alongside the heap implementation. `test_main.rs` and `test_prolog_interpreter.rs` drive the `lamc` binary end-to-end via `assert_cmd` + `tempfile`; `test_properties.rs` uses `quickcheck`. Tests typically build a `Machine::new(n, vec![...])` by hand and assert on `machine.registers` / `machine.uf.bindings`.

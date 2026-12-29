@@ -59,10 +59,12 @@ lowered to that instruction. Frontends must choose operations deliberately.
 
 The reference engine supports finite binary64 terms. The tagged heap remains
 integer-only. The loader chooses the reference engine before execution when
-it sees unsupported values, numeric functions, or type-test builtins. This
-is a correctness fallback, not float support in the heap. It can also select
-the reference engine conservatively when arithmetic-looking terms are only
-data. Workloads with floats therefore do not inherit the heap's speed or GC.
+it sees unsupported values or numeric functions. Type tests on supported
+cells run directly on the heap. Programs with floats still require the
+reference engine. The loader may conservatively fall back when a term
+that looks like arithmetic is only used as data. Workloads with floats therefore do not inherit the heap's speed or GC.
+
+See [the performance protocol](PERFORMANCE.md) for engine comparisons. Timing results cannot discharge semantic requirements.
 
 ## Current inventory
 

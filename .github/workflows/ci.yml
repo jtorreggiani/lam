@@ -36,6 +36,9 @@ jobs:
       - name: Run tests
         run: cargo test --verbose
 
+      - name: Heap execution and optimizer regressions (release)
+        run: cargo test --release --lib --test test_heap_optimization
+
       # Release builds must preserve the same Prolog and numeric semantics.
       - name: ISO and numeric regressions (release)
         env:

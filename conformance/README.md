@@ -125,6 +125,12 @@ Sources:
   operator matrix requirements. Added a reproducible Linux x86-64 container
   runner. Platform evidence still requires a matching source/ledger fingerprint.
 
+## Performance changes
+
+Follow [the measurement protocol](../docs/PERFORMANCE.md). Keep correctness
+expectations independent of performance targets. Never weaken the ledger,
+skip cases or count fewer answers to improve a timing.
+
 ## Local Linux validation from a Mac
 
 With Docker running, execute `scripts/conformance-linux.sh`. It uses a pinned

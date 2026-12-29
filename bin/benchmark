@@ -1,151 +1,173 @@
 #!/usr/bin/env python3
-"""Cross-engine Prolog benchmark: LAM vs SWI-Prolog.
-
-Runs the same N-Queens program (benches/prolog/queens.pl) on both engines,
-swapping only the ?- driver line per workload:
-
-  - first solution:   ?- queens(N, Qs), write(Qs), nl.
-  - exhaustive search: ?- queens(N, Qs), fail.   (traverses the whole tree)
-
-Reports wall-clock times with each engine's startup baseline (an empty
-program) subtracted, so the numbers compare inference work, not process
-launch. SWI-Prolog is skipped with a note if `swipl` is not installed.
-
-Usage: ./bin/benchmark [runs-per-workload]   (default 5)
-"""
-
-import re
+"""Compare release LAM with available Prolog engines using paired process timings."""
+import argparse
+import ast
+import itertools
 import shutil
+import statistics
 import subprocess
-import sys
 import tempfile
 import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 PROGRAMS = ROOT / "benches" / "prolog"
-LAMC = ROOT / "target" / "release" / "lamc"
-
-# (label, program file, driver line or None to keep the file's own ?- line,
-#  verify-output?)
-WORKLOADS = [
-    ("queens(12) first solution", "queens.pl", "?- queens(12, Qs), write(Qs), nl.", True),
-    ("queens(9) exhaustive", "queens.pl", "?- queens(9, Qs), fail.", False),
-    ("queens(10) exhaustive", "queens.pl", "?- queens(10, Qs), fail.", False),
-    ("nrev(30) x2000", "nrev.pl", None, False),
-    ("fib(24)", "fib.pl", None, True),
-]
-
-# Below this, a net time is startup noise and ratios are meaningless.
-MEASURABLE_S = 0.0005
-
-BASELINE_DRIVER = "?- true."
+ENGINES = {
+    "LAM": [str(ROOT / "target/release/lamc"), "FILE", "--execute"],
+    "SWI": ["swipl", "-q", "-f", "none", "-s", "FILE", "-g", "go,halt"],
+    "Scryer": ["scryer-prolog", "-f", "FILE", "-g", "go,halt."],
+}
 
 
-def build_lamc():
-    subprocess.run(
-        ["cargo", "build", "--quiet", "--release"],
-        cwd=ROOT,
-        check=True,
-    )
+def source(name):
+    return (PROGRAMS / f"{name}.pl").read_text().split("\n?-")[0] + "\n"
 
 
-def make_variant(program: str, driver, tmpdir: Path) -> Path:
-    """Copies a benchmark program, optionally swapping its ?- driver line."""
-    source = (PROGRAMS / program).read_text()
-    if driver is None:
-        return PROGRAMS / program
-    body = re.sub(r"^\?- .*$", "", source, flags=re.MULTILINE)
-    path = tmpdir / f"bench_{abs(hash((program, driver)))}.pl"
-    path.write_text(body + "\n" + driver + "\n")
-    return path
+def workloads():
+    # Each tuple contains the shared clauses, timed goal, repetition count
+    # and an independent preflight goal. A cut limits each call to one result.
+    queens = source("queens")
+    yield ("queens(12) first", queens, "queens(12,_)", 64,
+           "queens(12,Q),!,write(Q),nl")
+    for n in (9, 10):
+        body = queens + f"allq(a) :- queens({n},_),fail.\nallq(a).\n"
+        body += f"answers(a) :- queens({n},Q),write(Q),nl,fail.\nanswers(a).\n"
+        yield (f"queens({n}) all", body, "allq(a)", 12 if n == 9 else 3, "answers(a)")
+    yield ("nrev(30) x2000", source("nrev"), "mklist(30,L),iter(2000,L)", 8,
+           "mklist(30,L),nrev(L,R),write(R),nl")
+    yield ("fib(24)", source("fib"), "fib(24,46368)", 5, "fib(24,F),write(F),nl")
+    yield ("graph paths", source("paths"), "routes(a)", 150, "show_routes(a)")
+    yield ("tree reflection", source("tree"), "roundtrip(11)", 32,
+           "tree(2,1,T),reflect(T,branch(branch(leaf(7),leaf(6)),branch(leaf(5),leaf(4)))),roundtrip(11)")
+    # A self-join. Both argument positions serve as keys, and every
+    # group has multiple answers. Verify the actual ordered pairs.
+    body = "".join(f"link({i},{i%64}).\n" for i in range(512))
+    body += ("peers(X,Y) :- link(X,G),link(Y,G).\n"
+             "pairs(a) :- peers(_,_),fail.\npairs(a).\n"
+             "show_pairs(a) :- peers(X,Y),write([X,Y]),nl,fail.\nshow_pairs(a).\n")
+    yield ("relational join", body, "pairs(a)", 128, "show_pairs(a)")
+    for name, check, facts, count in [
+        ("counter", "", 0, 30000),
+        ("typed counter", "integer(N),", 0, 30000),
+        ("fixed lookup", "lookup(1000),", 1000, 30000),
+        ("varying lookup", "lookup(N),", 1000, 1000),
+    ]:
+        body = f"count(0).\ncount(N) :- N>0,{check} M is N-1,count(M).\n"
+        body += "".join(f"lookup({i}).\n" for i in range(1, facts + 1))
+        # 30,000 loop iterations per reported unit, even for varying keys.
+        goal = ",".join([f"count({count})"] * (30000 // count))
+        yield (name, body, goal, 64, goal)
 
 
-def run_engine(cmd, runs):
-    """Returns (best_seconds, first_run_stdout). Accepts exit code 1
-    (a failed goal — expected for the exhaustive workloads)."""
-    best = None
-    first_out = None
-    for _ in range(runs):
-        start = time.perf_counter()
-        proc = subprocess.run(
-            cmd,
-            capture_output=True,
-            text=True,
-        )
-        elapsed = time.perf_counter() - start
-        if proc.returncode not in (0, 1):
-            sys.exit(
-                f"Command {' '.join(map(str, cmd))} failed "
-                f"(exit {proc.returncode}):\n{proc.stderr}"
-            )
-        if first_out is None:
-            first_out = proc.stdout
-        best = elapsed if best is None else min(best, elapsed)
-    return best, first_out
+def execute(engine, path):
+    cmd = [str(path) if arg == "FILE" else arg for arg in ENGINES[engine]]
+    start = time.perf_counter()
+    proc = subprocess.run(cmd, capture_output=True, text=True,
+                          stdin=subprocess.DEVNULL, timeout=120)
+    elapsed = (time.perf_counter() - start) * 1000
+    lines = proc.stdout.strip().splitlines()
+    if engine in ("LAM", "Baseline") and lines and lines[-1] in ("true", "true."):
+        lines.pop()
+    if proc.returncode or proc.stderr or not lines or lines.pop() != "done":
+        raise SystemExit(f"{engine} failed on {path.name}\n{proc.stderr}\n{proc.stdout[-500:]}")
+    return elapsed, lines
 
 
-def lam_cmd(program: Path):
-    return [str(LAMC), str(program), "--execute"]
+def validate(name, lines):
+    if name == "graph paths":
+        return ([tuple(ast.literal_eval(line)) for line in lines]
+                == list(itertools.product(range(2), repeat=10)))
+    if name == "relational join":
+        return ([ast.literal_eval(line) for line in lines]
+                == [[x, y] for x in range(512) for y in range(x % 64, 512, 64)])
+    if name.startswith("queens"):
+        boards = [ast.literal_eval(line) for line in lines]
+        n = len(boards[0]) if boards else 0
+        if name == "queens(12) first":
+            return boards == [[4, 9, 7, 2, 11, 6, 12, 10, 8, 5, 3, 1]]
+        if n not in (9, 10) or name != f"queens({n}) all":
+            return False
+        return (len(boards) == len(set(map(tuple, boards))) == {9: 352, 10: 724}[n]
+                and all(sorted(q) == list(range(1, n+1))
+                        and len({i+x for i, x in enumerate(q)}) == n
+                        and len({i-x for i, x in enumerate(q)}) == n for q in boards))
+    if name.startswith("nrev"):
+        return len(lines) == 1 and ast.literal_eval(lines[0]) == list(range(1, 31))
+    if name.startswith("fib"):
+        return lines == ["46368"]
+    return not lines
 
 
-def swi_cmd(program: Path):
-    return ["swipl", "-q", "-l", str(program), "-t", "halt"]
-
-
-def extract_solution(output: str):
-    """Pulls the solution list out of engine output, normalizing spacing."""
-    match = re.search(r"\[[\d, ]+\]", output)
-    return match.group(0).replace(" ", "") if match else None
+def measure(folder, engines, workload, runs):
+    name, body, goal, repeats, check = workload
+    common = body + f"work :- {goal},!.\n"
+    # Both processes load the same batch code, even for large fact tables.
+    common += "batch :- " + "work," * repeats + "true.\n"
+    files = {}
+    for engine in engines:
+        for mode, driver in [("check", check), ("base", "true"), ("run", "batch")]:
+            path = folder / f"{engine}_{mode}.pl"
+            path.write_text(common + f"go :- {driver},write(done),nl.\n"
+                            + ("?- go.\n" if engine in ("LAM", "Baseline") else ""))
+            files[engine, mode] = path
+        _, lines = execute(engine, files[engine, "check"])
+        if not validate(name, lines):
+            raise SystemExit(f"Invalid result for {name} on {engine}: {lines[:2]}")
+    samples = {engine: [] for engine in engines}
+    for i in range(runs + 1):
+        for engine in (engines if i % 2 == 0 else reversed(engines)):
+            times = {}
+            for mode in (("base", "run") if i % 2 == 0 else ("run", "base")):
+                times[mode], lines = execute(engine, files[engine, mode])
+                if lines:
+                    raise SystemExit(f"Unexpected output from {engine}: {lines[:2]}")
+            if i:  # discard warm-up pair
+                samples[engine].append(times["run"] - times["base"])
+    medians = {}
+    row = f"{name:<22}"
+    for engine, values in samples.items():
+        median = statistics.median(values)
+        mad = statistics.median(abs(x-median) for x in values)
+        if median < max(0.5, 2 * mad):
+            row += f"{'noisy':>19}"
+        else:
+            medians[engine] = median
+            row += f"{median/repeats:>10.3f} ±{mad/repeats:>7.3f}"
+    if "SWI" in engines:
+        ratio = (f"{medians['LAM']/medians['SWI']:.2f}x"
+                 if 'LAM' in medians and 'SWI' in medians else "—")
+        row += f"{ratio:>11}"
+    print(row, flush=True)
 
 
 def main():
-    runs = int(sys.argv[1]) if len(sys.argv) > 1 else 5
-    build_lamc()
-    have_swi = shutil.which("swipl") is not None
-    if not have_swi:
-        print("note: swipl not found on PATH — running LAM only.\n")
-
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("runs", type=int, nargs="?", default=5)
+    parser.add_argument("--filter", default="", help="workload name substring")
+    parser.add_argument("--no-scryer", action="store_true")
+    parser.add_argument("--baseline", type=Path, help="also compare a previous lamc executable")
+    args = parser.parse_args()
+    cases = [w for w in workloads() if args.filter.lower() in w[0].lower()]
+    if args.runs < 1 or not cases:
+        parser.error("provide a positive sample count and a matching workload filter")
+    subprocess.run(["cargo", "build", "--quiet", "--release"], cwd=ROOT, check=True)
+    engines = ["LAM"]
+    if args.baseline:
+        ENGINES["Baseline"] = [str(args.baseline.resolve()), "FILE", "--execute"]
+        engines.append("Baseline")
+    for engine in ("SWI", "Scryer"):
+        if engine == "Scryer" and args.no_scryer:
+            continue
+        if shutil.which(ENGINES[engine][0]):
+            engines.append(engine)
+        else:
+            print(f"Skipping {engine}, executable missing from PATH")
+    print(f"Median ± MAD in ms over {args.runs} paired samples, startup subtracted")
+    print(f"{'workload':<22}" + "".join(f"{e:>19}" for e in engines)
+          + ("    LAM/SWI" if "SWI" in engines else ""))
     with tempfile.TemporaryDirectory() as tmp:
-        tmpdir = Path(tmp)
-
-        # Startup baselines: an (effectively) empty program.
-        baseline = make_variant("queens.pl", BASELINE_DRIVER, tmpdir)
-        lam_base, _ = run_engine(lam_cmd(baseline), runs)
-        swi_base = run_engine(swi_cmd(baseline), runs)[0] if have_swi else None
-
-        name_w = max(len(name) for name, _, _, _ in WORKLOADS)
-        header = f"{'workload':<{name_w}}  {'LAM':>10}"
-        if have_swi:
-            header += f"  {'SWI-Prolog':>10}  {'ratio':>7}"
-        print(header)
-        print("-" * len(header))
-
-        for name, program_file, driver, check_solution in WORKLOADS:
-            program = make_variant(program_file, driver, tmpdir)
-            lam_time, lam_out = run_engine(lam_cmd(program), runs)
-            lam_net = max(lam_time - lam_base, 0.0)
-            row = f"{name:<{name_w}}  {lam_net * 1000:>8.1f}ms"
-            if have_swi:
-                swi_time, swi_out = run_engine(swi_cmd(program), runs)
-                swi_net = max(swi_time - swi_base, 0.0)
-                if swi_net >= MEASURABLE_S and lam_net >= MEASURABLE_S:
-                    ratio = f"{lam_net / swi_net:>6.1f}x"
-                else:
-                    ratio = f"{'—':>7}"
-                row += f"  {swi_net * 1000:>8.1f}ms  {ratio}"
-                if check_solution:
-                    lam_solution = extract_solution(lam_out)
-                    swi_solution = extract_solution(swi_out)
-                    if lam_solution != swi_solution:
-                        sys.exit(
-                            f"Solution mismatch for {name}: "
-                            f"LAM={lam_solution} SWI={swi_solution}"
-                        )
-            print(row)
-
-        print(f"\n(best of {runs} runs; per-engine startup baseline subtracted;")
-        print(" first-solution outputs verified identical across engines)")
+        for workload in cases:
+            measure(Path(tmp), engines, workload, args.runs)
 
 
 if __name__ == "__main__":

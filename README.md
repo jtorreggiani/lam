@@ -51,7 +51,7 @@ LAM right now is a research tool but seeks to become a foundation for developing
 ## Key Features
 
 - **Efficient Unification & Backtracking:**  
-  Utilizes an optimized union–find algorithm with path compression and trailing to support rapid unification and safe backtracking.
+  Both engines trail reversible bindings. The tagged heap also reclaims younger cells when backtracking.
   
 - **Advanced Arithmetic Evaluation:**  
   Parses and evaluates complex arithmetic expressions (supporting `+`, `-`, `*`, `/`, and parentheses) with guaranteed correct precedence.
@@ -139,7 +139,7 @@ are not implemented. A runnable example is [iso_numeric.pl](examples/iso_numeric
   Clauses can be dynamically added or removed at runtime. This feature enables flexible knowledge bases that can evolve during execution.
   
 - **Clause Indexing:**  
-  An indexing mechanism speeds up clause lookup, ensuring that even large dynamic databases are handled efficiently.
+  The reference engine handles dynamic updates. The tagged heap builds indexes for static clauses at load time.
 
 ---
 
@@ -194,46 +194,86 @@ Please note the LAM instruction parser is still in development and may not be ab
 
 ## Benchmarks
 
-`./bin/benchmark` runs the same pure-Prolog N-Queens program
-([benches/prolog/queens.pl](benches/prolog/queens.pl)) on both LAM and
-SWI-Prolog (if `swipl` is on your PATH), comparing wall-clock time with each
-engine's startup baseline subtracted and verifying both engines produce the
-identical first solution.
+Follow the [performance protocol](docs/PERFORMANCE.md) and [contributor rules](AGENTS.md).
+Optimize common machine operations. Benchmark recognition, algorithm substitution
+and skipping observable work invalidate a result.
 
-Indicative results (Apple Silicon, SWI-Prolog 11.0; startup baseline subtracted):
+```bash
+./bin/benchmark                      # 5 samples per workload
+./bin/benchmark 9 --filter queens    # only the N-Queens workloads
+./bin/benchmark --no-scryer          # compare with SWI-Prolog only
+./bin/benchmark --baseline /path/to/previous/lamc
+cargo bench --bench machine_bench    # Criterion, in-process Rust timings
+```
 
-| workload                  | LAM     | SWI-Prolog | ratio |
-|---------------------------|---------|------------|-------|
-| fib(24), deterministic    | ~12-13ms| ~18-22ms   | **0.6-0.7x — faster** |
-| queens(12) first solution | <1ms    | <1ms       | **parity** |
-| queens(9) exhaustive      | ~6-7ms  | ~6-8ms     | **0.8-1.0x — at/ahead** |
-| queens(10) exhaustive     | ~28-30ms| ~32-36ms   | **0.8-0.9x — faster** |
-| nrev(30) x2000            | ~23ms   | ~15-18ms   | ~1.4-1.5x |
+The Python 3 harness builds LAM in release mode and includes SWI-Prolog
+and Scryer when `swipl` and `scryer-prolog` are on PATH. Each process
+loads the same workload and batch predicates. One process executes the
+batch and the other runs a trivial goal. The harness alternates their order,
+discards a warm-up pair, and reports the median difference per repetition
+in milliseconds alongside the median absolute deviation (MAD). Lower is
+better. A LAM/SWI ratio below 1 means LAM took less time. The harness marks
+a result noisy if the median batch difference is under 0.5 ms or less than
+twice its MAD. These figures exclude most startup and loading time.
 
-Compiled Prolog runs on LAM's **tagged-word heap engine**
-(`src/machine/heap.rs`): terms are single 64-bit cells on a flat heap,
-binding writes one word, the trail stores bare addresses, and backtracking
-truncates the heap — reclaiming every structure built since the choice
-point in O(1). Head patterns and call arguments are compiled at load time
-into flat WAM-style micro-op streams (get/unify/put with read/write mode;
-nested compounds lifted into hidden slots), so matching and building run
-as linear loops with no recursion or pointer chasing. First-argument
-indexing compares one precomputed 64-bit key per clause (exact
-functor/arity for structures). Atoms and predicates are interned to
-integer ids; the interpreter performs no string hashing. The result runs
-at or ahead of SWI-Prolog on search and deterministic workloads.
+Before timing, the harness checks the first 12-Queens answer, verifies
+all 352 and 724 distinct legal boards for 9 and 10 queens, and checks the
+Fibonacci and reverse results. Every process must finish successfully and
+print a completion marker. The reverse workload runs 2,000 iterations on a
+30-element list. The counters and lookups each run 30,000 steps per reported
+unit. Both lookup tests use 1,000 integer facts and dispatch through the
+normal predicate index at runtime. One repeats a single key and the other
+exercises every key 30 times.
 
-The engine also has a Cheney-style copying garbage collector that runs
-at call boundaries when the heap crosses a threshold, cooperating with
-live choice points (trail compaction, anchor rebasing). Deterministic
-runs therefore execute in constant memory — the 2000-iteration `nrev`
-benchmark peaks under 6MB of RSS. The remaining `nrev` gap is
-fine-grained WAM instruction selection (register-allocated temporary
-variables), not memory management.
+The graph workload enumerates 1,024 paths through a layered directed graph.
+The join queries the same relation in opposite directions and checks the
+4,096 answers in source order. Tree reflection constructs a labelled tree
+and checks that reflecting twice recovers the original. The harness also
+checks the exact result of one reflection on a small tree.
 
-The legacy boxed-term machine (`src/machine/core.rs`) remains the
-reference implementation, runs hand-written `.lam` files, and serves as
-the fallback for anything the heap engine does not translate.
+These small programs measure specific execution paths. They do not predict
+performance on arbitrary Prolog programs.
+
+### Execution engine
+
+The [heap engine](src/machine/heap.rs) uses tagged 64-bit cells, a binding
+trail, interned symbols and a copying collector. Choice points save argument
+registers and a link to the current continuation. Suspended frames stay
+in an arena until active calls and outstanding alternatives release them.
+Set `LAM_GC_DEBUG=1` when running `lamc` directly to trace collections.
+
+For larger predicates, [clause indexing](src/machine/heap/index.rs)
+ranks the first eight arguments by estimated candidate count and builds
+up to three indexes. Dense integer or atom keys use direct tables. Other
+keys use hash tables. Ordinary predicate entry uses the
+highest-ranked index with a bound key. Retries merge matching clauses
+with variable heads in source order. Small predicates use direct dispatch
+or a linear scan.
+
+The [storage allocator](src/machine/heap/allocate.rs) tracks definitions
+and uses within straight-line clauses. Values defined and consumed between
+calls can use temporary registers. Values that survive calls and retries
+retain stable heap locations. Unbound variables that escape through a
+constructed term get their own heap cells. The machine builds arguments
+before collection so the collector sees escaping values even when their
+temporary registers are about to be reused.
+
+When a variable fits in an argument register between its last incoming read
+and the next outgoing write, the allocator can avoid a copy. Argument
+swaps use scratch storage where needed. The engine can match or construct
+both fields of a list cell together. A head followed by a predicate tail
+call can prepare the outgoing arguments in the same instruction stream.
+When the first argument's tag leaves only one possible clause, the machine
+can enter that clause directly. It still checks the complete head. Facts
+containing only atoms and integers match a row of tagged values against
+the argument registers in order, with the usual binding and rollback rules.
+Type tests on variables can read their operands without a call.
+
+The optimizer works on variable lifetimes, term operations and clause keys.
+It does not replace whole recursive predicates with algorithm-specific loops.
+The [reference machine](src/machine/core.rs) handles
+hand-written `.lam` files and programs outside the heap engine's supported
+instruction set.
 
 ---
 
@@ -333,7 +373,7 @@ Then open the generated HTML report in your browser.
 - **Complete the example Prolog frontend:**
   Extend the existing compiler/runtime toward the ISO core target.
 - **Benchmark & Profiling:**
-  Profile the LAM prolog implementation and compare to existing prolog interpreters to identify bottlenecks.
+  Measure shared operations and verify gains across unrelated logic programs, including open terms and multiple solutions.
 - **Release a stable version:**
   Release a stable version of LAM with a basic prolog interpreter.
 
@@ -344,7 +384,7 @@ Then open the generated HTML report in your browser.
 - **Integration with AI Systems:**  
   Build libraries and interfaces to seamlessly integrate LAM with modern AI frameworks.
 - **Performance Optimizations:**  
-  Profile and optimize the execution engine using tools like [Criterion](https://github.com/bheisler/criterion.rs) to achieve state–of–the–art performance.
+  Use Criterion and paired end-to-end measurements to guide improvements. Publish the regressions and the workload scope alongside the gains.
 
 ---
 
