@@ -380,8 +380,8 @@ impl<H: Host> Vm<H> {
 
     /// Registers an indexed clause.
     pub fn register_indexed_clause(&mut self, predicate: String, key: Vec<Term>, address: usize) {
-        let entry = self.storage.index_table.entry(predicate).or_insert_with(FxHashMap::default);
-        entry.entry(key).or_insert_with(Vec::new).push(address);
+        let entry = self.storage.index_table.entry(predicate).or_default();
+        entry.entry(key).or_default().push(address);
     }
 
     /// Unifies two terms.
@@ -568,10 +568,7 @@ impl<H: Host> Vm<H> {
                 let id = self.var_base + *var_id;
                 // Record the variable's name only on first sight (one cheap
                 // usize hash per execution, one String clone ever).
-                if !self.storage.variable_names.contains_key(&id) {
-                    let n = name.clone();
-                    self.storage.variable_names.insert(id, n);
-                }
+                self.storage.variable_names.entry(id).or_insert_with(|| name.clone());
                 self.set_register(r, Some(Term::Var(id)))
             },
             Instruction::GetConst { register, value } => {
@@ -581,10 +578,7 @@ impl<H: Host> Vm<H> {
             Instruction::GetVar { register, var_id, name } => {
                 let r = *register;
                 let id = self.var_base + *var_id;
-                if !self.storage.variable_names.contains_key(&id) {
-                    let n = name.clone();
-                    self.storage.variable_names.insert(id, n);
-                }
+                self.storage.variable_names.entry(id).or_insert_with(|| name.clone());
                 self.get_var_prenamed(r, id)
             },
             Instruction::GetStr { register, value } => {
@@ -709,7 +703,7 @@ impl<H: Host> Vm<H> {
                 let op = *op;
                 let (a, b) = match self.storage.arith_cache.get(pc).and_then(Option::as_deref) {
                     Some(ArithSlot::Cmp(cl, cr)) => {
-                        (self.eval_cexpr(cl, lhs)?, self.eval_cexpr(cr, rhs)?)
+                        (self.eval_cexpr(cl)?, self.eval_cexpr(cr)?)
                     },
                     _ => (self.eval_arith_based(lhs, true)?, self.eval_arith_based(rhs, true)?),
                 };
@@ -721,7 +715,7 @@ impl<H: Host> Vm<H> {
             },
             Instruction::IsTerm { target, expr } => {
                 let value = match self.storage.arith_cache.get(pc).and_then(Option::as_deref) {
-                    Some(ArithSlot::Is(ce)) => self.eval_cexpr(ce, expr)?,
+                    Some(ArithSlot::Is(ce)) => self.eval_cexpr(ce)?,
                     _ => self.eval_arith_based(expr, true)?,
                 };
                 if let Term::Var(off) = target {

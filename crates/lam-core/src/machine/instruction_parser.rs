@@ -13,21 +13,11 @@ pub fn parse_instructions(input: &str) -> Result<Vec<Instruction>, String> {
         if line.is_empty() || line.starts_with(';') || line.starts_with('#') {
             continue;
         }
-        // Split the line into tokens by commas.
         let tokens = split_tokens(line).map_err(|e| format!("Line {}: {}", line_num + 1, e))?;
-        if tokens.is_empty() {
-            continue;
-        }
-        // The first token may contain the mnemonic and some parameters.
-        let first_parts = split_first(tokens[0]);
-        let mut parts = first_parts.into_iter();
-        let mnemonic = parts
-            .next()
-            .ok_or_else(|| format!("Line {}: missing mnemonic", line_num + 1))?
-            .to_uppercase();
-        // Collect any extra parts from the first token along with remaining tokens.
-        let mut params: Vec<&str> = parts.collect();
-        params.extend_from_slice(&tokens[1..]);
+        let (first, rest) = tokens.split_first()
+            .ok_or_else(|| format!("Line {}: missing mnemonic", line_num + 1))?;
+        let mnemonic = first.to_uppercase();
+        let params = rest;
 
         // Match on the mnemonic and parse parameters accordingly.
         let instr = match mnemonic.as_str() {
@@ -510,36 +500,58 @@ pub fn parse_instructions(input: &str) -> Result<Vec<Instruction>, String> {
     Ok(instructions)
 }
 
-/// Splits a line by commas (ignoring commas inside double-quoted strings or
-/// parentheses) and trims whitespace.
-/// If any token (after splitting) is empty (e.g. due to a trailing comma), returns an error.
+/// Whitespace separates the mnemonic and initial arguments. After the
+/// first comma only commas separate arguments. Quoted text and nested
+/// terms may contain either delimiter.
 fn split_tokens(line: &str) -> Result<Vec<&str>, String> {
-    let mut tokens: Vec<&str> = Vec::new();
+    let mut tokens = Vec::new();
     let mut start = 0;
-    let mut in_quote = false;
-    let mut escaped = false;
-    let mut depth: i32 = 0;
-    for (i, c) in line.char_indices() {
-        if in_quote && escaped {escaped=false;continue;}
-        if in_quote && c=='\\' {escaped=true;continue;}
+    let mut first = true;
+    let mut quoted = false;
+    let mut depth = 0;
+    let mut chars = line.char_indices().peekable();
+    while let Some((i, c)) = chars.next() {
         match c {
-            '"' => in_quote = !in_quote,
-            '(' if !in_quote => depth += 1,
-            ')' if !in_quote => depth -= 1,
-            ',' if !in_quote && depth == 0 => {
-                tokens.push(line[start..i].trim());
+            '"' => quoted = !quoted,
+            '\\' if quoted => {
+                // Numeric escapes end with a backslash. It belongs to the
+                // escape, even immediately before the closing quote.
+                if let Some((_, escape)) = chars.next() {
+                    let radix = match escape {
+                        'x' => 16,
+                        '0'..='7' => 8,
+                        _ => continue,
+                    };
+                    while chars.next_if(|(_, c)| c.is_digit(radix)).is_some() {}
+                    chars.next_if(|(_, c)| *c == '\\');
+                }
+            }
+            _ if quoted => {}
+            '(' => depth += 1,
+            ')' => depth -= 1,
+            ',' if depth == 0 => {
+                let token = line[start..i].trim();
+                if !first || !token.is_empty() || tokens.is_empty() {
+                    tokens.push(token);
+                }
+                first = false;
                 start = i + 1;
-            },
-            _ => {},
+            }
+            _ if first && depth == 0 && c.is_whitespace() => {
+                if start < i {
+                    tokens.push(&line[start..i]);
+                }
+                start = i + c.len_utf8();
+            }
+            _ => {}
         }
     }
-    if in_quote {
-        return Err("Unterminated string literal".to_string());
+    if quoted {
+        return Err("Unterminated string literal".into());
     }
     tokens.push(line[start..].trim());
-    // If the trimmed line is not empty and any token is empty, report an error.
-    if !line.trim().is_empty() && tokens.iter().any(|token| token.is_empty()) {
-        return Err("Empty token detected: possible trailing comma or missing parameter".to_string());
+    if tokens.iter().any(|token| token.is_empty()) {
+        return Err("Empty token detected: possible trailing comma or missing parameter".into());
     }
     Ok(tokens)
 }
@@ -731,15 +743,24 @@ fn parse_args(chars: &[char], open_paren: usize) -> Result<(Vec<Term>, usize), S
     }
 }
 
-fn split_first(s:&str)->Vec<&str>{
-    let mut result=Vec::new();let mut start=0;let mut quoted=false;let mut escaped=false;let mut depth=0;
-    for (i,c) in s.char_indices(){if escaped{escaped=false;continue;}if quoted&&c=='\\'{escaped=true;continue;}if c=='"'{quoted=!quoted;}if !quoted{if c=='('{depth+=1;}if c==')'{depth-=1;}if c.is_whitespace()&&depth==0{if start<i{result.push(&s[start..i]);}start=i+c.len_utf8();}}}
-    if start<s.len(){result.push(&s[start..]);}result
-}
-fn read_quoted(chars:&[char],start:usize)->Result<(String,usize),String>{
-    let mut result=String::new();let mut i=start+1;
-    while let Some(&c)=chars.get(i){i+=1;if c=='"'{return Ok((result,i));}if c=='\\'{
-        if chars.get(i).is_some_and(|c|matches!(c,'\\'|'"'|'n'|'r'|'t'|'a'|'b'|'f'|'v'|'x'|'0'..='7')){if let Some(c)=crate::strings::escape_char(chars,&mut i)?{result.push(c);}}else{result.push('\\');}
-    }else{result.push(c);}}
+fn read_quoted(chars: &[char], start: usize) -> Result<(String, usize), String> {
+    let mut result = String::new();
+    let mut pos = start + 1;
+    while let Some(&c) = chars.get(pos) {
+        pos += 1;
+        match c {
+            '"' => return Ok((result, pos)),
+            '\\' if matches!(
+                chars.get(pos),
+                Some('\\' | '"' | 'n' | 'r' | 't' | 'a' | 'b' | 'f' | 'v' | 'x' | '0'..='7')
+            ) => {
+                if let Some(decoded) = crate::strings::escape_char(chars, &mut pos)? {
+                    result.push(decoded);
+                }
+            }
+            // Keep unknown escapes literal for existing instruction files.
+            _ => result.push(c),
+        }
+    }
     Err("Unterminated quoted string".into())
 }

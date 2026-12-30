@@ -146,7 +146,7 @@ fn tokenize(input: &str) -> Result<Vec<Token>, String> {
             '0'..='9' => {
                 let mut num_str = String::new();
                 while let Some(&c) = chars.peek() {
-                    if c.is_digit(10) {
+                    if c.is_ascii_digit() {
                         num_str.push(c);
                         chars.next();
                     } else {
@@ -160,7 +160,7 @@ fn tokenize(input: &str) -> Result<Vec<Token>, String> {
                 chars.next();
                 let mut num_str = String::new();
                 while let Some(&c) = chars.peek() {
-                    if c.is_digit(10) {
+                    if c.is_ascii_digit() {
                         num_str.push(c);
                         chars.next();
                     } else {

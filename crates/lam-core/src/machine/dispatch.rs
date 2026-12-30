@@ -247,7 +247,7 @@ impl<H: Host> Vm<H> {
 
 
     /// Evaluates a compiled arithmetic expression.
-    pub(crate) fn eval_cexpr(&self, e: &CExpr, fallback: &Term) -> Result<Number, MachineError> {
+    pub(crate) fn eval_cexpr(&self, e: &CExpr) -> Result<Number, MachineError> {
         match e {
             CExpr::Const(n) => checked_integer(*n).map(Number::Integer),
             CExpr::Var(off) => {
@@ -263,12 +263,12 @@ impl<H: Host> Vm<H> {
                     None => Err(MachineError::instantiation()),
                 }
             },
-            CExpr::Add(a, b) => apply_binary("+", self.eval_cexpr(a, fallback)?, self.eval_cexpr(b, fallback)?),
-            CExpr::Sub(a, b) => apply_binary("-", self.eval_cexpr(a, fallback)?, self.eval_cexpr(b, fallback)?),
-            CExpr::Mul(a, b) => apply_binary("*", self.eval_cexpr(a, fallback)?, self.eval_cexpr(b, fallback)?),
-            CExpr::Div(a, b) => apply_binary("/", self.eval_cexpr(a, fallback)?, self.eval_cexpr(b, fallback)?),
-            CExpr::Mod(a, b) => apply_binary("mod", self.eval_cexpr(a, fallback)?, self.eval_cexpr(b, fallback)?),
-            CExpr::Neg(a) => apply_unary("-", self.eval_cexpr(a, fallback)?),
+            CExpr::Add(a, b) => apply_binary("+", self.eval_cexpr(a)?, self.eval_cexpr(b)?),
+            CExpr::Sub(a, b) => apply_binary("-", self.eval_cexpr(a)?, self.eval_cexpr(b)?),
+            CExpr::Mul(a, b) => apply_binary("*", self.eval_cexpr(a)?, self.eval_cexpr(b)?),
+            CExpr::Div(a, b) => apply_binary("/", self.eval_cexpr(a)?, self.eval_cexpr(b)?),
+            CExpr::Mod(a, b) => apply_binary("mod", self.eval_cexpr(a)?, self.eval_cexpr(b)?),
+            CExpr::Neg(a) => apply_unary("-", self.eval_cexpr(a)?),
             CExpr::Opaque(term) => self.eval_arith_based(term, true),
         }
     }

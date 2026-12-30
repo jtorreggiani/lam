@@ -98,3 +98,37 @@ fn repeated_outputs_survive_changed_keys_and_multiple_delta_positions() {
         ]
     );
 }
+
+#[test]
+fn missing_join_input_can_be_populated_after_saturation() {
+    let mut db = Database::parse(
+        "isa(owl,bird). isa(wren,bird). isa(wren,bird).
+         isa(X,Z) :- isa(X,Y), parent(Y,Z).
+         ?- isa(X,Y), parent(Y,animal). ?- isa(X,animal).",
+    )
+    .unwrap();
+    assert_eq!(db.evaluate().unwrap(), [vec!["false."], vec!["false."]]);
+    db.insert("parent(bird,animal). parent(bird,animal).")
+        .unwrap();
+    assert_eq!(
+        db.evaluate().unwrap(),
+        [
+            vec!["X = owl, Y = bird.", "X = wren, Y = bird."],
+            vec!["X = owl.", "X = wren."],
+        ]
+    );
+}
+
+#[test]
+fn ontology_deduplicates_proofs_and_propagates_new_class_edges() {
+    let mut db = Database::parse(include_str!("../../../examples/ontology.dl")).unwrap();
+    assert_eq!(
+        db.evaluate().unwrap(),
+        [vec!["X = pip."], vec!["X = cliff."], vec!["false."]]
+    );
+    db.insert("instance(ash, petrel). subclass(petrel, seabird). subclass(bird, seabird).")
+        .unwrap();
+    let answers = db.evaluate().unwrap();
+    assert_eq!(answers[0], ["X = ash.", "X = pip."]);
+    assert_eq!(db.evaluate().unwrap(), answers);
+}

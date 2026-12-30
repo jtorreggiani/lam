@@ -25,6 +25,9 @@ use crate::machine::host::Host;
 use crate::machine::error_handling::MachineError;
 use crate::machine::arithmetic;
 
+/// Ordered clause addresses and the next position to try on backtracking.
+type RetryClauses = (Rc<Vec<usize>>, usize);
+
 impl<H: Host> Vm<H> {
     pub fn execute_put_const(&mut self, register: usize, value: i64) -> Result<(), MachineError> {
         self.set_register(register, Some(Term::Const(value)))
@@ -123,11 +126,11 @@ impl<H: Host> Vm<H> {
         &mut self,
         clauses: Rc<Vec<usize>>,
         tags: Rc<Vec<ClauseTag>>,
-    ) -> Result<(usize, Option<(Rc<Vec<usize>>, usize)>), MachineError> {
+    ) -> Result<(usize, Option<RetryClauses>), MachineError> {
         if clauses.len() == 1 {
             return Ok((clauses[0], None));
         }
-        let arg = self.registers.get(0)
+        let arg = self.registers.first()
             .and_then(|slot| slot.as_ref())
             .map(|t| self.uf.resolve_ref(t));
         let mut first: Option<usize> = None;
@@ -234,7 +237,7 @@ impl<H: Host> Vm<H> {
         let trailing = self.trailing();
         if let Some(env) = self.storage.environment_stack.last_mut() {
             if let Some(slot) = env.get_mut(index) {
-                let old = std::mem::replace(slot, Some(value));
+                let old = slot.replace(value);
                 if trailing {
                     self.storage.change_trail.push(Change::LocalWrite { index, old });
                 }
@@ -326,7 +329,7 @@ impl<H: Host> Vm<H> {
         };
         match term {
             Some(Term::Compound(ref f, ref args)) => {
-                if &**f == &functor && args.len() == arity {
+                if f.as_ref() == functor && args.len() == arity {
                     Ok(())
                 } else {
                     Err(MachineError::StructureMismatch {
@@ -342,29 +345,53 @@ impl<H: Host> Vm<H> {
         }
     }
 
-    pub fn execute_indexed_call(&mut self, predicate: String, index_register: usize) -> Result<(), MachineError> {
-        let key_term = self.registers.get(index_register)
-            .ok_or(MachineError::RegisterOutOfBounds(index_register))?
+    fn index_value(&self, register: usize) -> Result<Term, MachineError> {
+        self.registers
+            .get(register)
+            .ok_or(MachineError::RegisterOutOfBounds(register))?
             .clone()
-            .ok_or(MachineError::UninitializedRegister(index_register))?;
-        let key_vec = vec![key_term];
-        if let Some(index_map) = self.storage.index_table.get(&predicate) {
-            if let Some(clauses) = index_map.get(&key_vec) {
-                if !clauses.is_empty() {
-                    let jump_to = clauses[0];
-                    let alternatives = Rc::new(clauses.clone());
-                    self.push_choice_point(alternatives, 1, usize::MAX);
-                    self.pc = jump_to;
-                    Ok(())
-                } else {
-                    Err(MachineError::NoIndexedClause(predicate, key_vec.into_iter().next().unwrap()))
-                }
-            } else {
-                Err(MachineError::NoIndexEntry(predicate, key_vec.into_iter().next().unwrap()))
-            }
-        } else {
-            Err(MachineError::PredicateNotInIndex(predicate))
-        }
+            .ok_or(MachineError::UninitializedRegister(register))
+    }
+
+    pub fn execute_indexed_call(
+        &mut self,
+        predicate: String,
+        index_register: usize,
+    ) -> Result<(), MachineError> {
+        self.call_index(predicate, &[self.index_value(index_register)?])
+    }
+
+    pub fn execute_multi_indexed_call(
+        &mut self,
+        predicate: String,
+        index_registers: Vec<usize>,
+    ) -> Result<(), MachineError> {
+        let key = index_registers
+            .into_iter()
+            .map(|register| self.index_value(register))
+            .collect::<Result<Vec<_>, _>>()?;
+        self.call_index(predicate, &key)
+    }
+
+    fn call_index(&mut self, predicate: String, key: &[Term]) -> Result<(), MachineError> {
+        let Some(first) = key.first() else {
+            return Err(MachineError::InvalidControlState(
+                "MULTI_INDEXED_CALL requires at least one register".into(),
+            ));
+        };
+        let Some(index) = self.storage.index_table.get(&predicate) else {
+            return Err(MachineError::PredicateNotInIndex(predicate));
+        };
+        let Some(clauses) = index.get(key) else {
+            return Err(MachineError::NoIndexEntry(predicate, first.clone()));
+        };
+        let Some(&target) = clauses.first() else {
+            return Err(MachineError::NoIndexedClause(predicate, first.clone()));
+        };
+        // Retry sees the alternatives present at call time, including duplicates.
+        self.push_choice_point(Rc::new(clauses.clone()), 1, usize::MAX);
+        self.pc = target;
+        Ok(())
     }
 
     pub fn execute_put_str(&mut self, register: usize, value: String) -> Result<(), MachineError> {
@@ -394,34 +421,6 @@ impl<H: Host> Vm<H> {
             },
             Some(None) => Err(MachineError::UninitializedRegister(register)),
             None => Err(MachineError::RegisterOutOfBounds(register)),
-        }
-    }
-
-    pub fn execute_multi_indexed_call(&mut self, predicate: String, index_registers: Vec<usize>) -> Result<(), MachineError> {
-        let mut key_vec = Vec::new();
-        for reg in index_registers {
-            let term = self.registers.get(reg)
-                .ok_or(MachineError::RegisterOutOfBounds(reg))?
-                .clone()
-                .ok_or(MachineError::UninitializedRegister(reg))?;
-            key_vec.push(term);
-        }
-        if let Some(index_map) = self.storage.index_table.get(&predicate) {
-            if let Some(clauses) = index_map.get(&key_vec) {
-                if !clauses.is_empty() {
-                    let jump_to = clauses[0];
-                    let alternatives = Rc::new(clauses.clone());
-                    self.push_choice_point(alternatives, 1, usize::MAX);
-                    self.pc = jump_to;
-                    Ok(())
-                } else {
-                    Err(MachineError::NoIndexedClause(predicate, key_vec.into_iter().next().unwrap()))
-                }
-            } else {
-                Err(MachineError::NoIndexEntry(predicate, key_vec.into_iter().next().unwrap()))
-            }
-        } else {
-            Err(MachineError::PredicateNotInIndex(predicate))
         }
     }
 

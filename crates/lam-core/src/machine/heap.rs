@@ -247,7 +247,7 @@ fn arg_key(heap: &[Cell], d: Cell) -> Option<u64> {
 
 #[inline(always)]
 fn key_matches(tag: u64, key: Option<u64>) -> bool {
-    tag == ANY_KEY || key.map_or(true, |k| tag == k)
+    tag == ANY_KEY || key.is_none_or(|k| tag == k)
 }
 
 /// Call destination, resolved at load time.
@@ -1851,7 +1851,7 @@ impl<H: Host> Tagged<H> {
                 } else if fun.fun_arity() == 1 && name == "-" {
                     negate(self.eval_cell(self.uf[a + 1])?)
                 } else {
-                    Err(MachineError::evaluable(name,fun.fun_arity() as usize))
+                    Err(MachineError::evaluable(name, fun.fun_arity()))
                 }
             },
             TAG_ATM => Err(MachineError::evaluable(&self.storage.atoms[d.addr()],0)),
@@ -1867,7 +1867,7 @@ impl<H: Host> Tagged<H> {
     fn output_term(&self, cell: Cell, active: &mut std::collections::HashSet<(u64,usize)>, depth: usize) -> Result<Term, MachineError> {
         let error = H::output_error;
         let d = self.deref(cell);
-        let key = (d.tag() as u64, d.addr());
+        let key = (d.tag(), d.addr());
         if matches!(d.tag(), TAG_LIS | TAG_STR) && active.contains(&key) {
             return Err(error(Term::compound("representation_error", vec![Term::str("cyclic_term")])));
         }
@@ -1883,7 +1883,7 @@ impl<H: Host> Tagged<H> {
                 let mut keys = Vec::new();
                 let mut values = Vec::new();
                 while cursor.tag() == TAG_LIS {
-                    let key = (TAG_LIS as u64,cursor.addr());
+                    let key = (TAG_LIS, cursor.addr());
                     if !active.insert(key) { return Err(error(Term::compound("representation_error",vec![Term::str("cyclic_term")]))); }
                     keys.push(key);
                     values.push(self.output_term(self.uf[cursor.addr()],active,depth+1)?);

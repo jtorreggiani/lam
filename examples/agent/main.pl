@@ -7,7 +7,7 @@
 
 main :-
     model(Model),
-    format('Chat with ~a. /tools, /readonly, /code, /reset, /quit~n', [Model]),
+    format('Chat with ~a. /tools, /readonly, /code, /reset, /clear, /quit~n', [Model]),
     writeln('Files in this directory can be read automatically. Writes require yes.'),
     writeln('Paste text and press Enter to send. Use /paste for manual multiline input.'),
     show_tools(code), context_window(Window),
@@ -24,6 +24,7 @@ chat(Mode, Session) :-
 
 command('/quit', _, _) :- !.
 command('/reset', Mode, session(Window, _)) :- !, writeln('History cleared.'), chat(Mode, session(Window, [])).
+command('/clear', _, _) :- !, writeln('Context cleared.'), context_window(Window), chat(code, session(Window, [])).
 command('/tools', Mode, H) :- !, show_tools(Mode), chat(Mode, H).
 command('/readonly', _, H) :- !, show_tools(readonly), chat(readonly, H).
 command('/code', _, H) :- !, show_tools(code), chat(code, H).

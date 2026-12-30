@@ -1,6 +1,56 @@
-use super::Table;
-use std::collections::{HashMap, HashSet};
-use std::hash::Hash;
+use hashbrown::{hash_table, HashTable};
+use std::collections::{hash_map::Entry, HashMap, HashSet};
+use std::hash::{BuildHasher, Hash, RandomState};
+
+/// Append-only relation with a delta boundary for fixed-point evaluation.
+#[derive(Debug)]
+pub struct Table<T> {
+    rows: Vec<T>,
+    // Append-only storage keeps indices stable even when the vector grows.
+    index: HashTable<usize>,
+    hashes: RandomState,
+    boundary: usize,
+}
+
+impl<T> Default for Table<T> {
+    fn default() -> Self {
+        Self {
+            rows: Vec::new(),
+            index: HashTable::new(),
+            hashes: RandomState::new(),
+            boundary: 0,
+        }
+    }
+}
+
+impl<T> Table<T> {
+    pub fn insert(&mut self, value: T) -> bool
+    where
+        T: Eq + Hash,
+    {
+        let entry = self.index.entry(
+            self.hashes.hash_one(&value),
+            |&i| self.rows[i] == value,
+            |&i| self.hashes.hash_one(&self.rows[i]),
+        );
+        let hash_table::Entry::Vacant(slot) = entry else {
+            return false;
+        };
+        self.rows.push(value);
+        slot.insert(self.rows.len() - 1);
+        true
+    }
+
+    pub fn rows(&self) -> &[T] {
+        &self.rows
+    }
+    pub fn delta(&self) -> &[T] {
+        &self.rows[self.boundary..]
+    }
+    pub fn advance(&mut self) {
+        self.boundary = self.rows.len();
+    }
+}
 
 /// Incremental positive tables with a fixed set of consumers. A consumer
 /// identifies one input position of a rule, including repeated inputs.
@@ -23,7 +73,7 @@ impl<T, W> Default for Tables<T, W> {
     }
 }
 
-impl<T: Eq + Hash + Clone, W> Tables<T, W> {
+impl<T: Eq + Hash, W> Tables<T, W> {
     /// Schedule this consumer on changes to name. Its answers all go
     /// to output, so resolve the destination once per wakeup.
     pub fn watch(&mut self, name: String, output: String, consumer: W) -> Result<(), &'static str> {
@@ -38,13 +88,17 @@ impl<T: Eq + Hash + Clone, W> Tables<T, W> {
     }
 
     pub fn insert(&mut self, name: String, row: T) -> bool {
-        let table = self.data.entry(name.clone()).or_default();
+        let mut entry = match self.data.entry(name) {
+            Entry::Occupied(entry) => entry,
+            Entry::Vacant(entry) => entry.insert_entry(Table::default()),
+        };
+        let table = entry.get_mut();
         let idle = table.delta().is_empty();
         if !table.insert(row) {
             return false;
         }
         if idle {
-            self.active.push(name);
+            self.active.push(entry.key().clone());
         }
         true
     }

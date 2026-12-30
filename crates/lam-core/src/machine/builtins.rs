@@ -42,14 +42,14 @@ impl<H: Host> Vm<H> {
             // Register contents carry absolute variable ids.
             self.eval_arith_based(expr, false)?
         };
-        let target = self.registers.get(0)
+        let target = self.registers.first()
             .and_then(|opt| opt.clone())
             .ok_or(MachineError::UninitializedRegister(0))?;
         self.unify(&target, &value.term())
     }
 
     fn compare_args(&mut self) -> Result<(Number, Number), MachineError> {
-        let left = self.registers.get(0)
+        let left = self.registers.first()
             .and_then(|opt| opt.as_ref())
             .ok_or(MachineError::UninitializedRegister(0))?;
         let a = self.eval_arith_based(left, false)?;
@@ -142,7 +142,7 @@ impl<H: Host> Vm<H> {
     /// Built–in predicate for equality (unification).
     /// Assumes that the left argument is in register 0 and the right argument is in register 1.
     pub fn builtin_eq(&mut self) -> Result<(), MachineError> {
-        let term1 = self.registers.get(0)
+        let term1 = self.registers.first()
             .and_then(|opt| opt.clone())
             .ok_or(MachineError::UninitializedRegister(0))?;
         let term2 = self.registers.get(1)

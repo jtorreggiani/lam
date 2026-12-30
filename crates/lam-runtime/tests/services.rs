@@ -156,3 +156,37 @@ fn reversible_search_matches_exhaustive_assignments() {
     assert_eq!(answers, expected);
     assert_eq!(solver.domains(), vec![vec![0, 1, 2, 3]; 3]);
 }
+
+#[test]
+fn non_clone_rows_survive_collisions_growth_and_delta_changes() {
+    #[derive(Debug, PartialEq, Eq)]
+    struct Row(usize);
+
+    impl std::hash::Hash for Row {
+        fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+            state.write_u8(0);
+        }
+    }
+
+    let mut tables = lam_runtime::Tables::default();
+    tables.watch("input".into(), "copy".into(), ()).unwrap();
+    for start in [0, 128] {
+        for i in 0..start + 128 {
+            assert_eq!(tables.insert("input".into(), Row(i)), i >= start);
+        }
+        tables
+            .saturate(|tables, _, emit| {
+                let delta = tables.input("input", 0, 0);
+                assert_eq!(delta, (start..start + 128).map(Row).collect::<Vec<_>>());
+                for row in delta {
+                    emit(Row(row.0));
+                    emit(Row(row.0));
+                }
+                Ok::<_, ()>(())
+            })
+            .unwrap();
+        let mut copied: Vec<_> = tables.rows("copy").iter().map(|row| row.0).collect();
+        copied.sort_unstable();
+        assert_eq!(copied, (0..start + 128).collect::<Vec<_>>());
+    }
+}

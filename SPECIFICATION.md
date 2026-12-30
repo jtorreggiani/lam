@@ -290,6 +290,8 @@ capabilities, not a claim of complete ISO language conformance.
 
 ### 16. MultiIndexedCall { predicate, index_registers }
 - Precondition:
+  - At least one index register is required. The parser rejects an empty list.
+    A programmatically constructed empty list raises `InvalidControlState`.
   - Every register in index_registers is within bounds and initialized.
 - Effect:
   - Constructs a composite key from the terms in the specified registers.

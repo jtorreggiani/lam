@@ -1,0 +1,23 @@
+% A positive rule fragment for class and property inference.
+% A specimen can reach the same class through several distinct paths.
+instance(pip, puffin).
+instance(fern, oak).
+subclass(puffin, seabird).
+subclass(puffin, diver).
+subclass(seabird, bird).
+subclass(bird, animal).
+subclass(diver, animal).
+subclass(oak, plant).
+
+% Relationships can also have implications for the types of their endpoints.
+triple(pip, observed_at, cliff).
+domain(observed_at, organism).
+range(observed_at, site).
+
+instance(X, Parent) :- instance(X, Child), subclass(Child, Parent).
+instance(X, Class) :- triple(X, P, _), domain(P, Class).
+instance(Y, Class) :- triple(_, P, Y), range(P, Class).
+
+?- instance(X, animal).
+?- instance(X, site).
+?- instance(fern, animal).

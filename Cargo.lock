@@ -690,6 +690,7 @@ dependencies = [
 name = "lam-runtime"
 version = "0.1.0"
 dependencies = [
+ "hashbrown 0.17.2",
  "lam-core",
 ]
 

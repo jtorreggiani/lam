@@ -56,15 +56,21 @@ per-operation times. A noisy engine retains its samples but has no entry in
 
 ## Independent measurements
 
+See [relation storage and inference](RELATION_STORAGE.md) for the table
+experiment, its limitations and the ontology example.
+
 ```sh
 cargo bench -p lam-core --bench primitives
 cargo bench -p lam-datalog --bench closure
+cargo bench -p lam-runtime --bench table
 ```
 
 The first command times binding and rollback in the general store and checked
 answer enumeration on preloaded LAM images. Different key counts change both
 selectivity and answer count. The second times saturation of directed rings,
-including join preparation and projection, with parsing excluded. Both are
+including join preparation and projection, with parsing excluded. The third
+times one pass of new rows and three duplicate passes over an append-only
+table, checking the delta boundary and the final insertion order. All are
 single-run diagnostics. Repeat measurements before drawing conclusions.
 
 ## Fair comparisons

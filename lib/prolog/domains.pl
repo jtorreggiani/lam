@@ -25,11 +25,19 @@ fd_reduce(Ds, Cs, Out) :-
     fd_pass(Ds, Ds, Cs, Next),
     ( Ds == Next -> Out = Next ; fd_reduce(Next, Cs, Out) ).
 
-fd_split([dom(K,[X])|Ds], [dom(K,[X])|Rest]) :- fd_split(Ds, Rest).
-fd_split([dom(K,[X,Y|Vs])|Ds], [dom(K,[V])|Ds]) :- fd_value([X,Y|Vs],V).
+% Select the first nonsingleton domain. Commit to the position only,
+% leaving every value available on backtracking.
+fd_choice([dom(K,[X])|Ds], [dom(K,[X])|Rest], Values, V) :-
+    fd_choice(Ds, Rest, Values, V).
+fd_choice([dom(K,[X,Y|Xs])|Ds], [dom(K,[V])|Ds], [X,Y|Xs], V).
+
+fd_split(Ds, Branch) :-
+    fd_choice(Ds, Branch, Values, V),
+    fd_value(Values, V).
 
 fd_label(Ds, Cs, Solution) :-
     fd_reduce(Ds, Cs, Pruned),
-    ( fd_split(Pruned, _) ->
-        fd_split(Pruned, Branch), fd_label(Branch, Cs, Solution)
+    ( fd_choice(Pruned, Branch, Values, V) ->
+        fd_value(Values, V),
+        fd_label(Branch, Cs, Solution)
     ; Solution = Pruned ).

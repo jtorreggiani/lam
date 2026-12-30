@@ -1,5 +1,108 @@
-use super::{filter, revise, watches, Arc};
 use lam_core::machine::{term::Term, unification::BindingStore};
+use std::collections::VecDeque;
+
+pub struct Arc<T> {
+    pub left: usize,
+    pub right: usize,
+    pub accepts: fn(&T, &T) -> bool,
+}
+
+/// Enforce arc consistency once. Use FiniteDomains for reversible search.
+pub fn propagate<T>(domains: &mut [Vec<T>], constraints: &[Arc<T>]) -> Result<bool, &'static str> {
+    let watches = watches(domains.len(), constraints)?;
+    if domains.iter().any(Vec::is_empty) {
+        return Ok(false);
+    }
+    Ok(revise(
+        domains,
+        constraints,
+        &watches,
+        0..constraints.len(),
+        |_, _, _| {},
+    ))
+}
+
+fn watches<T>(count: usize, constraints: &[Arc<T>]) -> Result<Vec<Vec<usize>>, &'static str> {
+    let mut watches = vec![Vec::new(); count];
+    for (i, c) in constraints.iter().enumerate() {
+        if c.left == c.right || c.left >= count || c.right >= count {
+            return Err("constraints need distinct valid domain indices");
+        }
+        watches[c.left].push(i);
+        watches[c.right].push(i);
+    }
+    Ok(watches)
+}
+
+fn filter<T>(
+    values: &mut Vec<T>,
+    var: usize,
+    mut keep: impl FnMut(&T) -> bool,
+    removed: &mut impl FnMut(usize, usize, &T),
+) {
+    let mut pos = 0;
+    values.retain(|v| {
+        if keep(v) {
+            pos += 1;
+            true
+        } else {
+            removed(var, pos, v);
+            false
+        }
+    });
+}
+
+fn revise<T>(
+    domains: &mut [Vec<T>],
+    constraints: &[Arc<T>],
+    watches: &[Vec<usize>],
+    initial: impl IntoIterator<Item = usize>,
+    mut removed: impl FnMut(usize, usize, &T),
+) -> bool {
+    let mut queue: VecDeque<_> = initial.into_iter().collect();
+    let mut queued = vec![false; constraints.len()];
+    for &i in &queue {
+        queued[i] = true;
+    }
+    while let Some(i) = queue.pop_front() {
+        queued[i] = false;
+        let c = &constraints[i];
+        let (a, b) = if c.left < c.right {
+            let (low, high) = domains.split_at_mut(c.right);
+            (&mut low[c.left], &mut high[0])
+        } else {
+            let (low, high) = domains.split_at_mut(c.left);
+            (&mut high[0], &mut low[c.right])
+        };
+        let old = (a.len(), b.len());
+        filter(
+            a,
+            c.left,
+            |x| b.iter().any(|y| (c.accepts)(x, y)),
+            &mut removed,
+        );
+        filter(
+            b,
+            c.right,
+            |y| a.iter().any(|x| (c.accepts)(x, y)),
+            &mut removed,
+        );
+        if a.is_empty() || b.is_empty() {
+            return false;
+        }
+        for (k, changed) in [(c.left, a.len() != old.0), (c.right, b.len() != old.1)] {
+            if changed {
+                for &j in &watches[k] {
+                    if j != i && !queued[j] {
+                        queued[j] = true;
+                        queue.push_back(j);
+                    }
+                }
+            }
+        }
+    }
+    true
+}
 
 /// A branch owns only its removal and binding trail entries. Singleton
 /// domains are visible as LAM bindings using the domain's zero-based index.

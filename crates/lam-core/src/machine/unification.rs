@@ -31,7 +31,7 @@ const DENSE_LIMIT: usize = 1 << 22;
 /// unbound variables, so the previous binding is `None`). The rare case of
 /// re-binding an already-bound variable through the public `bind` API is
 /// covered by the `overwrites` side log, consulted during undo.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct BindingStore {
     /// Binding per variable id; `None` (or out of range) means unbound.
     pub bindings: Vec<Option<Term>>,
@@ -50,12 +50,7 @@ pub type UnionFind = BindingStore;
 impl BindingStore {
     /// Creates a new binding store.
     pub fn new() -> Self {
-        Self {
-            bindings: Vec::new(),
-            sparse_bindings: FxHashMap::default(),
-            trail: Vec::new(),
-            overwrites: Vec::new(),
-        }
+        Self::default()
     }
 
     /// Returns the binding of variable `v`, if any.
@@ -132,7 +127,7 @@ impl BindingStore {
             if self.bindings.len() <= var {
                 self.bindings.resize(var + 1, None);
             }
-            std::mem::replace(&mut self.bindings[var], Some(resolved_term))
+            self.bindings[var].replace(resolved_term)
         } else {
             self.sparse_bindings.insert(var, resolved_term)
         };

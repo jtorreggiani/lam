@@ -5,3 +5,8 @@ edition = "2021"
 
 [dependencies]
 lam-core = { path = "../../crates/lam-core" }
+hashbrown = { version = "0.17", default-features = false }
+
+[[bench]]
+name = "table"
+harness = false

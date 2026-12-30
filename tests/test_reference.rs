@@ -101,3 +101,17 @@ fn knowledge_probes_require_matching_values_and_a_missing_key() {
     assert!(!out.status.success());
     assert_eq!(out.stdout, b"false.\n");
 }
+
+#[test]
+fn labeling_skips_singletons_and_preserves_nested_choice_order() {
+    checked(&include(
+        "lib/prolog/domains.pl",
+        r"
+        Ds = [dom(a,[0]),dom(b,[3,1]),dom(c,[9]),dom(d,[4,2])],
+        findall(B-D, fd_label(Ds,[],[dom(a,[0]),dom(b,[B]),dom(c,[9]),dom(d,[D])]),
+                [3-4,3-2,1-4,1-2]),
+        findall(B, fd_split(Ds,[dom(a,[0]),dom(b,[B])|_]), [3,1]),
+        findall(S, fd_label([],[],S), [[]]),
+        \+ fd_label([dom(a,[])],[],_)",
+    ));
+}
