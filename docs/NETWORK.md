@@ -52,7 +52,34 @@ cd /path/to/your/project
 "$LAM_ROOT/target/debug/lamc" "$LAM_ROOT/examples/agent/main.pl" --execute
 ```
 
-Enter one message per line. Try these requests in a project with Rust files.
+### Multiline input
+
+Paste directly at `You>`. In a terminal with bracketed paste, the whole
+block stays in the editor, including blank lines and indentation. Use the
+arrow keys to edit, **Enter** to send or **Ctrl-C** to discard the draft.
+Pasted newlines, including a final newline, do not submit the message.
+
+For terminals without bracketed paste, for typing several lines by hand,
+or for piped input, enter `/paste` on its own line first. Finish with
+`/end` on its own line to send, or `/cancel` to discard. For example,
+the following sends one message.
+
+```text
+/paste
+Explain this predicate.
+
+greet(Name) :-
+    format('Hello ~a~n', [Name]).
+/end
+```
+
+Other slash commands inside the block are part of the text. Closing
+input before `/end` discards the unfinished block. Outside `/paste`,
+piped input still uses one line per message or approval.
+
+### Example requests
+
+Try these requests in a project with Rust files.
 
 - `Find the Rust files, then search for TODO comments and show their line numbers.`
 - `Read the first 40 lines of README.md and write a short summary to notes/summary.md.`
@@ -99,7 +126,7 @@ names across files. The launch directory remains the workspace.
 | [capabilities.pl](../examples/agent/capabilities.pl) | Define the system prompt and tool schemas for each mode. |
 | [tools.pl](../examples/agent/tools.pl) | Enforce permissions, dispatch calls and run approved Bash commands. |
 | [workspace.pl](../examples/agent/workspace.pl) | Search, read, edit, write and move files. |
-| [terminal.pl](../examples/agent/terminal.pl) | Display replies, preview changes and collect approvals. |
+| [terminal.pl](../examples/agent/terminal.pl) | Read multiline messages, display replies, preview changes and collect approvals. |
 | [reports.pl](../examples/agent/reports.pl) | Build the action report from executed calls. |
 | [protocol.pl](../examples/agent/protocol.pl) | Read JSON fields and order messages and events. |
 
@@ -216,6 +243,7 @@ such as `open/4` retain their usual access.
 | `atom_replace_once(Text, Old, New, Result)` | Replace one unique, nonempty substring. |
 | `atom_replace_many(Text, Edits, Result)` | Apply a list of `replace(Old, New)` terms against the original text. |
 | `terminal_text(Text, Safe)` | Escape terminal control and directional formatting characters while keeping newlines and tabs. |
+| `terminal_readline(Prompt, Result)` | Prompt for an editable line with bracketed paste on interactive Unix terminals. Returns `line(Text)`, `interrupted` or `end_of_file`. Uses ordinary line input for pipes. Requires the frontend `readline` feature, included with networking. |
 | `terminal_markdown(Text, Rendered)` | Render Markdown with ANSI styles for interactive stdout. Fails for redirected output, a nonempty `NO_COLOR` or `TERM=dumb`. Requires the frontend `markdown` feature, included with networking. |
 | `shell_enabled/0` | Succeed when the executable supports Bash. |
 | `shell_capture(Command, Seconds, Status, Output)` | Run Bash with no confirmation at the predicate level. Status is an exit code, `signal(Number)` or `timeout`. Requires the frontend shell feature, included with `agent`. |
@@ -339,5 +367,6 @@ service. Run them with
 cargo test --locked -p lam-net
 cargo test --locked --features network --test test_json --test test_network --test test_chat_files
 cargo test --locked --features agent --test test_chat_files
+python3 tests/agent_paste.py target/debug/lamc
 cargo test --locked -p lam-prolog --features markdown --lib text::markdown
 ```

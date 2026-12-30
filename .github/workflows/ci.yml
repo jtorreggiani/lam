@@ -43,7 +43,9 @@ jobs:
         run: cargo test --locked --features network --test test_json --test test_network --test test_chat_files
 
       - name: Chat tools with opt-in Bash (no model required)
-        run: cargo test --locked --features agent --test test_chat_files
+        run: |
+          cargo test --locked --features agent --test test_chat_files
+          python3 tests/agent_paste.py target/debug/lamc
 
       - name: Terminal Markdown rendering
         run: cargo test --locked -p lam-prolog --features markdown --lib text::markdown

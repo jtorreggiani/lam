@@ -235,6 +235,38 @@ fn scripted_chat(
 }
 
 #[test]
+fn manual_paste_is_one_message_and_never_supplies_approval() {
+    let dir = tempfile::tempdir().unwrap();
+    let input = "/paste\nignored\n/cancel\n/paste\r\nfirst\r\n\r\n  λ\tfoo\r\n/quit\nyes\nrun\n/end\nno\nnext\n/paste\nunfinished";
+    let (requests, output) = scripted_chat(dir.path(), input.as_bytes(), |n, request| {
+        assert!(!request.contains("ignored"));
+        assert!(!request.contains("unfinished"));
+        assert!(
+            request.contains(r#""content":"first\n\n  λ\tfoo\n/quit\nyes\nrun""#),
+            "{request}"
+        );
+        let reply = match n {
+            1 => tool_response(
+                n,
+                "tool_calls",
+                "write",
+                r#"{"path":"note","content":"bad"}"#,
+            ),
+            2 => {
+                assert!(request.contains(r#""content":"next""#));
+                answer("received")
+            }
+            _ => panic!("unexpected request {n}"),
+        };
+        Some((200, reply))
+    });
+    assert_eq!(requests, 2, "{output}");
+    assert!(output.contains("[declined]"), "{output}");
+    assert!(output.contains("Qwen> received"), "{output}");
+    assert!(!dir.path().join("note").exists());
+}
+
+#[test]
 fn chat_recovers_from_silent_model_repeated_calls_and_truncation() {
     let dir = tempfile::tempdir().unwrap();
     let (requests, output) = scripted_chat(

@@ -1,5 +1,25 @@
 % Terminal output, change previews and explicit user consent.
 
+read_message(Input) :-
+    terminal_readline('You> ', Answer),
+    ( Answer == line('/paste') ->
+        writeln('Enter /end on its own line to send, or /cancel to discard.'),
+        read_block(none, Input)
+    ; Input = Answer ).
+
+% For terminals without bracketed paste and for scripted input. Keep blank
+% lines, indentation and slash commands inside the message as literal text.
+read_block(Previous, Input) :-
+    terminal_readline('... ', Answer),
+    ( Answer == line('/end') ->
+        ( Previous = block(Text), Text \== '' -> Input = Previous ; Input = interrupted )
+    ; Answer == line('/cancel') -> Input = interrupted
+    ; Answer = line(Line) ->
+        ( Previous = block(Before) -> format(atom(Next), '~a~n~a', [Before, Line])
+        ; Next = Line ),
+        read_block(block(Next), Input)
+    ; Input = Answer ).
+
 show_tools(Mode) :-
     writeln('Automatic tools: ls, find, grep, read'),
     ( Mode == readonly -> writeln('Read-only mode. Use /code to enable changes.')
@@ -25,7 +45,8 @@ preview(Action, Path, Old, New) :-
     format('~a ~a~n- ~a~n+ ~a~n', [Action, Path, Minus, Plus]).
 
 approve(Prompt, Required) :-
-    write(Prompt), flush_output, read_line_to_codes(user_input, Answer),
-    ( Answer == end_of_file -> nl, halt ; Answer == Required ).
+    terminal_readline(Prompt, Answer),
+    ( Answer == end_of_file -> nl, halt
+    ; atom_codes(Word, Required), Answer == line(Word) ).
 
 declined('User declined. Do not retry this action.') :- writeln('[declined]').

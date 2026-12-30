@@ -1,0 +1,79 @@
+"""Exercise the agent's interactive editor through a Unix pseudo-terminal."""
+
+import json
+import os
+from pathlib import Path
+import select
+import subprocess
+import sys
+import tempfile
+import time
+
+
+def check_paste(binary, workspace):
+    terminal = Path(__file__).resolve().parents[1] / "examples/agent/terminal.pl"
+    program = workspace / "paste.pl"
+    program.write_text(
+        f""":- ensure_loaded('{str(terminal).replace("'", "''")}').
+main :-
+    read_message(line(Text)), json_encode(string(Text), JSON), format('GOT ~a~n', [JSON]),
+    ( approve('Approve> ', "yes") -> writeln(approved) ; writeln(declined) ),
+    read_message(interrupted), read_message(end_of_file), writeln(done).
+""",
+        encoding="utf-8",
+    )
+    master, slave = os.openpty()
+    child = subprocess.Popen(
+        [binary, program, "--execute"],
+        stdin=slave,
+        stdout=slave,
+        stderr=slave,
+        env={**os.environ, "TERM": "xterm-256color"},
+        cwd=workspace,
+    )
+    pending = b""
+
+    def until(marker):
+        nonlocal pending
+        deadline = time.monotonic() + 5
+        while marker not in pending:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0 or not select.select([master], [], [], remaining)[0]:
+                raise AssertionError(f"Waiting for {marker!r}, received {pending[-300:]!r}")
+            pending += os.read(master, 65536)
+        data, pending = pending.split(marker, 1)
+        return data
+
+    try:
+        # Exceed the usual canonical input buffer and include a trailing
+        # newline. A paste must leave the cursor in the same editable draft.
+        assert b"\x1b[?2004h" in until(b"You> ")
+        block = "one\r\n\r\n  λ\tfoo\n/quit\ryes\rrun\n" + "x" * 5500 + "finished\r"
+        os.write(master, b"prefix \x1b[200~" + block.encode() + b"\x1b[201~")
+        assert b"GOT " not in until(b"finished")
+        os.write(master, b"tail\r")
+        until(b"GOT ")
+        text = json.loads(until(b"\n"))
+        assert text == "prefix " + block.replace("\r\n", "\n").replace("\r", "\n") + "tail"
+
+        until(b"Approve> ")
+        os.write(master, b"\x1b[200~yes\rrun\x1b[201~\r")
+        until(b"declined")
+        until(b"You> ")
+        os.write(master, b"cancel\x03")
+        until(b"\x1b[?2004l")
+        until(b"You> ")
+        os.write(master, b"\x04")
+        until(b"done")
+        assert child.wait(timeout=5) == 0
+    finally:
+        if child.poll() is None:
+            child.kill()
+        child.wait()
+        os.close(master)
+        os.close(slave)
+
+
+if __name__ == "__main__":
+    with tempfile.TemporaryDirectory() as directory:
+        check_paste(Path(sys.argv[1]).resolve(), Path(directory))

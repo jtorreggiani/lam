@@ -5,6 +5,8 @@ use crate::library::{list, LibraryExt};
 pub(crate) fn supported(name: &str, arity: usize) -> bool {
     match name {
         "format" => matches!(arity, 2 | 3),
+        #[cfg(feature = "readline")]
+        "terminal_readline" => arity == 2,
         "read_line_to_codes" | "read_line_to_string" => arity == 2,
         "read_file_to_codes" => arity == 3,
         _ => false,
@@ -14,6 +16,8 @@ pub(crate) fn supported(name: &str, arity: usize) -> bool {
 pub(crate) fn execute(m: &mut Machine, name: &str, args: &[Term]) -> Result<()> {
     match name {
         "format" => crate::format::execute(m, args),
+        #[cfg(feature = "readline")]
+        "terminal_readline" => terminal_readline(m, args),
         "read_file_to_codes" => file_codes(m, args),
         _ => {
             let stream = m.stream_argument(&args[0]);
@@ -25,6 +29,51 @@ pub(crate) fn execute(m: &mut Machine, name: &str, args: &[Term]) -> Result<()> 
             m.unify(&args[1], &value)
         }
     }
+}
+
+// Keep line editing opt-in. Ordinary stream reads must retain their existing
+// cursor and EOF semantics, including when stdin is a script or a pipe.
+#[cfg(feature = "readline")]
+fn terminal_readline(m: &mut Machine, args: &[Term]) -> Result<()> {
+    let prompt = match m.uf.resolve_ref(&args[0]) {
+        Term::Str(s) => s.to_string(),
+        Term::Var(_) => return Err(instantiation()),
+        value => return Err(super::type_error("atom", value)),
+    };
+    let input = Term::str("user_input");
+    #[cfg(unix)]
+    {
+        use rustyline::{error::ReadlineError, DefaultEditor};
+        use std::io::{self, IsTerminal};
+
+        let ready = {
+            let io = m.host.streams.borrow();
+            let stream = &io.streams[&io.resolve(&input)?];
+            stream.pending.is_empty() && !stream.eof
+        };
+        if ready
+            && io::stdin().is_terminal()
+            && io::stdout().is_terminal()
+            && std::env::var("TERM").as_deref() != Ok("dumb")
+        {
+            // Rustyline enables bracketed paste while editing and restores
+            // the terminal on return. Keep no editor history between prompts.
+            let result = match DefaultEditor::new().and_then(|mut editor| editor.readline(&prompt))
+            {
+                Ok(text) => Term::compound("line", vec![Term::str(text)]),
+                Err(ReadlineError::Interrupted) => Term::str("interrupted"),
+                Err(ReadlineError::Eof) => Term::str("end_of_file"),
+                Err(e) => return Err(super::system_error(io::Error::other(e.to_string()))),
+            };
+            return m.unify(&args[1], &result);
+        }
+    }
+    m.write_stream_text(&Term::str("user_output"), &prompt)?;
+    let result = match line(m, &input)? {
+        Some(text) => Term::compound("line", vec![Term::str(text)]),
+        None => Term::str("end_of_file"),
+    };
+    m.unify(&args[1], &result)
 }
 
 pub(crate) fn column(m: &Machine, stream: &Term) -> Result<usize> {
