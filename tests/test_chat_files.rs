@@ -361,6 +361,31 @@ fn bash_requires_separate_consent_and_reports_status_tail_and_timeout() {
 }
 
 #[test]
+fn file_focus_uses_latest_relevant_receipt_and_invalidates_after_shell() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("workspace");
+    fs::create_dir(&root).unwrap();
+    for compiled in [false, true] {
+        run(
+            &root,
+            r#"
+            Reads=[receipt(b,inspected(read,other)),receipt(a,inspected(read,note))],
+            focus_evidence(Reads,note,json([id=a,event=read])),
+            focus_evidence(Reads,absent,unknown),
+            Moves=[receipt(c,moved(note,dest))|Reads],
+            focus_evidence(Moves,note,json([id=c,event=moved_from])),
+            focus_evidence(Moves,dest,json([id=c,event=moved_to])),
+            Shell=[receipt(d,ran(cmd,1))|Moves],
+            focus_evidence(Shell,note,json([id=d,event=shell_may_have_changed_files])),
+            focus_evidence([receipt(e,inspected(read,note))|Shell],note,json([id=e,event=read]))
+            "#,
+            "",
+            compiled,
+        );
+    }
+}
+
+#[test]
 fn only_dispatcher_events_can_report_work() {
     let d = tempfile::tempdir().unwrap();
     let root = d.path().join("workspace");
@@ -372,17 +397,18 @@ fn only_dispatcher_events_can_report_work() {
             r#"
             H=ctx(32768,user,[],0,[]),
             End=[content='Done! The file has been moved.'],
-            handle_response(End,code,H,[],result(reply('Done! The file has been moved.','No tools executed this turn.'),[])),
-            handle_response([content='Where should I put it?',tool_calls=[]],readonly,H,[],result(reply('Where should I put it?','No tools executed this turn.'),[])),
-            handle_response([content='Verified move: a -> b'],readonly,H,[],result(reply('Verified move: a -> b','No tools executed this turn.'),[])),
-            handle_response([content= @(null)],code,H,[],result(reply('',_),[])),
+            handle_response(End,code,H,[],result(reply('Done! The file has been moved.','No tools executed this turn.'),32768,[])),
+            handle_response([content='Where should I put it?',tool_calls=[]],readonly,H,[],result(reply('Where should I put it?','No tools executed this turn.'),32768,[])),
+            handle_response([content='Verified move: a -> b'],readonly,H,[],result(reply('Verified move: a -> b','No tools executed this turn.'),32768,[])),
+            handle_response([content= @(null)],code,H,[],result(reply('',_),32768,[])),
             Call=json([id=a,function=json([name=read,arguments=json([path=note])])]),
+            handle_response([tool_calls=[Call,Call]],code,H,[],result(reply('','Malformed tool batch. No calls in this batch were executed.'),32768,[])),
             run_calls(code,[Call],[],_,[],Events),
-            handle_response(End,code,H,Events,result(reply(_,'read note'),[])),
-            handle_response(End,code,H,[ran(ls,0)],result(reply(_,'Bash exit status: 0 for "ls"'),_)),
-            handle_response(End,code,H,[ran(ls,1)],result(reply(_,'Bash exit status: 1 for "ls"'),_)),
-            handle_response(End,code,H,[saved(a)],result(reply(_,'Saved a'),_)),
-            handle_response(End,code,H,[failed(tool,error)],result(reply(_,'Tool failed. error'),_))
+            handle_response(End,code,H,Events,result(reply(_,'read note'),32768,[])),
+            handle_response(End,code,H,[ran(ls,0)],result(reply(_,'Bash exit status: 0 for "ls"'),32768,_)),
+            handle_response(End,code,H,[ran(ls,1)],result(reply(_,'Bash exit status: 1 for "ls"'),32768,_)),
+            handle_response(End,code,H,[saved(a)],result(reply(_,'Saved a'),32768,_)),
+            handle_response(End,code,H,[failed(tool,error)],result(reply(_,'Tool failed. error'),32768,_))
             "#,
             "",
             compiled,

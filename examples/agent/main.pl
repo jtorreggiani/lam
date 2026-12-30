@@ -9,7 +9,7 @@ main :-
     model(Model),
     format('LAM · ~a · /help~n', [Model]),
     context_window(Window),
-    chat(code, session(Window, [])).
+    new_session(Window, Empty), chat(code, Empty).
 
 chat(Mode, Session) :-
     read_message(Input),
@@ -21,8 +21,20 @@ chat(Mode, Session) :-
 
 command('/quit', _, _) :- !.
 command('/help', Mode, H) :- !, show_help(Mode), chat(Mode, H).
-command('/reset', Mode, session(Window, _)) :- !, writeln('History cleared.'), chat(Mode, session(Window, [])).
-command('/clear', _, _) :- !, writeln('Context cleared.'), context_window(Window), chat(code, session(Window, [])).
+command('/reset', Mode, session(Window, _, _)) :- !,
+    new_session(Window, Empty), writeln('History cleared.'), chat(Mode, Empty).
+command('/history', Mode, Session) :- !,
+    Session = session(_, _, memory(_, Log)), show_history(Log), chat(Mode, Session).
+command('/context', Mode, Session) :- !,
+    Session = session(Window, prefs(Goal, Focus, Thinking), memory(History, _)),
+    estimate(History, Used), terminal_text(Goal, Safe), terminal_text(Focus, Path),
+    format('History ~d estimated tokens, window ~d, thinking ~a~nGoal: ~a~nFocus: ~a~n', [Used, Window, Thinking, Safe, Path]),
+    chat(Mode, Session).
+command(Line, Mode, session(W, Prefs, Memory)) :-
+    preference(Line, Prefs, Next), !,
+    writeln('Updated. Use /context to review.'),
+    chat(Mode, session(W, Next, Memory)).
+command('/clear', _, _) :- !, writeln('Context cleared.'), context_window(Window), new_session(Window, Empty), chat(code, Empty).
 command('/tools', Mode, H) :- !, show_tools(Mode), chat(Mode, H).
 command('/readonly', _, H) :- !, show_tools(readonly), chat(readonly, H).
 command('/code', _, H) :- !, show_tools(code), chat(code, H).
@@ -35,3 +47,10 @@ send_message(Line, Mode, Session) :-
     -> display_reply(Reply), chat(Mode, Next)
     ;  chat(Mode, Session)
     ).
+
+preference('/goal', prefs(_, F, T), prefs('', F, T)).
+preference('/focus', prefs(G, _, T), prefs(G, '', T)).
+preference('/thinking on', prefs(G, F, _), prefs(G, F, on)).
+preference('/thinking off', prefs(G, F, _), prefs(G, F, off)).
+preference(Line, prefs(_, F, T), prefs(Goal, F, T)) :- atom_concat('/goal ', Goal, Line).
+preference(Line, prefs(G, _, T), prefs(G, Path, T)) :- atom_concat('/focus ', Path, Line).

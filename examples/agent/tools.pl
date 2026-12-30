@@ -4,6 +4,21 @@
 :- ensure_loaded('terminal.pl').
 :- ensure_loaded('workspace.pl').
 
+% Validate the whole envelope before the first effect. A malformed later
+% call must not make the dispatcher fail after an earlier write.
+valid_batch(Calls) :- valid_batch(Calls, []).
+valid_batch([], _).
+valid_batch([json(Call)|Rest], Seen) :-
+    text_field(id, Call, Id), Id \== '',
+    fresh_id(Id, Seen),
+    field(function, Call, json(Fn)),
+    text_field(name, Fn, Name), Name \== '',
+    field(arguments, Fn, _),
+    valid_batch(Rest, [Id|Seen]).
+
+fresh_id(_, []).
+fresh_id(Id, [Previous|Rest]) :- Id \== Previous, fresh_id(Id, Rest).
+
 % Only fixed clauses dispatch tool calls. Enforce mode even for unadvertised
 % calls. Each result retains its original ID, including denials and errors.
 run_calls(_, [], History, History, Events, Events).

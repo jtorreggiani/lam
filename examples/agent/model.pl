@@ -17,16 +17,18 @@ server_window(Window) :-
     field(default_generation_settings, Fields, json(Settings)),
     field(n_ctx, Settings, Window), integer(Window), Window > 0.
 
-infer(System, Tools, History, Response) :-
+infer(System, Tools, Thinking, Pins, History, Response) :-
     chronological(History, [], Messages),
     request_limits(Seconds, _),
     format('[waiting for Qwen, ~ds timeout]~n', [Seconds]), flush_output,
-    post_chat([System|Messages], [tools=Tools, tool_choice=auto], Response).
+    join(Pins, Messages, Prompt),
+    post_chat([System|Prompt], [tools=Tools, tool_choice=auto], Thinking, Response).
 
-post_chat(Messages, Options, Response) :-
+post_chat(Messages, Options, Thinking, Response) :-
+    ( Thinking == on -> Enabled = @(true) ; Enabled = @(false) ),
     model(Model), endpoint(URL), request_limits(Seconds, Tokens),
     Body = json([model=Model, messages=Messages, temperature=0.2, max_tokens=Tokens,
-                 stream= @(false), chat_template_kwargs=json([enable_thinking= @(false)])|Options]),
+                 stream= @(false), chat_template_kwargs=json([enable_thinking=Enabled])|Options]),
     http_post(URL, Body, Raw, [timeout(Seconds), status_code(Status)]),
     ( Status =:= 200 -> Response = Raw
     ; context_error(Raw, Limit) -> Response = overflow(Limit)

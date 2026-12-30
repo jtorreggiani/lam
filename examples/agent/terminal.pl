@@ -24,7 +24,12 @@ show_help(Mode) :-
     writeln('/paste     Write multiple lines. Send with /end or discard with /cancel.'),
     writeln('/readonly  Allow file inspection only'),
     writeln('/code      Enable approved changes'),
-    writeln('/reset     Clear history and keep the current mode'),
+    writeln('/goal TEXT Pin a goal for future requests. Use /goal alone to remove it.'),
+    writeln('/focus PATH Include prior file evidence. Use /focus alone to remove it.'),
+    writeln('/thinking on or /thinking off  Enable and show model thinking (default off)'),
+    writeln('/context   Show the goal, thinking mode and history estimate'),
+    writeln('/history   Show local tool receipts, including compacted turns'),
+    writeln('/reset     Clear memory and preferences, keeping the access mode'),
     writeln('/clear     Clear history and return to code mode'),
     writeln('/tools     Show tools and permissions'),
     writeln('/quit      Exit'),
@@ -37,6 +42,15 @@ show_tools(Mode) :-
       ( shell_enabled -> writeln('Bash (including Git) requires run. Commands have your full user permissions.')
       ; writeln('Bash disabled. Build with --features agent to enable it.') )
     ).
+
+% Display server-provided reasoning once, before tools or the final reply.
+% Keep this separate from assistant content, approvals and tool receipts.
+display_thinking(on, Fields) :-
+    ( text_field(reasoning_content, Fields, Text) ; text_field(reasoning, Fields, Text) ),
+    Text \== '', !,
+    terminal_text(Text, Safe),
+    format('Qwen thinking> ~a~n', [Safe]), flush_output.
+display_thinking(_, _).
 
 display_reply(reply(Text, Report)) :-
     ( Text == '' -> true

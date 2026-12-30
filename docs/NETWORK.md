@@ -103,6 +103,27 @@ The chat enforces read-only mode when dispatching each call. Use `/reset`
 to clear history without changing modes, `/clear` to start fresh in code
 mode, and `/quit` or Ctrl-D to exit.
 
+### Managing a long task
+
+- `/goal Preserve answer ordering` pins a standing user goal. The current
+  request takes precedence. Enter `/goal` alone to remove it.
+- `/focus src/main.rs` adds the latest relevant tool receipt for that exact
+  path at the start of each turn. A later save, move or Bash invocation
+  supersedes an earlier read. This is historical evidence only. Re-read
+  files to verify current contents. Enter `/focus` alone to remove it.
+- `/thinking on` asks llama.cpp to enable model thinking. Support depends on
+  the model template. When the server returns `reasoning_content` or
+  `reasoning` as text, the chat prints it under `Qwen thinking>` before
+  tool calls or the answer. Each response arrives in full. The chat keeps
+  these fields out of history. The same reply budget and timeout apply. Use
+  `/thinking off` for the default. Summaries always disable thinking.
+- `/context` shows preferences, window size and estimated history tokens.
+  The estimate excludes the system prompt, tools, pins and generation reserve.
+- `/history` displays the in-memory tool journal in execution order. It
+  can include paths, shell commands and errors. Compaction preserves it.
+  Both `/reset` and `/clear` erase the journal and reset preferences.
+  Exiting discards the session.
+
 ### Markdown replies
 
 In an interactive terminal, the chat formats Qwen’s headings, emphasis,
@@ -127,6 +148,7 @@ names across files. The launch directory remains the workspace.
 | [agent.pl](../examples/agent/agent.pl) | Run a turn, dispatch tool batches and detect repeated results. |
 | [model.pl](../examples/agent/model.pl) | Configure llama.cpp, discover the context window and exchange HTTP messages. |
 | [context.pl](../examples/agent/context.pl) | Build prompts, compact history and retry after context overflow. |
+| [memory.pl](../examples/agent/memory.pl) | Record tool receipts and select prior evidence for a focused path. |
 | [capabilities.pl](../examples/agent/capabilities.pl) | Define the system prompt and tool schemas for each mode. |
 | [tools.pl](../examples/agent/tools.pl) | Enforce permissions, dispatch calls and run approved Bash commands. |
 | [workspace.pl](../examples/agent/workspace.pl) | Search, read, edit, write and move files. |
@@ -213,8 +235,11 @@ JSON characters per token. Tool definitions count toward the prompt.
 When the prompt exceeds 90% of the available input space, the chat asks
 the same model for working notes on earlier messages, with tools disabled.
 It keeps the current user request verbatim and sends the latest batch of
-calls and results together. Long results that still cannot fit are shortened
-and marked so the model can request smaller ranges. If the server reports
+calls and results together. When space permits, up to 10% of the input
+budget can go to the last complete turn or to recent receipt pairs within
+the active turn. A retained previous turn stays out of the summary request.
+Long results that still cannot fit are shortened and marked so the model
+can request smaller ranges. If the server reports
 a context overflow, the chat can retry once with a smaller prompt. It
 does not rerun the tools.
 
@@ -227,7 +252,22 @@ compaction.
 During a turn the model can see file contents and command output. Later
 turns retain working notes, recent user messages, assistant replies, tool
 calls with arguments and brief receipts in place of raw tool output.
+For calls above 1,024 serialized characters, later turns get a historical
+note with the call ID and result in place of the entire exchange. The
+model may need to read a file again to recover details of an edit.
 Use `/reset` to clear the conversation, including working notes.
+
+### Testing the chat
+
+The scripted tests run a local HTTP server and use temporary workspaces.
+They exercise compaction, receipt selection, large tool payloads, retries
+and consent without a running model. Run the builds sequentially because
+both use the same `target/debug/lamc` path.
+
+```sh
+cargo test --features agent --test test_network --test test_chat_files
+cargo test --features network --test test_network --test test_chat_files
+```
 
 ### Prolog predicates used by the chat
 

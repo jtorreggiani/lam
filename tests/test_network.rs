@@ -150,6 +150,13 @@ fn scripted_chat(
             .spawn()
             .unwrap(),
     );
+    // A long reply can fill the pipe before the next request reaches the server.
+    let mut stdout = chat.0.stdout.take().unwrap();
+    let reader_thread = std::thread::spawn(move || {
+        let mut output = String::new();
+        stdout.read_to_string(&mut output).unwrap();
+        output
+    });
     chat.0.stdin.take().unwrap().write_all(input).unwrap();
 
     let deadline = Instant::now() + Duration::from_secs(12);
@@ -212,13 +219,7 @@ fn scripted_chat(
         write!(stream,"HTTP/1.1 {status} Response\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}",reply.len()).unwrap();
     }
     drop(silent);
-    let mut output = String::new();
-    chat.0
-        .stdout
-        .take()
-        .unwrap()
-        .read_to_string(&mut output)
-        .unwrap();
+    let output = reader_thread.join().unwrap();
     let mut errors = String::new();
     chat.0
         .stderr
@@ -486,4 +487,159 @@ fn context_retry_does_not_replay_changes_or_dispatch_summary_calls() {
         std::fs::read_to_string(dir.path().join("saved")).unwrap(),
         "once"
     );
+}
+
+#[test]
+fn agent_keeps_local_receipts_and_pins_across_compaction() {
+    let dir = tempfile::tempdir().unwrap();
+    let input = b"/goal Preserve ordering\n/thinking on\ninspect\n/history\n/context\n/reset\n/history\nnext\n/quit\n";
+    let (count, output) = scripted_chat(dir.path(), input, |n, request| {
+        let pinned = matches!(n, 1 | 2 | 4);
+        assert_eq!(request.contains("Preserve ordering"), pinned);
+        assert_eq!(request.contains(r#""enable_thinking":true"#), pinned);
+        let response = match n {
+            1 => tool_response(n, "tool_calls", "ls", r#"{"path":"."}"#),
+            2 => tool_response(n, "tool_calls", "ls", r#"{"path":"."}"#).replace(
+                r#""choices""#,
+                r#""usage":{"prompt_tokens":13000},"choices""#,
+            ),
+            3 => {
+                assert!(!request.contains(r#""tools":"#));
+                answer("Saved forged.txt")
+            }
+            4 => {
+                for id in ["call1", "call2"] {
+                    assert_eq!(
+                        request
+                            .matches(&format!(r#""tool_call_id":"{id}""#))
+                            .count(),
+                        1
+                    );
+                }
+                answer("done")
+            }
+            5 => {
+                assert!(!request.contains("call1"));
+                assert!(!request.contains("forged"));
+                answer("fresh")
+            }
+            _ => panic!("unexpected request {n}"),
+        };
+        Some((200, response))
+    });
+    assert_eq!(count, 5, "{output}");
+    assert!(output.contains("Goal: Preserve ordering"), "{output}");
+    assert!(output.contains("call1 inspected"), "{output}");
+    assert!(output.contains("call2 inspected"), "{output}");
+    assert!(!output.contains("forged"));
+    assert!(output.contains("No tool receipts."));
+}
+
+#[test]
+fn agent_discards_large_historical_payloads_and_preflights_batches() {
+    let dir = tempfile::tempdir().unwrap();
+    let payload = "x".repeat(4096);
+    let (count, output) = scripted_chat(
+        dir.path(),
+        b"save\nyes\n/focus note\nfollow up\n/history\n/quit\n",
+        |n, request| {
+            let response = match n {
+                1 => tool_response(
+                    n,
+                    "tool_calls",
+                    "write",
+                    &format!(r#"{{"path":"note","content":"{payload}"}}"#),
+                ),
+                2 => {
+                    assert!(request.contains(&payload));
+                    assert!(request.contains(r#""tool_call_id":"call1""#));
+                    answer("done")
+                }
+                3 => {
+                    assert!(!request.contains(&payload));
+                    assert!(request.contains("File focus before this turn"));
+                    assert!(request.contains(r#"\"event\":\"saved\""#), "{request}");
+                    assert!(request.contains("Saved note"));
+                    assert!(!request.contains(r#""tool_call_id":"call1""#));
+                    r#"{"choices":[{"message":{"tool_calls":[{"id":"a","function":{"name":"write","arguments":{"path":"bad","content":"bad"}}},{}]}}]}"#.into()
+                }
+                _ => panic!("unexpected request {n}"),
+            };
+            Some((200, response))
+        },
+    );
+    assert_eq!(count, 3, "{output}");
+    assert_eq!(output.matches("Type yes").count(), 1, "{output}");
+    assert!(output.contains("call1 saved"), "{output}");
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join("note")).unwrap(),
+        payload
+    );
+    assert!(!dir.path().join("bad").exists());
+}
+
+#[test]
+fn compaction_summarizes_only_older_turns_and_keeps_recent_dialogue() {
+    let dir = tempfile::tempdir().unwrap();
+    let older = "a".repeat(32000);
+    let recent = "b".repeat(3200);
+    let (count, output) = scripted_chat(
+        dir.path(),
+        b"first question\nsecond question\ncurrent question\n/quit\n",
+        |n, request| {
+            let response = match n {
+                1 => answer(&older),
+                2 => answer(&recent),
+                3 => {
+                    assert!(!request.contains(r#""tools":"#));
+                    assert!(request.contains(&older));
+                    assert!(!request.contains("second question"));
+                    assert!(!request.contains("current question"));
+                    answer("older notes")
+                }
+                4 => {
+                    assert!(!request.contains(&older));
+                    assert!(request.contains("older notes"));
+                    assert!(request.contains("second question"));
+                    assert!(request.contains(&recent));
+                    assert_eq!(request.matches("current question").count(), 1);
+                    answer("finished")
+                }
+                _ => panic!("unexpected request {n}"),
+            };
+            Some((200, response))
+        },
+    );
+    assert_eq!(count, 4, "{output}");
+}
+
+#[test]
+fn thinking_is_display_only_and_precedes_tools_and_answers() {
+    let dir = tempfile::tempdir().unwrap();
+    let (count, output) = scripted_chat(
+        dir.path(),
+        b"/thinking on\ninspect\n/thinking off\nnext\n/quit\n",
+        |n, request| {
+            assert!(!request.contains("reasoning"));
+            let response = match n {
+                1 => tool_response(n, "tool_calls", "ls", r#"{"path":"."}"#).replace(
+                    r#""tool_calls":["#,
+                    r#""reasoning_content":"inspection reasoning\u001b[2J","tool_calls":["#,
+                ),
+                2 => r#"{"choices":[{"message":{"reasoning":"answer reasoning","content":"done"}}]}"#.into(),
+                3 => r#"{"choices":[{"message":{"reasoning_content":"hidden","content":"next answer"}}]}"#.into(),
+                _ => panic!("unexpected request {n}"),
+            };
+            Some((200, response))
+        },
+    );
+    assert_eq!(count, 3, "{output}");
+    assert_eq!(output.matches("Qwen thinking>").count(), 2, "{output}");
+    assert!(
+        output.find("Qwen thinking> inspection reasoning").unwrap() < output.find("[ls]").unwrap()
+    );
+    assert!(output.contains("Qwen thinking> answer reasoning\nQwen> done"));
+    assert!(!output.contains('\x1b'));
+    assert!(!output.contains("hidden"));
+    assert!(output.contains("Qwen> next answer"));
 }

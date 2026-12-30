@@ -34,4 +34,5 @@ report_action(request_error(context_window_exceeded), 'The request and tool resu
 report_action(request_error(response_token_limit), 'Qwen reached the response limit. Discarded the incomplete reply without executing any partial calls.') :- !.
 report_action(request_error(Reason), Line) :- format(atom(Line), 'Qwen request stopped. ~a', [Reason]).
 report_action(stalled, 'Stopped after three identical tool results.').
+report_action(invalid_batch, 'Malformed tool batch. No calls in this batch were executed.').
 report_action(invalid_response, 'Qwen returned neither a message nor a tool call.').
