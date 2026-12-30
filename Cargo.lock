@@ -656,6 +656,7 @@ dependencies = [
  "lam-core",
  "lam-ir",
  "lam-net",
+ "libc",
  "regex",
  "rustix",
  "serde_json",

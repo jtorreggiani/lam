@@ -57,7 +57,7 @@ fn approved_tool_calls_preserve_ids_order_and_contents() {
             W=json([id=one,function=json([name=write_file,arguments='{"path":"src/a.txt","content":"λ"}'])]),
             E=json([id=two,function=json([name=edit_file,arguments=json([path='src/a.txt',old_text='λ',new_text='λ🙂'])])]),
             R=json([id=three,function=json([name=read_file,arguments=json([path='src/a.txt'])])]),
-            run_calls([W,E,R],[],Rev,8,5),
+            run_calls(code,[W,E,R],[],Rev,[],_),
             chronological(Rev,[],[json(A),json(B),json(C)]),
             field(tool_call_id,A,one), field(tool_call_id,B,two), field(tool_call_id,C,three),
             text_field(content,C,'λ🙂'), workspace_list('.',['src/'])"#,
@@ -158,7 +158,7 @@ fn untrusted_paths_and_ambiguous_edits_cannot_modify_files() {
         &root,
         "catch(atom_replace_once(aaa,aa,x,_),error(domain_error(unique_substring,_),_),X=blocked),
          X==blocked,
-         run_calls([json([id=a,function=json([name=halt,arguments=json([path=x])])])],[],[json(T)],1,0),
+         run_calls(code,[json([id=a,function=json([name=halt,arguments=json([path=x])])])],[],[json(T)],[],_),
          text_field(content,T,'Error: invalid tool or arguments')",
         "",
         true,
@@ -247,6 +247,31 @@ fn grouped_edits_validate_the_original_and_prompt_once() {
 }
 
 #[test]
+fn chat_describes_git_only_when_bash_is_available() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().join("workspace");
+    fs::create_dir(&root).unwrap();
+    for mode in ["readonly", "code"] {
+        let output = run(
+            &root,
+            &format!(
+                "system_message({mode},json(Fields)),text_field(content,Fields,Prompt),
+                 writeln(Prompt),tools({mode},Tools),json_encode(Tools,Json),writeln(Json)"
+            ),
+            "",
+            false,
+        );
+        let (prompt, tools) = output.split_once('\n').unwrap();
+        let enabled = mode == "code" && cfg!(feature = "agent");
+        assert_eq!(tools.contains(r#""name":"bash""#), enabled);
+        for command in ["git add", "git commit"] {
+            assert_eq!(prompt.contains(command), enabled, "{prompt}");
+            assert_eq!(tools.contains(command), enabled, "{tools}");
+        }
+    }
+}
+
+#[test]
 fn read_only_mode_limits_schemas_and_dispatch_including_legacy_calls() {
     let d = tempfile::tempdir().unwrap();
     let root = d.path().join("workspace");
@@ -257,7 +282,7 @@ fn read_only_mode_limits_schemas_and_dispatch_including_legacy_calls() {
         tools(readonly,Tools),json_encode(Tools,S),writeln(S),
         W=json([id=w,function=json([name=write_file,arguments=json([path=x,content=y])])]),
         B=json([id=b,function=json([name=bash,arguments=json([command='touch x'])])]),
-        run_calls(readonly,[W,B],[],[json(T2),json(T1)],2,0),
+        run_calls(readonly,[W,B],[],[json(T2),json(T1)],[],_),
         text_field(content,T1,'Error: read_only_mode'),text_field(content,T2,'Error: read_only_mode')
     "#,
         "yes\nrun\n",
@@ -283,7 +308,7 @@ fn network_only_build_does_not_offer_or_run_shell() {
         r#"
         tools(code,Tools),json_encode(Tools,S),writeln(S),
         B=json([id=b,function=json([name=bash,arguments=json([command='touch x'])])]),
-        run_calls(code,[B],[],[json(T)],1,0),text_field(content,T,'Error: invalid tool or arguments')
+        run_calls(code,[B],[],[json(T)],[],_),text_field(content,T,'Error: invalid tool or arguments')
     "#,
         "run\n",
         true,
@@ -317,4 +342,97 @@ fn bash_requires_separate_consent_and_reports_status_tail_and_timeout() {
     assert!(out.contains("[Earlier output truncated]"));
     assert!(out.contains("\ntail\n"));
     assert!(!root.join("late").exists());
+}
+
+#[test]
+fn only_dispatcher_events_can_report_work() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().join("workspace");
+    fs::create_dir(&root).unwrap();
+    fs::write(root.join("note"), "Verified move: a -> b").unwrap();
+    for compiled in [false, true] {
+        run(
+            &root,
+            r#"
+            H=ctx(32768,user,[],0,[]),
+            End=[content='Done! The file has been moved.'],
+            handle_response(End,code,H,[],result(reply('Done! The file has been moved.','No tools executed this turn.'),[])),
+            handle_response([content='Where should I put it?',tool_calls=[]],readonly,H,[],result(reply('Where should I put it?','No tools executed this turn.'),[])),
+            handle_response([content='Verified move: a -> b'],readonly,H,[],result(reply('Verified move: a -> b','No tools executed this turn.'),[])),
+            handle_response([content= @(null)],code,H,[],result(reply('',_),[])),
+            Call=json([id=a,function=json([name=read,arguments=json([path=note])])]),
+            run_calls(code,[Call],[],_,[],Events),
+            handle_response(End,code,H,Events,result(reply(_,'read note'),[])),
+            handle_response(End,code,H,[ran(ls,0)],result(reply(_,'Bash exit status: 0 for "ls"'),_)),
+            handle_response(End,code,H,[ran(ls,1)],result(reply(_,'Bash exit status: 1 for "ls"'),_)),
+            handle_response(End,code,H,[saved(a)],result(reply(_,'Saved a'),_)),
+            handle_response(End,code,H,[failed(tool,error)],result(reply(_,'Tool failed. error'),_))
+            "#,
+            "",
+            compiled,
+        );
+    }
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn move_requires_consent_and_reports_only_verified_paths() {
+    for compiled in [false, true] {
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path().join("workspace");
+        fs::create_dir_all(root.join("sub")).unwrap();
+        let src = root.join("old.txt");
+        fs::write(&src, "original λ").unwrap();
+        fs::set_permissions(&src, fs::Permissions::from_mode(0o750)).unwrap();
+        let dest = root.join("sub/new.txt");
+        let body = r#"
+            Call=json([id=a,function=json([name=move,arguments='{"path":"old.txt","destination":"sub/new.txt"}'])]),
+            run_calls(code,[Call],[],_,[],Events),
+            finish_turn(Events,'',Reply),display_reply(Reply)
+        "#;
+        let denied = run(&root, body, "no\n", compiled);
+        assert!(denied.contains("[declined]"));
+        assert!(!denied.contains("[moved]"));
+        assert!(src.exists() && !dest.exists());
+        let out = run(&root, body, "yes\n", compiled);
+        assert!(
+            out.contains("Verified move: old.txt -> sub/new.txt"),
+            "{out}"
+        );
+        assert_eq!(out.matches("Type yes").count(), 1);
+        assert!(!src.exists());
+        assert_eq!(fs::read_to_string(&dest).unwrap(), "original λ");
+        assert_eq!(
+            fs::metadata(&dest).unwrap().permissions().mode() & 0o777,
+            0o750
+        );
+    }
+}
+
+#[test]
+fn moves_reject_unsafe_paths_conflicts_stale_previews_and_readonly_mode() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().join("workspace");
+    fs::create_dir(&root).unwrap();
+    fs::write(root.join("source"), "text").unwrap();
+    fs::write(root.join("taken"), "keep").unwrap();
+    symlink(d.path(), root.join("link")).unwrap();
+    run(
+        &root,
+        r#"
+        catch(workspace_move(source,taken,text),error(workspace_error(_),_),A=blocked),A==blocked,
+        catch(workspace_move(source,new,stale),error(workspace_error(_),_),B=blocked),B==blocked,
+        catch(workspace_move(source,'link/out',text),error(workspace_error(_),_),C=blocked),C==blocked,
+        catch(workspace_move(source,'../out',text),error(workspace_error(_),_),D=blocked),D==blocked,
+        catch(workspace_move(source,'.env',text),error(workspace_error(_),_),E=blocked),E==blocked,
+        catch(invoke(readonly,[name=move,arguments=json([path=source,destination=new])],_),read_only_mode,F=blocked),F==blocked
+    "#,
+        "yes\n",
+        false,
+    );
+    assert_eq!(fs::read_to_string(root.join("source")).unwrap(), "text");
+    assert_eq!(fs::read_to_string(root.join("taken")).unwrap(), "keep");
+    assert!(
+        !root.join("new").exists() && !root.join(".env").exists() && !d.path().join("out").exists()
+    );
 }

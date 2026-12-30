@@ -58,6 +58,14 @@ Enter one message per line. Try these requests in a project with Rust files.
 - `Read the first 40 lines of README.md and write a short summary to notes/summary.md.`
 - `Edit two headings in notes/summary.md in one call, then read it back.`
 - `Run cargo test and summarize any failures.`
+- `Review the changes and commit them locally with a descriptive message.`
+
+Git uses the Bash tool. Launch the chat inside your Git repository with
+`--features agent` and use `/code` if you switched to read-only mode.
+Review the paths and commit message in the command preview before typing
+`run`. The agent can choose a message from the diff. A local commit does
+not require a remote. The chat instructs the model to push only when
+explicitly requested.
 
 Use `/tools` to see the available tools, `/readonly` to disable changes and
 commands, and `/code` to restore the tools compiled into the executable.
@@ -67,7 +75,7 @@ to clear history without changing modes and `/quit` or Ctrl-D to exit.
 ### Tools and approvals
 
 The chat uses the [Pi coding and discovery tool names](https://github.com/badlogic/pi-mono/blob/main/packages/coding-agent/src/core/tools/index.ts).
-Each turn allows 24 tool calls. Directory arguments default to `.`, and paths
+Directory arguments default to `.`, and paths
 in search results are relative to the workspace.
 
 | Tool | What it does | Approval |
@@ -78,11 +86,21 @@ in search results are relative to the workspace.
 | `read` | Read UTF-8 text with a one-based line `offset` and optional line `limit`. | Automatic |
 | `write` | Create a file and missing parent directories or replace a whole file. Limited to 64 KiB. | Type `yes` |
 | `edit` | Apply up to 64 exact `oldText` and `newText` replacements to one file. Each match must be unique and disjoint in the original. | Type `yes` once for the batch |
+| `move` | Rename a text file or move it to an existing directory on the same filesystem. Supply the full destination filename. Existing files are never overwritten. | Type `yes` |
 | `bash` | Run a command in a fresh noninteractive Bash process. Return the exit status and combined stdout and stderr. Requires the `agent` feature. | Type `run` |
 
 Review the quoted preview before approving a change. Any other input declines
 the action. A changed file fails the pre-save content check. Accepted changes
-persist across errors and resets. The chat does not provide undo.
+persist across errors and resets. Declining an action stops the current turn.
+The chat does not provide undo.
+
+The chat uses automatic tool selection (`tool_choice=auto`). Qwen can
+answer a message directly or request tools when the task needs them.
+`Qwen>` shows model-generated text, which may be inaccurate.
+The independent `LAM>` report lists the tools
+that actually ran during this turn. A verified move means LAM checked
+that the source disappeared and the destination matched the previewed
+contents. A Bash exit status only describes how the process exited.
 
 **Bash runs with your user permissions.** Approved commands can access
 files outside the workspace, use the network, read environment variables
@@ -99,7 +117,7 @@ A process that detaches can outlive the command. Output keeps the last
   common credential filenames. Reads and writes also reject hard-linked
   files, non-UTF-8 contents and NUL bytes. Other files can still contain
   secrets. These checks do not constrain Bash.
-- Reads, targeted edits and content searches handle files up to 4 MiB.
+- Reads, targeted edits, moves and content searches handle files up to 4 MiB.
   A read returns at most 2,000 lines or 50 KiB of text. Follow the offset
   hint to continue. Individual lines over 50 KiB are clipped.
 - Recursive searches apply `.gitignore` rules in directories visited
@@ -109,11 +127,45 @@ A process that detaches can outlive the command. Output keeps the last
   Search stops at 20,000 entries, roughly 64 MiB of text or five seconds.
   Grep clips individual lines after 500 bytes.
 
+### Model waits and conversation history
+
 Requests go to `http://127.0.0.1:9931/v1/chat/completions`. Edit `model/1`
-and `endpoint/1` at the top of the program to change servers. Each tool
-result goes back to the server during the current turn. Only user messages
-and final replies carry over to later turns. The first request may take
-longer while llama.cpp loads the model.
+and `endpoint/1` at the top of the program to change servers. There is no
+tool-call limit per turn. The chat displays the timeout before each request.
+`request_limits(60, 2048)` sets the timeout in seconds and the maximum
+generated tokens per request. Raise the timeout if loading the model
+takes longer. A turn may involve multiple requests.
+
+If a request times out or reaches the token limit, the chat discards
+the incomplete response, reports any actions already taken and returns
+to the prompt. Three consecutive identical inspections or failures with
+the same inputs and results also stop a turn. Check the report before
+retrying a change.
+
+The chat checks llama.cpp’s `/props?model=…` at startup for the context
+window. If the server does not report it, the chat assumes 32,768 tokens
+and prints a warning. It reserves space for the reply, uses
+`usage.prompt_tokens` when available and estimates new input at three
+JSON characters per token. Tool definitions count toward the prompt.
+
+When the prompt exceeds 90% of the available input space, the chat asks
+the same model for working notes on earlier messages, with tools disabled.
+It keeps the current user request verbatim and sends the latest batch of
+calls and results together. Long results that still cannot fit are shortened
+and marked so the model can request smaller ranges. If the server reports
+a context overflow, the chat can retry once with a smaller prompt. It
+does not rerun the tools.
+
+Working notes can omit details. If summarization fails, the chat warns
+you and continues with the current request and newest results. Neither
+notes nor assistant replies can approve actions or populate the `LAM>`
+report. That report covers the entire turn, including actions before
+compaction.
+
+During a turn the model can see file contents and command output. Later
+turns retain working notes, recent user messages, assistant replies, tool
+calls with arguments and brief receipts in place of raw tool output.
+Use `/reset` to clear the conversation, including working notes.
 
 ### Prolog predicates used by the chat
 
@@ -127,6 +179,7 @@ such as `open/4` retain their usual access.
 | `workspace_list(Path, Names)` | List up to 256 visible entries in sorted order. |
 | `workspace_file(Path, State)` | Return `missing` or `text(Contents)`. The optional third argument sets the byte limit, default 64 KiB and maximum 4 MiB. |
 | `workspace_write(Path, State, Contents)` | Check the expected state, create missing parents for a new file, then stage and save the text. The optional fourth argument sets the same byte limit. |
+| `workspace_move(Source, Destination, ExpectedText)` | Check the source contents, rename without replacing an existing destination and verify both paths. Supported on macOS and Linux. |
 | `workspace_read(Path, Offset, Limit, Text)` | Return a page of text. Requires the frontend search feature, included with networking. |
 | `workspace_search(Path, Query, Limit, Text)` | Accept `ls`, `find(Glob)` or `grep(Pattern, Glob, IgnoreCase, Literal, Context)`. Flags are `true` or `false`. Requires search. |
 | `atom_replace_once(Text, Old, New, Result)` | Replace one unique, nonempty substring. |

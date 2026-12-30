@@ -29,7 +29,10 @@ pub(crate) fn supported(name: &str, arity: usize) -> bool {
     }
     matches!(
         (name, arity),
-        ("workspace_list", 2) | ("workspace_file", 2 | 3) | ("workspace_write", 3 | 4)
+        ("workspace_list", 2)
+            | ("workspace_file", 2 | 3)
+            | ("workspace_write", 3 | 4)
+            | ("workspace_move", 3)
     )
 }
 
@@ -220,6 +223,70 @@ fn write(path: &str, expected: Option<&str>, content: &str, max: usize) -> io::R
     result
 }
 
+// Refuse collisions in the rename syscall itself, even if another writer
+// creates the destination between preview and approval.
+#[cfg(target_os = "macos")]
+fn rename_new(from: &File, old: &str, to: &File, new: &str) -> io::Result<()> {
+    use std::{ffi::CString, os::fd::AsRawFd};
+    let old = CString::new(old)?;
+    let new = CString::new(new)?;
+    // SAFETY: both directory handles and NUL-terminated names live through
+    // this call. The OS does not retain either pointer.
+    let rc = unsafe {
+        libc::renameatx_np(
+            from.as_raw_fd(),
+            old.as_ptr(),
+            to.as_raw_fd(),
+            new.as_ptr(),
+            libc::RENAME_EXCL,
+        )
+    };
+    if rc != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn rename_new(from: &File, old: &str, to: &File, new: &str) -> io::Result<()> {
+    fs::renameat_with(from, old, to, new, fs::RenameFlags::NOREPLACE)?;
+    Ok(())
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "android")))]
+fn rename_new(_: &File, _: &str, _: &File, _: &str) -> io::Result<()> {
+    Err(io::Error::new(
+        io::ErrorKind::Unsupported,
+        "exclusive rename unavailable",
+    ))
+}
+
+fn move_file(source: &str, destination: &str, expected: &str) -> io::Result<()> {
+    let (from, old) = resolve(source, false)?;
+    let (to, new) = resolve(destination, false)?;
+    let (old, new) = (old.unwrap(), new.unwrap());
+    let Some((current, mode)) = read_text(&from, old, FILE_BYTES)? else {
+        return Err(io::Error::other("source file missing"));
+    };
+    if current != expected {
+        return Err(io::Error::other("source changed since preview"));
+    }
+    if mode & 0o222 == 0 {
+        return Err(io::Error::other("file is read-only"));
+    }
+    rename_new(&from, old, &to, new)?;
+    if !matches!(
+        fs::statat(&from, old, AtFlags::SYMLINK_NOFOLLOW),
+        Err(rustix::io::Errno::NOENT)
+    ) || !matches!(read_text(&to, new, FILE_BYTES), Ok(Some((s, _))) if s == expected)
+    {
+        return Err(io::Error::other(
+            "rename ran but verification failed; inspect both paths",
+        ));
+    }
+    Ok(())
+}
+
 fn atom<'a>(m: &'a Machine, t: &'a Term) -> Result<&'a str, MachineError> {
     match m.uf.resolve_ref(t) {
         Term::Str(s) => Ok(s),
@@ -246,6 +313,9 @@ pub(crate) fn execute(m: &mut Machine, name: &str, args: &[Term]) -> Result<(), 
         ))
     };
     let value = match name {
+        "workspace_move" => {
+            return move_file(path, atom(m, &args[1])?, atom(m, &args[2])?).map_err(exception);
+        }
         #[cfg(feature = "search")]
         "workspace_read" | "workspace_search" => {
             let result = search::execute(m, name, path, args)?;

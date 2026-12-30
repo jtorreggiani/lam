@@ -115,3 +115,329 @@ fn udp_datagram_boundaries_and_cleanup() {
 fn invalid_options_and_schemes_fail_before_io() {
     check("main :- catch(http_get('file:///tmp/x',_,[]),error(domain_error(http_url,_),_),write(url)),catch(http_get('http://127.0.0.1/',_,[as(bogus)]),error(domain_error(http_option,_),_),writeln(option)).","urloption\n",true);
 }
+
+#[cfg(unix)]
+fn tool_response(requests: usize, reason: &str, name: &str, arguments: &str) -> String {
+    format!(
+        r#"{{"choices":[{{"finish_reason":"{reason}","message":{{"role":"assistant","tool_calls":[{{"id":"call{requests}","function":{{"name":"{name}","arguments":{arguments}}}}}]}}}}]}}"#
+    )
+}
+
+fn scripted_chat(
+    dir: &std::path::Path,
+    input: &[u8],
+    mut respond: impl FnMut(usize, &str) -> Option<(u16, String)>,
+) -> (usize, String) {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    let server = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let endpoint = format!("http://{}", server.local_addr().unwrap());
+    let program = dir.join("chat.pl");
+    let source = include_str!("../examples/network/chat.pl")
+        .replace("http://127.0.0.1:9931", &endpoint)
+        .replace("request_limits(60,", "request_limits(1,");
+    std::fs::write(&program, source).unwrap();
+    let mut chat = Server(
+        Command::new(env!("CARGO_BIN_EXE_lamc"))
+            .current_dir(dir)
+            .arg(&program)
+            .arg("--execute")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap(),
+    );
+    chat.0.stdin.take().unwrap().write_all(input).unwrap();
+
+    let deadline = Instant::now() + Duration::from_secs(12);
+    server.set_nonblocking(true).unwrap();
+    // Hold a connection open without responding. Only the client's own
+    // timeout can let it reach the next user message.
+    let mut silent = None;
+    let mut requests = 0;
+    let mut props = 0;
+    while chat.0.try_wait().unwrap().is_none() {
+        assert!(
+            Instant::now() < deadline,
+            "chat stalled after {requests} requests"
+        );
+        let mut stream = match server.accept() {
+            Ok((s, _)) => s,
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                std::thread::sleep(Duration::from_millis(5));
+                continue;
+            }
+            Err(e) => panic!("{e}"),
+        };
+        stream.set_nonblocking(false).unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
+        let mut reader = BufReader::new(&stream);
+        let mut first = String::new();
+        reader.read_line(&mut first).unwrap();
+        let mut size = None;
+        loop {
+            let mut line = String::new();
+            assert!(reader.read_line(&mut line).unwrap() > 0);
+            if line == "\r\n" {
+                break;
+            }
+            if let Some(n) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                size = Some(n.trim().parse::<usize>().unwrap());
+            }
+        }
+        if first.starts_with("GET /props?model=Qwen4-35B-A3B-Q4_K_M ") {
+            props += 1;
+            let reply = r#"{"default_generation_settings":{"n_ctx":16384}}"#;
+            write!(stream,"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}",reply.len()).unwrap();
+            continue;
+        }
+        assert!(first.starts_with("POST /v1/chat/completions "));
+        let mut body = vec![0; size.unwrap()];
+        reader.read_exact(&mut body).unwrap();
+        let request = String::from_utf8(body).unwrap();
+        assert!(request.contains("\"max_tokens\":2048"));
+
+        assert!(!request.contains(r#""name":"answer""#));
+        assert!(!request.contains(r#""name":"finish""#));
+        requests += 1;
+        let Some((status, reply)) = respond(requests, &request) else {
+            silent = Some(stream);
+            continue;
+        };
+        write!(stream,"HTTP/1.1 {status} Response\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}",reply.len()).unwrap();
+    }
+    drop(silent);
+    let mut output = String::new();
+    chat.0
+        .stdout
+        .take()
+        .unwrap()
+        .read_to_string(&mut output)
+        .unwrap();
+    let mut errors = String::new();
+    chat.0
+        .stderr
+        .take()
+        .unwrap()
+        .read_to_string(&mut errors)
+        .unwrap();
+    assert!(
+        chat.0.wait().unwrap().success() && errors.is_empty(),
+        "{output}\n{errors}"
+    );
+    assert_eq!(props, 1, "{output}");
+    (requests, output)
+}
+
+#[test]
+fn chat_recovers_from_silent_model_repeated_calls_and_truncation() {
+    let dir = tempfile::tempdir().unwrap();
+    let (requests, output) = scripted_chat(
+        dir.path(),
+        b"save\nyes\nlist\ntruncated response\nnext question\nfollow-up\n/quit\n",
+        |requests, request| {
+            assert!(request.contains(r#""tool_choice":"auto""#));
+            if requests == 3 {
+                // The write completed before the timeout. Its result must be
+                // attributed to the corresponding tool, never to the model.
+                assert!(request
+                    .contains(r#""role":"assistant","content":"","tool_calls":[{"id":"call1""#));
+                assert!(request
+                    .contains(r#""role":"tool","tool_call_id":"call1","content":"Saved note""#));
+                assert!(!request.contains("Qwen request stopped"));
+            }
+            if requests == 7 {
+                assert!(!request.contains("truncated response"));
+                assert!(!request.contains("partial"));
+                assert!(
+                    request.contains(r#""role":"tool","tool_call_id":"call5","content":"ls .""#)
+                );
+                assert!(request.contains("next question"));
+            }
+            if requests == 8 {
+                assert!(request.contains(r#"{"role":"assistant","content":"recovered"},{"role":"user","content":"follow-up"}"#));
+            }
+            let reply = match requests {
+                1 => tool_response(
+                    requests,
+                    "tool_calls",
+                    "write",
+                    r#"{"path":"note","content":"kept"}"#,
+                ),
+                2 => return None,
+                3..=5 => tool_response(requests, "tool_calls", "ls", r#"{"path":"."}"#),
+                6 => tool_response(
+                    requests,
+                    "length",
+                    "write",
+                    r#"{"path":"bad","content":"partial"}"#,
+                ),
+                7 => answer("recovered"),
+                8 => answer("still here"),
+                _ => panic!("unexpected request {requests}"),
+            };
+            Some((200, reply))
+        },
+    );
+    assert_eq!(requests, 8, "{output}");
+    assert!(
+        output.contains("LAM> Saved note\nQwen request stopped."),
+        "{output}"
+    );
+    assert!(
+        output.contains("Stopped after three identical tool results."),
+        "{output}"
+    );
+    assert!(output.contains("reached the response limit"), "{output}");
+    assert!(output.contains("Qwen> still here"), "{output}");
+    assert!(output.contains("Qwen> recovered"), "{output}");
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join("note")).unwrap(),
+        "kept"
+    );
+    assert!(!dir.path().join("bad").exists());
+}
+
+fn answer(text: &str) -> String {
+    format!(
+        r#"{{"choices":[{{"finish_reason":"stop","message":{{"role":"assistant","content":"{text}"}}}}]}}"#
+    )
+}
+
+#[test]
+fn chat_compacts_by_prompt_usage_across_long_turns_and_large_batches() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("note"),
+        (1..=51)
+            .map(|n| format!("evidence-{n}\n"))
+            .collect::<String>(),
+    )
+    .unwrap();
+    let (requests, output) = scripted_chat(
+        dir.path(),
+        b"review notes\nfollow up\n/reset\nagain\n/quit\n",
+        |n, req| {
+            if n != 28 {
+                assert!(req.contains(r#""tool_choice":"auto""#));
+            }
+            let response = match n {
+                1..=26 => tool_response(
+                    n,
+                    "tool_calls",
+                    "read",
+                    &format!(r#"{{"path":"note","offset":{n},"limit":1}}"#),
+                ),
+                27 => {
+                    assert!(req.contains("evidence-26"));
+                    let calls = (27..=51).map(|i| format!(r#"{{"id":"call{i}","function":{{"name":"read","arguments":{{"path":"note","offset":{i},"limit":1}}}}}}"#)).collect::<Vec<_>>().join(",");
+                    format!(
+                        r#"{{"usage":{{"prompt_tokens":13000}},"choices":[{{"message":{{"tool_calls":[{calls}]}}}}]}}"#
+                    )
+                }
+                28 => {
+                    assert!(!req.contains(r#""tools":"#));
+                    assert!(req.contains("evidence-26"));
+                    assert!(!req.contains("evidence-27"));
+                    answer("Earlier findings")
+                }
+                29 | 30 => {
+                    assert!(req.contains("Earlier findings"));
+                    assert!(req.contains(r#""role":"user","content":"review notes""#));
+                    assert!(!req.contains("evidence-26"));
+                    for i in 27..=51 {
+                        assert!(req.contains(&format!(r#""id":"call{i}""#)));
+                        assert!(req.contains(&format!(r#""tool_call_id":"call{i}""#)));
+                        assert_eq!(req.contains(&format!("evidence-{i}")), n == 29);
+                    }
+                    answer("review completed")
+                }
+                31 => {
+                    assert!(req.contains("again"));
+                    assert!(!req.contains("Earlier findings"));
+                    assert!(!req.contains("review notes"));
+                    answer("new session")
+                }
+                _ => panic!("unexpected request {n}"),
+            };
+            Some((200, response))
+        },
+    );
+    assert_eq!(requests, 31, "{output}");
+    assert_eq!(output.matches("[read] note").count(), 51);
+    assert_eq!(output.matches("read note").count(), 51);
+    assert!(output.contains("Qwen> review completed"), "{output}");
+    assert!(!output.contains("tool calls left"));
+}
+
+#[test]
+fn context_retry_does_not_replay_changes_or_dispatch_summary_calls() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("large"),
+        "λλλ".to_owned() + &"x".repeat(48000),
+    )
+    .unwrap();
+    let (requests, output) =
+        scripted_chat(dir.path(), b"save then inspect\nyes\n/quit\n", |n, req| {
+            let response = match n {
+                1 => tool_response(n, "tool_calls", "ls", r#"{"path":"."}"#),
+                2 => tool_response(
+                    n,
+                    "tool_calls",
+                    "write",
+                    r#"{"path":"saved","content":"once"}"#,
+                ),
+                3 => {
+                    assert!(req.contains("Saved successfully"));
+                    return Some((
+                        400,
+                        r#"{"error":{"type":"exceed_context_size_error","n_ctx":16384}}"#.into(),
+                    ));
+                }
+                4 => {
+                    assert!(!req.contains(r#""tools":"#));
+                    tool_response(
+                        n,
+                        "tool_calls",
+                        "write",
+                        r#"{"path":"fake","content":"bad"}"#,
+                    )
+                }
+                5 => {
+                    assert!(req.contains("save then inspect"));
+                    assert!(req.contains("Saved successfully"));
+                    assert!(!req.contains("fake"));
+                    tool_response(n, "tool_calls", "read", r#"{"path":"large"}"#)
+                }
+                6 => {
+                    assert!(!req.contains(r#""tools":"#));
+                    answer("Already saved")
+                }
+                7 => {
+                    assert!(req.contains("Already saved"));
+                    assert!(req.contains(r#""tool_call_id":"call5""#));
+                    assert!(req.contains("λλλ"));
+                    assert!(req.contains("truncated for context"));
+                    answer("finished")
+                }
+                _ => panic!("unexpected request {n}"),
+            };
+            Some((200, response))
+        });
+    assert_eq!(requests, 7, "{output}");
+    assert_eq!(output.matches("Type yes").count(), 1);
+    assert!(output.contains("Qwen> finished"), "{output}");
+    assert!(
+        output.contains("LAM> ls .\nSaved saved\nread large"),
+        "{output}"
+    );
+    assert!(!dir.path().join("fake").exists());
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join("saved")).unwrap(),
+        "once"
+    );
+}
