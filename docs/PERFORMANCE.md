@@ -1,5 +1,8 @@
 # Performance measurements
 
+The [next optimization phase](NEXT_OPTIMIZATIONS.md) covers persistent
+relation indexes, repeated-query measurements and acceptance criteria.
+
 See the [dispatch and profile experiments](DISPATCH_PROFILES.md) for the latest
 ordinary and profile-guided comparisons.
 
