@@ -110,7 +110,7 @@ The [local Qwen chat](docs/NETWORK.md#chat-with-local-qwen) can search
 project files, read line ranges, preview grouped edits and run tests.
 
 ```sh
-cargo run --features agent -- examples/network/chat.pl --execute
+cargo run --features agent -- examples/agent/main.pl --execute
 ```
 
 File reads are automatic. Type `yes` to save a previewed change or `run`

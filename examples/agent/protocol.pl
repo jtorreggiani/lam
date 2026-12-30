@@ -1,0 +1,17 @@
+% JSON fields and newest-first message and event lists shared by the agent.
+
+field(Key, [Key=Value|_], Value) :- !.
+field(Key, [_|Rest], Value) :- field(Key, Rest, Value).
+
+text_field(Key, Fields, Text) :-
+    field(Key, Fields, Value),
+    ( Value = string(Text) -> true ; atom(Value), Value \== [], Text = Value ).
+
+option(Key, Fields, Default, Value) :-
+    ( field(Key, Fields, Found) -> Value = Found ; Value = Default ).
+
+join([], Tail, Tail).
+join([X|Xs], Tail, [X|Rest]) :- join(Xs, Tail, Rest).
+
+chronological([], Messages, Messages).
+chronological([X|Xs], Acc, Messages) :- chronological(Xs, [X|Acc], Messages).

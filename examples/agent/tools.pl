@@ -1,0 +1,42 @@
+% Decode model calls, enforce the current mode and record results.
+
+:- ensure_loaded('protocol.pl').
+:- ensure_loaded('terminal.pl').
+:- ensure_loaded('workspace.pl').
+
+% Only fixed clauses dispatch tool calls. Enforce mode even for unadvertised
+% calls. Each result retains its original ID, including denials and errors.
+run_calls(_, [], History, History, Events, Events).
+run_calls(Mode, [json(Call)|Rest], History, Updated, Previous, Events) :-
+    text_field(id, Call, Id), field(function, Call, json(Fn)),
+    ( catch(invoke(Mode, Fn, Result, Event), E, (format(atom(Result), 'Error: ~w', [E]), Event = failed(Fn,Result)))
+    -> true ; Result = 'Error: invalid tool or arguments', Event = failed(Fn,Result) ),
+    ( Event = failed(_,_) -> terminal_text(Result, Safe), format('[tool failed] ~a~n', [Safe]), flush_output ; true ),
+    Tool = json([role=tool, tool_call_id=Id, content=string(Result)]),
+    Recorded = [record(Call, Event)|Previous],
+    ( Event == declined -> Updated = [Tool|History], Events = Recorded
+    ; run_calls(Mode, Rest, [Tool|History], Updated, Recorded, Events) ).
+
+invoke(Mode, Fn, Result) :- invoke(Mode, Fn, Result, _).
+arguments(Fn, Name, Args) :-
+    text_field(name, Fn, Name), field(arguments, Fn, Raw),
+    ( atom(Raw) -> json_decode(Raw, json(Args)) ; Raw = json(Args) ).
+
+invoke(Mode, Fn, Result, Effect) :-
+    arguments(Fn, Name, Args),
+    ( read_tool(Name) -> true ; Mode == code -> true ; throw(read_only_mode) ),
+    ( Name == bash -> shell_enabled, run_shell(Args, Result, Effect)
+    ; ( field(path, Args, _) -> text_field(path, Args, Path) ; Path = '.' ),
+      dispatch(Name, Path, Args, Result, Effect)
+    ).
+
+run_shell(Args, Result, Effect) :-
+    text_field(command, Args, Command), Command \== '',
+    option(timeout, Args, 30, Timeout), integer(Timeout), Timeout >= 1, Timeout =< 300,
+    quoted(Command, Display),
+    format('Bash (~d seconds, unrestricted user permissions)~n~a~n', [Timeout, Display]),
+    ( approve('Run this command and send output to the model? Type run: ', "run") ->
+        shell_capture(Command, Timeout, Status, Output),
+        format('[bash] ~w~n', [Status]),
+        format(atom(Result), 'Exit status: ~w~n~a', [Status, Output]), Effect = ran(Command, Status)
+    ; declined(Result), Effect = declined ).

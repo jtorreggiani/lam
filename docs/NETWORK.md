@@ -31,14 +31,14 @@ Hello from LAM!
 ## Chat with local Qwen
 
 On macOS or Linux, start llama.cpp with tool calling enabled and the model
-alias `Qwen4-35B-A3B-Q4_K_M` on port 9931. The [terminal chat](../examples/network/chat.pl)
+alias `Qwen4-35B-A3B-Q4_K_M` on port 9931. The [terminal chat](../examples/agent/main.pl)
 uses its launch directory as the workspace. **The chat can send file contents
 to the model automatically.** Choose a project you're comfortable sharing.
 
 Run the full tool set from the LAM repository with
 
 ```sh
-cargo run --features agent -- examples/network/chat.pl --execute
+cargo run --features agent -- examples/agent/main.pl --execute
 ```
 
 Use `--features network` in place of `--features agent` to leave Bash out of
@@ -49,7 +49,7 @@ and change directories before launching the chat.
 cargo build --features agent
 LAM_ROOT="$PWD"
 cd /path/to/your/project
-"$LAM_ROOT/target/debug/lamc" "$LAM_ROOT/examples/network/chat.pl" --execute
+"$LAM_ROOT/target/debug/lamc" "$LAM_ROOT/examples/agent/main.pl" --execute
 ```
 
 Enter one message per line. Try these requests in a project with Rust files.
@@ -71,6 +71,37 @@ Use `/tools` to see the available tools, `/readonly` to disable changes and
 commands, and `/code` to restore the tools compiled into the executable.
 The chat enforces read-only mode when dispatching each call. Use `/reset`
 to clear history without changing modes and `/quit` or Ctrl-D to exit.
+
+### Markdown replies
+
+In an interactive terminal, the chat formats Qwen’s headings, emphasis,
+lists, quotes, links, tables and code blocks. Wide tables switch to
+stacked fields on narrow screens. Link destinations remain visible.
+The renderer never opens links or loads images. The conversation retains
+the original Markdown. Tool previews, approvals and the `LAM>` report
+stay literal.
+
+To copy the Markdown source, start the chat with `NO_COLOR=1`. The chat
+also uses plain output when stdout is redirected or `TERM=dumb`.
+
+### Agent source files
+
+[main.pl](../examples/agent/main.pl) defines `main/0` and the interactive
+command loop. Each component uses `ensure_loaded/1` to load its dependencies
+relative to its own file. LAM loads each file once and shares predicate
+names across files. The launch directory remains the workspace.
+
+| File | Responsibility |
+| --- | --- |
+| [agent.pl](../examples/agent/agent.pl) | Run a turn, dispatch tool batches and detect repeated results. |
+| [model.pl](../examples/agent/model.pl) | Configure llama.cpp, discover the context window and exchange HTTP messages. |
+| [context.pl](../examples/agent/context.pl) | Build prompts, compact history and retry after context overflow. |
+| [capabilities.pl](../examples/agent/capabilities.pl) | Define the system prompt and tool schemas for each mode. |
+| [tools.pl](../examples/agent/tools.pl) | Enforce permissions, dispatch calls and run approved Bash commands. |
+| [workspace.pl](../examples/agent/workspace.pl) | Search, read, edit, write and move files. |
+| [terminal.pl](../examples/agent/terminal.pl) | Display replies, preview changes and collect approvals. |
+| [reports.pl](../examples/agent/reports.pl) | Build the action report from executed calls. |
+| [protocol.pl](../examples/agent/protocol.pl) | Read JSON fields and order messages and events. |
 
 ### Tools and approvals
 
@@ -130,7 +161,7 @@ A process that detaches can outlive the command. Output keeps the last
 ### Model waits and conversation history
 
 Requests go to `http://127.0.0.1:9931/v1/chat/completions`. Edit `model/1`
-and `endpoint/1` at the top of the program to change servers. There is no
+and `endpoint/1` in [model.pl](../examples/agent/model.pl) to change servers. There is no
 tool-call limit per turn. The chat displays the timeout before each request.
 `request_limits(60, 2048)` sets the timeout in seconds and the maximum
 generated tokens per request. Raise the timeout if loading the model
@@ -185,6 +216,7 @@ such as `open/4` retain their usual access.
 | `atom_replace_once(Text, Old, New, Result)` | Replace one unique, nonempty substring. |
 | `atom_replace_many(Text, Edits, Result)` | Apply a list of `replace(Old, New)` terms against the original text. |
 | `terminal_text(Text, Safe)` | Escape terminal control and directional formatting characters while keeping newlines and tabs. |
+| `terminal_markdown(Text, Rendered)` | Render Markdown with ANSI styles for interactive stdout. Fails for redirected output, a nonempty `NO_COLOR` or `TERM=dumb`. Requires the frontend `markdown` feature, included with networking. |
 | `shell_enabled/0` | Succeed when the executable supports Bash. |
 | `shell_capture(Command, Seconds, Status, Output)` | Run Bash with no confirmation at the predicate level. Status is an exit code, `signal(Number)` or `timeout`. Requires the frontend shell feature, included with `agent`. |
 
@@ -307,4 +339,5 @@ service. Run them with
 cargo test --locked -p lam-net
 cargo test --locked --features network --test test_json --test test_network --test test_chat_files
 cargo test --locked --features agent --test test_chat_files
+cargo test --locked -p lam-prolog --features markdown --lib text::markdown
 ```

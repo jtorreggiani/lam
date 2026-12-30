@@ -4,11 +4,16 @@ use crate::library::LibraryExt;
 use crate::machine::{error_handling::MachineError, term::Term};
 use crate::runtime::RuntimeExt;
 use crate::Machine;
+#[cfg(feature = "markdown")]
+mod markdown;
+
 type Result<T> = std::result::Result<T, MachineError>;
 pub(crate) fn supported(name: &str, arity: usize) -> bool {
     match name {
         "atom_length" | "atom_chars" | "atom_codes" | "number_chars" | "number_codes"
         | "char_code" | "terminal_text" => arity == 2,
+        #[cfg(feature = "markdown")]
+        "terminal_markdown" => arity == 2,
         "atom_concat" | "atom_replace_many" => arity == 3,
         "sub_atom" => arity == 5,
         "atom_replace_once" => arity == 4,
@@ -27,6 +32,17 @@ pub(crate) fn hidden_control(c: char) -> bool {
         || matches!(c,
         '\u{061c}' | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}'
         | '\u{2066}'..='\u{2069}' | '\u{feff}')
+}
+fn terminal_text(text: &str) -> String {
+    let mut output = String::with_capacity(text.len());
+    for c in text.chars() {
+        if hidden_control(c) && !matches!(c, '\n' | '\t') {
+            output.extend(c.escape_unicode());
+        } else {
+            output.push(c);
+        }
+    }
+    output
 }
 fn unique_position(source: &str, old: &str, value: &Term) -> Result<usize> {
     // rfind also catches overlapping matches.
@@ -246,14 +262,15 @@ impl TextExt for Machine {
                 self.alternatives(rows)
             }
             "terminal_text" => {
-                let mut output = String::new();
-                for c in atom(&values[0])?.chars() {
-                    if hidden_control(c) && !matches!(c, '\n' | '\t') {
-                        output.extend(c.escape_unicode());
-                    } else {
-                        output.push(c);
-                    }
-                }
+                let output = terminal_text(atom(&values[0])?);
+                self.unify(&args[1], &Term::str(output))
+            }
+            #[cfg(feature = "markdown")]
+            "terminal_markdown" => {
+                let source = atom(&values[0])?;
+                let Some(output) = markdown::for_stdout(source) else {
+                    return Err(MachineError::UnificationFailed(String::new()));
+                };
                 self.unify(&args[1], &Term::str(output))
             }
             "atom_replace_many" => {

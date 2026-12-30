@@ -45,6 +45,9 @@ jobs:
       - name: Chat tools with opt-in Bash (no model required)
         run: cargo test --locked --features agent --test test_chat_files
 
+      - name: Terminal Markdown rendering
+        run: cargo test --locked -p lam-prolog --features markdown --lib text::markdown
+
       - name: Heap execution and optimizer regressions (release)
         run: cargo test --release -p lam-core && cargo test --release --test test_heap_optimization
 

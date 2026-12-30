@@ -9,10 +9,13 @@ lam-ir = { path = "../../crates/lam-ir" }
 lam-compiler = { path = "../../crates/lam-compiler" }
 lam-net = { path = "../../crates/lam-net", optional = true }
 serde_json = { version = "1", features = ["preserve_order"], optional = true }
+pulldown-cmark = { version = "0.13", default-features = false, optional = true }
+unicode-width = { version = "0.2", optional = true }
 
 [features]
 json = ["dep:serde_json"]
-network = ["json", "dep:lam-net", "search"]
+network = ["json", "dep:lam-net", "search", "markdown"]
+markdown = ["dep:pulldown-cmark", "dep:unicode-width", "rustix/termios"]
 search = ["dep:regex", "dep:globset", "dep:ignore"]
 shell = ["rustix/process"]
 

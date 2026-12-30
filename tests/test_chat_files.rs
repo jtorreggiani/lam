@@ -1,5 +1,7 @@
 #![cfg(all(unix, feature = "network"))]
 //! Exercise the chat's actual dispatch predicates without requiring a model.
+#[path = "support/agent.rs"]
+mod agent;
 use std::{
     fs,
     io::Write,
@@ -11,14 +13,7 @@ use std::{
 fn run(root: &Path, body: &str, input: &str, compiled: bool) -> String {
     let cli = env!("CARGO_BIN_EXE_lamc");
     let source = root.parent().unwrap().join("probe.pl");
-    fs::write(
-        &source,
-        format!(
-            "{}\nprobe :- {body}.\n?- probe.\n",
-            include_str!("../examples/network/chat.pl")
-        ),
-    )
-    .unwrap();
+    agent::write_program(&source, &format!("probe :- {body}.\n?- probe."));
     let mut cmd = Command::new(cli);
     if compiled {
         let built = Command::new(cli).arg(&source).output().unwrap();
@@ -43,6 +38,27 @@ fn run(root: &Path, body: &str, input: &str, compiled: bool) -> String {
     let out = child.wait_with_output().unwrap();
     assert!(out.status.success() && out.stderr.is_empty(), "{out:?}");
     String::from_utf8(out.stdout).unwrap()
+}
+
+#[test]
+fn piped_replies_preserve_markdown_and_escape_terminal_controls() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().join("workspace");
+    fs::create_dir(&root).unwrap();
+    for compiled in [false, true] {
+        let output = run(
+            &root,
+            r#"atom_codes(Esc,[27]),atom_concat('## **hello** ',Esc,Message),
+               display_reply(reply(Message,'read *note*'))"#,
+            "",
+            compiled,
+        );
+        assert!(
+            output.contains("Qwen> ## **hello** \\u{1b}\nLAM> read *note*\n"),
+            "{output}"
+        );
+        assert!(!output.contains('\x1b'));
+    }
 }
 
 #[test]

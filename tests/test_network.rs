@@ -1,4 +1,6 @@
 #![cfg(feature = "network")]
+#[path = "support/agent.rs"]
+mod agent;
 mod support;
 use std::{
     io::{BufRead, BufReader},
@@ -132,11 +134,11 @@ fn scripted_chat(
     use std::net::TcpListener;
     let server = TcpListener::bind(("127.0.0.1", 0)).unwrap();
     let endpoint = format!("http://{}", server.local_addr().unwrap());
-    let program = dir.join("chat.pl");
-    let source = include_str!("../examples/network/chat.pl")
-        .replace("http://127.0.0.1:9931", &endpoint)
-        .replace("request_limits(60,", "request_limits(1,");
-    std::fs::write(&program, source).unwrap();
+    let program = dir.join("test_agent.pl");
+    agent::write_program(
+        &program,
+        &format!("endpoint('{endpoint}/v1/chat/completions').\nrequest_limits(1, 2048)."),
+    );
     let mut chat = Server(
         Command::new(env!("CARGO_BIN_EXE_lamc"))
             .current_dir(dir)
