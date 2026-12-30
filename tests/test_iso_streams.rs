@@ -1,3 +1,4 @@
+#![cfg(feature = "prolog")]
 //! Requirement-focused stream tests run both .pl and serialized .lam paths.
 mod support;
 use support::check;

@@ -3,6 +3,7 @@
 import argparse
 import ast
 import itertools
+import json
 import shutil
 import statistics
 import subprocess
@@ -16,6 +17,22 @@ ENGINES = {
     "LAM": [str(ROOT / "target/release/lamc"), "FILE", "--execute"],
     "SWI": ["swipl", "-q", "-f", "none", "-s", "FILE", "-g", "go,halt"],
     "Scryer": ["scryer-prolog", "-f", "FILE", "-g", "go,halt."],
+}
+
+# Portable classic programs, with repetitions per timed batch.
+CLASSICS = {
+    "quicksort": 100,
+    "boyer": 400,
+    "derive": 4000,
+    "unify": 500,
+    "tak": 10,
+    "zebra": 500,
+    "sendmore": 32,
+    "flatten": 64,
+    "sieve": 48,
+    "poly_10": 64,
+    "prover": 32,
+    "chat_parser": 16000,
 }
 
 
@@ -58,6 +75,10 @@ def workloads():
         goal = ",".join([f"count({count})"] * (30000 // count))
         yield (name, body, goal, 64, goal)
 
+    for name, repeats in CLASSICS.items():
+        yield (name, source(name), "bench_case(_)", repeats,
+               "bench_case(R),!,write(R),nl,bench_check")
+
 
 def execute(engine, path):
     cmd = [str(path) if arg == "FILE" else arg for arg in ENGINES[engine]]
@@ -74,6 +95,10 @@ def execute(engine, path):
 
 
 def validate(name, lines):
+    if name in CLASSICS:
+        # Each program checks its own answer in Prolog. Additionally compare
+        # the complete first result across engines before timing.
+        return len(lines) == 1 and bool(lines[0].strip())
     if name == "graph paths":
         return ([tuple(ast.literal_eval(line)) for line in lines]
                 == list(itertools.product(range(2), repeat=10)))
@@ -102,7 +127,14 @@ def measure(folder, engines, workload, runs):
     name, body, goal, repeats, check = workload
     common = body + f"work :- {goal},!.\n"
     # Both processes load the same batch code, even for large fact tables.
-    common += "batch :- " + "work," * repeats + "true.\n"
+    # Bound clause size for short tasks requiring thousands of repetitions.
+    if repeats > 512:
+        blocks, extra = divmod(repeats, 100)
+        common += "block100 :- " + "work," * 100 + "true.\n"
+        common += "batch :- " + "block100," * blocks + "work," * extra + "true.\n"
+    else:
+        common += "batch :- " + "work," * repeats + "true.\n"
+    first_result = None
     files = {}
     for engine in engines:
         for mode, driver in [("check", check), ("base", "true"), ("run", "batch")]:
@@ -113,6 +145,16 @@ def measure(folder, engines, workload, runs):
         _, lines = execute(engine, files[engine, "check"])
         if not validate(name, lines):
             raise SystemExit(f"Invalid result for {name} on {engine}: {lines[:2]}")
+        if name in CLASSICS:
+            # These terms contain only simple atoms, integers and structures.
+            result = "".join(lines[0].split())
+            if first_result is None:
+                first_result = result
+            elif result != first_result:
+                raise SystemExit(f"{name} result differs between {engines[0]} and {engine}")
+    if runs is None:
+        print(f"{name}: verified on {' and '.join(engines)}", flush=True)
+        return
     samples = {engine: [] for engine in engines}
     for i in range(runs + 1):
         for engine in (engines if i % 2 == 0 else reversed(engines)):
@@ -138,21 +180,55 @@ def measure(folder, engines, workload, runs):
                  if 'LAM' in medians and 'SWI' in medians else "—")
         row += f"{ratio:>11}"
     print(row, flush=True)
+    return {"name": name, "repeats": repeats, "samples": samples, "medians": medians}
+
+
+def failures(result):
+    """Use unrounded batch times. Missing or unstable comparisons cannot pass."""
+    medians = result["medians"]
+    samples = result["samples"]
+    if not all(key in medians for key in ("LAM", "Baseline", "SWI")):
+        return ["missing or noisy timing"]
+    problems = []
+    for key, limit in (("SWI", 0.8), ("Baseline", 1.05)):
+        ratio = medians["LAM"] / medians[key]
+        pairs = list(zip(samples["LAM"], samples[key]))
+        hits = sum(0 < a <= limit * b for a, b in pairs)
+        if ratio > limit or hits * 2 <= len(pairs):
+            problems.append(f"LAM/{key} {ratio:.3f}, {hits}/{len(pairs)} within {limit:.2f}")
+    return problems
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("runs", type=int, nargs="?", default=5)
+    parser.add_argument("--suite", choices=("all", "core", "classics"), default="all")
     parser.add_argument("--filter", default="", help="workload name substring")
     parser.add_argument("--no-scryer", action="store_true")
+    parser.add_argument("--verify-engines", action="store_true",
+                        help="run only the correctness checks on LAM and available Prolog implementations")
     parser.add_argument("--baseline", type=Path, help="also compare a previous lamc executable")
+    parser.add_argument("--json", type=Path, help="save startup-adjusted batch times in milliseconds")
+    parser.add_argument("--gate", action="store_true", help="require the full performance targets")
+    parser.add_argument("--candidate", type=Path, help="use an existing lamc instead of building one")
     args = parser.parse_args()
-    cases = [w for w in workloads() if args.filter.lower() in w[0].lower()]
+    if args.candidate:
+        args.candidate = args.candidate.resolve()
+        if not args.candidate.is_file():
+            parser.error("candidate executable does not exist")
+    cases = [w for w in workloads()
+             if args.filter.lower() in w[0].lower()
+             and (args.suite == "all" or (w[0] in CLASSICS) == (args.suite == "classics"))]
     if args.runs < 1 or not cases:
         parser.error("provide a positive sample count and a matching workload filter")
-    subprocess.run(["cargo", "build", "--quiet", "--release"], cwd=ROOT, check=True)
+    if not args.candidate:
+        subprocess.run(["cargo", "build", "--quiet", "--release"], cwd=ROOT, check=True)
     engines = ["LAM"]
+    if args.candidate:
+        ENGINES["LAM"][0] = str(args.candidate)
     if args.baseline:
+        if not args.baseline.is_file() or args.baseline.samefile(ENGINES["LAM"][0]):
+            parser.error("choose a separate saved baseline executable")
         ENGINES["Baseline"] = [str(args.baseline.resolve()), "FILE", "--execute"]
         engines.append("Baseline")
     for engine in ("SWI", "Scryer"):
@@ -162,12 +238,28 @@ def main():
             engines.append(engine)
         else:
             print(f"Skipping {engine}, executable missing from PATH")
+    if args.gate and (args.verify_engines or args.suite != "all" or args.filter
+                      or args.runs < 7 or not args.baseline or "SWI" not in engines):
+        parser.error("--gate requires the full suite, SWI, --baseline and at least 7 pairs")
+    if args.verify_engines and args.json:
+        parser.error("--json requires timings")
+    if args.verify_engines:
+        with tempfile.TemporaryDirectory() as tmp:
+            for workload in cases:
+                measure(Path(tmp), engines, workload, None)
+        return
     print(f"Median ± MAD in ms over {args.runs} paired samples, startup subtracted")
     print(f"{'workload':<22}" + "".join(f"{e:>19}" for e in engines)
           + ("    LAM/SWI" if "SWI" in engines else ""))
     with tempfile.TemporaryDirectory() as tmp:
-        for workload in cases:
-            measure(Path(tmp), engines, workload, args.runs)
+        results = [measure(Path(tmp), engines, workload, args.runs) for workload in cases]
+    if args.json:
+        args.json.write_text(json.dumps(results, indent=2) + "\n", encoding="utf8")
+    if args.gate:
+        misses = [f"{r['name']}  {p}" for r in results for p in failures(r)]
+        if misses:
+            raise SystemExit("Performance targets missed\n" + "\n".join(misses))
+        print("Performance targets met on the full suite")
 
 
 if __name__ == "__main__":

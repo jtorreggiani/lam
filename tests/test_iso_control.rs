@@ -1,6 +1,7 @@
+#![cfg(feature = "prolog")]
 //! Control scope regressions for the next ISO-core milestone.
 use lam::machine::{
-    core::Machine, error_handling::MachineError, heap::HeapMachine, instruction::Instruction,
+    core::Machine, error_handling::MachineError, instruction::Instruction,
     instruction_parser::parse_instructions,
 };
 use lam::prolog::compiler::compile_prolog;
@@ -109,7 +110,7 @@ fn cut_does_not_prune_earlier_calls_at_the_same_depth() {
     let source = "a(1). a(2). p :- !. main :- a(X), p, write(X), nl, fail.";
     let (code, _) = compile_prolog(source).unwrap();
     assert!(
-        HeapMachine::try_new(&code).is_some(),
+        lam::machine::Program::load(code.clone()).is_lowered(),
         "exercise heap as well as reference"
     );
     check(source, "1\n2\nfalse.\n", false);

@@ -1,0 +1,27 @@
+ASSERT_CLAUSE "choose/1", 12
+CLAUSE_INFO 12, "choose"("bad"), "true"
+ASSERT_CLAUSE "choose/1", 14
+CLAUSE_INFO 14, "choose"("good"), "true"
+ASSERT_CLAUSE "link/3", 16
+CLAUSE_INFO 16, "link"("."(V0, V1), "."(V0, V2), V3), "capture"("."(V2, V1), V3)
+ASSERT_CLAUSE "capture/2", 18
+CLAUSE_INFO 18, "capture"("."(V0, V1), "pair"(V0, V1)), "true"
+ASSERT_CLAUSE "main/0", 20
+CLAUSE_INFO 20, "main", ","("choose"(V0), ","("link"(V1, V2, V3), ","("="(V1, "."(V0, "left")), ","("="(V2, "."("good", "right")), "="(V3, "pair"("right", "left"))))))
+CALL      "main/0"
+HALT
+CLAUSE_HEAD 0, "bad"
+PROCEED
+CLAUSE_HEAD 0, "good"
+PROCEED
+CLAUSE_HEAD 4, "."(V0, V1), "."(V0, V2), V3
+TAIL_CALL_ARGS "capture/2", "."(V2, V1), V3
+CLAUSE_HEAD 2, "."(V0, V1), "pair"(V0, V1)
+PROCEED
+CLAUSE_HEAD 4
+CALL_ARGS "choose/1", V0
+CALL_ARGS "link/3", V1, V2, V3
+CALL_ARGS "=", V1, "."(V0, "left")
+CALL_ARGS "=", V2, "."("good", "right")
+CALL_ARGS "=", V3, "pair"("right", "left")
+PROCEED

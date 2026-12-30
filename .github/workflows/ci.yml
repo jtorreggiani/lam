@@ -32,12 +32,15 @@ jobs:
       - name: Build
         run: cargo build --verbose
 
+      - name: LAM without the Prolog frontend
+        run: cargo test --no-default-features
+
       # 4. Run tests.
       - name: Run tests
-        run: cargo test --verbose
+        run: cargo test --workspace --verbose
 
       - name: Heap execution and optimizer regressions (release)
-        run: cargo test --release --lib --test test_heap_optimization
+        run: cargo test --release -p lam-core && cargo test --release --test test_heap_optimization
 
       # Release builds must preserve the same Prolog and numeric semantics.
       - name: ISO and numeric regressions (release)

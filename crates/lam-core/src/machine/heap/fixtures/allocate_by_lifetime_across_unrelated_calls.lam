@@ -1,0 +1,12 @@
+ASSERT_CLAUSE "check/2", 5
+CLAUSE_INFO 5, "check"(V0, V1), ","("is"(V2, "*"(V0, 2)), ","("ok"(V2), ","("is"(V3, "-"(V1, 3)), "ok"(V3))))
+ASSERT_CLAUSE "ok/1", 10
+CLAUSE_INFO 10, "ok"(V1), "true"
+HALT
+CLAUSE_HEAD 4, V0, V1
+IS_TERM   V2, "*"(V0, 2)
+CALL_ARGS "ok/1", V2
+IS_TERM   V3, "-"(V1, 3)
+TAIL_CALL_ARGS "ok/1", V3
+CLAUSE_HEAD 1, V0
+PROCEED

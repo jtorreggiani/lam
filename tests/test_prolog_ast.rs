@@ -1,3 +1,4 @@
+#![cfg(feature = "prolog")]
 #[cfg(test)]
 mod tests {
     use lam::prolog::ast::{Clause, Query, Term};

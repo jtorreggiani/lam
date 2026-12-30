@@ -1,0 +1,29 @@
+ASSERT_CLAUSE "make/4", 12
+CLAUSE_INFO 12, "make"("pair"(V0, V0), "wrap"(V1), "."(V1, V2), V2), "true"
+ASSERT_CLAUSE "choose/1", 14
+CLAUSE_INFO 14, "choose"("bad"), "true"
+ASSERT_CLAUSE "choose/1", 16
+CLAUSE_INFO 16, "choose"("good"), "true"
+ASSERT_CLAUSE "check/4", 18
+CLAUSE_INFO 18, "check"(V0, V1, V2, V3), ","("choose"(V4), ","("="(V0, "pair"("a", "a")), ","("="(V1, "wrap"("b")), ","("="(V2, "."("b", "."("c", "[]"))), ","("="(V3, "."("c", "[]")), "="(V4, "good"))))))
+ASSERT_CLAUSE "main/0", 26
+CLAUSE_INFO 26, "main", ","("make"(V0, V1, V2, V3), "check"(V0, V1, V2, V3))
+CALL      "main/0"
+HALT
+CLAUSE_HEAD 3, "pair"(V0, V0), "wrap"(V1), "."(V1, V2), V2
+PROCEED
+CLAUSE_HEAD 0, "bad"
+PROCEED
+CLAUSE_HEAD 0, "good"
+PROCEED
+CLAUSE_HEAD 5, V0, V1, V2, V3
+CALL_ARGS "choose/1", V4
+CALL_ARGS "=", V0, "pair"("a", "a")
+CALL_ARGS "=", V1, "wrap"("b")
+CALL_ARGS "=", V2, "."("b", "."("c", "[]"))
+CALL_ARGS "=", V3, "."("c", "[]")
+CALL_ARGS "=", V4, "good"
+PROCEED
+CLAUSE_HEAD 4
+CALL_ARGS "make/4", V0, V1, V2, V3
+TAIL_CALL_ARGS "check/4", V0, V1, V2, V3

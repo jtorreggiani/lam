@@ -1,8 +1,8 @@
+#![cfg(feature = "prolog")]
 //! First conformance milestone. These tests are deliberately NOT a claim of
 //! complete ISO/IEC 13211-1 conformance; see docs/ISO_CONFORMANCE.md.
 use lam::machine::{
     core::Machine,
-    heap::HeapMachine,
     numeric::{Float, Number},
 };
 use lam::prolog::compiler::compile_prolog;
@@ -130,11 +130,10 @@ fn comments_and_empty_programs() {
 #[test]
 fn float_loading_falls_back_before_execution() {
     let (code, _) = compile_prolog("main :- X is 1 / 2, X = 0.5.").unwrap();
-    assert!(HeapMachine::try_new(&code).is_none());
+    assert!(!lam::machine::Program::load(code.clone()).is_lowered());
     Machine::new(3, code).run().unwrap();
     let (code, _) = compile_prolog("main :- X is 8 // 2, X = 4.").unwrap();
-    HeapMachine::try_new(&code)
-        .expect("integer fast path remains available")
+    lowering::lowered(&code)
         .run()
         .unwrap();
 }
@@ -186,3 +185,6 @@ fn mixed_arithmetic_matches_small_exact_rationals() {
 fn bound_float_expressions_and_min_max_preserve_types() {
     succeeds("main :- E = 1 / 2, X is E + 1, X = 1.5, A is min(2,3.0), A = 2, B is max(2,3.0), B = 3.0, C is min(2.0,2), C = 2.0.");
 }
+
+#[path = "support/lowering.rs"]
+mod lowering;

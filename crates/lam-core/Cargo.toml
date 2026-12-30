@@ -1,0 +1,13 @@
+[package]
+name = "lam-core"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+log = "0.4"
+thiserror = "1.0"
+rustc-hash = "2.1.3"
+
+[[bench]]
+name = "primitives"
+harness = false

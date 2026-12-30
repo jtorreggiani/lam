@@ -1,0 +1,92 @@
+#!/usr/bin/env python3
+"""Compare two LAM builds on checked source loading and answer collection."""
+import argparse
+from pathlib import Path
+import runpy
+import signal
+from statistics import median
+import subprocess
+import tempfile
+
+ROOT = Path(__file__).resolve().parent.parent
+REFERENCE = runpy.run_path(str(ROOT / "bin" / "benchmark-reference"))
+
+
+def cases():
+    for count in (20_000, 100_000):
+        for name, body in REFERENCE["cases"](count):
+            if name in ("compile", "knowledge"):
+                yield name, count, body + "main :- bench_check,write(ok),nl.\n"
+            if name == "knowledge":
+                break
+
+    count = 12_000
+    rows = "".join(
+        f"part(k{i % 83},pair({i},[a,b]),v{i % 13}).\n" for i in range(count)
+    )
+    last = count - 1
+    yield "nested", count, rows + (
+        f"main :- part(k{last % 83},pair(I,[a,b]),T),I={last},"
+        f"T=v{last % 13},write(ok),nl.\n"
+    )
+    expected = ",".join(str(i) for i in range(0, count, 83))
+    yield "collect", count, rows + (
+        f"main :- findall(X,part(k0,pair(X,_),_),L),L=[{expected}],write(ok),nl.\n"
+    )
+    # Hold out a grouped search with duplicate elimination and a different
+    # key distribution. Verify every group, including order and contents.
+    count = 1_200
+    pairs = [(i % 7, i % 11) for i in range(count)]
+    facts = "".join(f"signal({k},{v}).\n" for k, v in pairs)
+    groups = []
+    for key in sorted(set(k for k, _ in pairs)):
+        values = sorted(set(v for k, v in pairs if k == key))
+        groups.append(f"row({key},{values})")
+    yield "groups", count, facts + (
+        "main :- findall(row(K,L),setof(V,signal(K,V),L),Rows),"
+        f"Rows=[{','.join(groups)}],write(ok),nl.\n"
+    )
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--baseline", type=Path, required=True)
+    parser.add_argument("samples", type=int, default=7, nargs="?")
+    parser.add_argument("--candidate", type=Path, help="use an existing lamc instead of building one")
+    args = parser.parse_args()
+    if args.candidate:
+        args.candidate = args.candidate.resolve()
+        if not args.candidate.is_file():
+            parser.error("candidate executable does not exist")
+        REFERENCE["LAM"] = args.candidate
+    baseline = args.baseline.resolve()
+    if args.samples < 1 or not baseline.is_file() or baseline == REFERENCE["LAM"].resolve():
+        parser.error("provide a separate baseline executable and a positive sample count")
+    signal.signal(signal.SIGALRM, REFERENCE["timeout"])
+    if not args.candidate:
+        subprocess.run(["cargo", "build", "--release", "--bin", "lamc"], cwd=ROOT, check=True)
+    print(f"{args.samples} pairs after warmup. Median wall time, MAD and peak child RSS")
+    with tempfile.TemporaryDirectory() as temp:
+        path = Path(temp) / "case.pl"
+        for name, count, source in cases():
+            path.write_text(source, encoding="utf-8")
+            option, expected = ("--check", b"") if name == "compile" else ("-x", b"ok\n")
+            order = [("saved", baseline), ("current", REFERENCE["LAM"])]
+            data = {key: [] for key, _ in order}
+            for i in range(args.samples + 1):
+                for key, binary in order:
+                    command = [str(binary), str(path), option]
+                    result = REFERENCE["sample"]([command], temp, expected)
+                    if i:
+                        data[key].append(result)
+                order.reverse()
+            for version, samples in data.items():
+                times, peaks = zip(*samples)
+                mid = median(times)
+                mad = median(abs(t - mid) for t in times)
+                print(f"{name:11} {count:7} {version:8} {mid:8.2f} ms "
+                      f"{mad:6.2f} MAD {median(peaks):8.2f} MiB", flush=True)
+
+
+if __name__ == "__main__":
+    main()

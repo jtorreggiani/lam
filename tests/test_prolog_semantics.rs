@@ -1,3 +1,4 @@
+#![cfg(feature = "prolog")]
 //! End-to-end tests for the Prolog compiler's logic-programming semantics:
 //! head unification, backtracking across clauses in source order, rule
 //! chaining, cut, fail/true, and arity-separated predicates.

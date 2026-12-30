@@ -1,0 +1,147 @@
+#!/usr/bin/env python3
+"""Checked, end-to-end process measurements for the LAM Prolog implementation."""
+import argparse
+from contextlib import ExitStack
+import os
+from pathlib import Path
+import shutil
+import signal
+from statistics import median
+import subprocess
+import sys
+import tempfile
+import time
+
+ROOT = Path(__file__).resolve().parent.parent
+LAM = ROOT / "target/release/lamc"
+PROGRAMS = ROOT / "benches/reference"
+
+
+def timeout(*_):
+    raise TimeoutError("sample exceeded 120 seconds")
+
+
+def sample(commands, directory, expected, parallel=False):
+    # wait4 reports the peak for this particular child, unlike RUSAGE_CHILDREN.
+    children = []
+    peaks = []
+
+    def collect(child):
+        _, status, usage = os.wait4(child.pid, 0)
+        child.returncode = os.waitstatus_to_exitcode(status)
+        peaks.append(usage.ru_maxrss)
+
+    with ExitStack() as files:
+        outputs = [files.enter_context(tempfile.TemporaryFile()) for _ in commands]
+        err = files.enter_context(tempfile.TemporaryFile())
+        signal.alarm(120)
+        try:
+            start = time.perf_counter()
+            for command, out in zip(commands, outputs):
+                child = subprocess.Popen(command, cwd=directory, stdout=out, stderr=err)
+                children.append(child)
+                if not parallel:
+                    collect(child)
+            if parallel:
+                for child in children:
+                    collect(child)
+            elapsed = time.perf_counter() - start
+        finally:
+            signal.alarm(0)
+            for child in children:
+                if child.returncode is None:
+                    child.kill()
+                    child.wait()
+        err.seek(0)
+        errors = err.read()
+        for child, out in zip(children, outputs):
+            out.seek(0)
+            result = out.read()
+            if errors or result != expected or child.returncode:
+                raise RuntimeError(f"{child.args}: {result!r} {errors!r}")
+    return elapsed * 1000, max(peaks) / (1048576 if sys.platform == "darwin" else 1024)
+
+
+def cases(size):
+    yield "startup", "bench_check.\n"
+    facts = "".join(f"record({i},{i*37%997}).\n" for i in range(size))
+    knowledge = facts + f"size({size}).\n" + (PROGRAMS / "knowledge.pl").read_text()
+    yield "compile", knowledge
+    yield "knowledge", knowledge
+    for name in ("database", "meta", "text", "domains", "closure", "pressure"):
+        path = str(PROGRAMS / f"{name}.pl").replace("'", "''")
+        body = f":- include('{path}').\n"
+        yield name, body
+        if name == "pressure":
+            yield "serial-2", body
+            yield "parallel-2", body
+
+
+def measure(name, body, directory, args):
+    source = directory / "case.pl"
+    source.write_text(body + "main :- bench_check,write(ok),nl.\n", encoding="utf8")
+    expected = b"ok\n"
+    lam = [str(args.candidate or LAM), str(source)]
+    if name == "compile":
+        engines = {"frontend": lam + ["--check"]}
+        expected = b""
+    else:
+        engines = {"LAM": lam + ["-x"]}
+        if name == "pressure":
+            debug = subprocess.run(engines["LAM"], cwd=directory, capture_output=True, timeout=120,
+                                   env=dict(os.environ, LAM_GC_DEBUG="1"), check=True)
+            lines = debug.stderr.splitlines()
+            if (debug.stdout != expected or len(lines) < 2
+                    or not all(line.startswith(b"gc:") for line in lines)
+                    or not any(b"cps=1 " in line for line in lines)):
+                raise RuntimeError(f"expected repeated GC with live choice point: {debug}")
+            print(f"{name:12} LAM         {len(lines)} collections during preflight")
+        if not args.no_swi:
+            engines["SWI"] = ["swipl", "-q", "-f", "none", "-s", str(source), "-g", "main,halt"]
+    results = {engine: [] for engine in engines}
+    count = 2 if name in ("serial-2", "parallel-2") else 1
+    order = list(engines)
+    for _ in range(args.samples):
+        for engine in order:
+            results[engine].append(sample([engines[engine]] * count, directory, expected,
+                                          parallel=name == "parallel-2"))
+        order = order[1:] + order[:1]
+    for engine, samples in results.items():
+        times, peaks = zip(*samples)
+        mid = median(times)
+        mad = median(abs(t-mid) for t in times)
+        print(f"{name:12} {engine:10} {mid:9.2f} ms   {mad:7.2f} MAD   {median(peaks):7.2f} MiB",
+              flush=True)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("samples", type=int, nargs="?", default=5)
+    parser.add_argument("--facts", type=int, default=20000)
+    parser.add_argument("--no-swi", action="store_true")
+    parser.add_argument("--candidate", type=Path, help="use an existing lamc instead of building one")
+    args = parser.parse_args()
+    if args.candidate:
+        args.candidate = args.candidate.resolve()
+        if not args.candidate.is_file():
+            parser.error("candidate executable does not exist")
+    if args.samples < 1 or args.facts < 1:
+        parser.error("samples and facts must be positive")
+    if sys.platform not in ("darwin", "linux"):
+        parser.error("peak RSS measurement requires macOS or Linux")
+    if not args.no_swi and not shutil.which("swipl"):
+        print("SWI unavailable, skipping")
+        args.no_swi = True
+    signal.signal(signal.SIGALRM, timeout)
+    if not args.candidate:
+        subprocess.run(["cargo", "build", "--release", "--bin", "lamc"], cwd=ROOT, check=True)
+    print(f"{args.samples} samples, {args.facts} facts. Median wall time, MAD and peak child RSS")
+    with tempfile.TemporaryDirectory() as tmp:
+        directory = Path(tmp)
+        (directory / "input.txt").write_text("aλé\n" * 1024, encoding="utf8")
+        for name, body in cases(args.facts):
+            measure(name, body, directory, args)
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,9 @@
+[package]
+name = "lam-prolog"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+lam-core = { path = "../../crates/lam-core" }
+lam-ir = { path = "../../crates/lam-ir" }
+lam-compiler = { path = "../../crates/lam-compiler" }

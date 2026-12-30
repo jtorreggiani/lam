@@ -37,9 +37,9 @@ LAM aims to be a high-performance abstract machine written in Rust that serves a
 
 ## Introduction
 
-The **Logic Abstract Machine (LAM)** aims to be comprehensive execution engine for logic programming languages. At its heart, LAM supports:
+The **Logic Abstract Machine (LAM)** executes instructions for logic programming languages. The bundled frontends are Prolog and positive Datalog. LAM supports:
 
-- **Automated Reasoning:** Unification using a union–find algorithm with trailing for backtracking, ensuring efficient variable binding and rollback.
+- **Automated Reasoning:** Iterative term unification with trailing for backtracking, ensuring efficient variable binding and rollback.
 - **Arithmetic Evaluation:** A robust parser and evaluator for arithmetic expressions with proper operator precedence.
 - **Lambda Calculus:** First-class support for lambda abstraction, beta reduction, and capture–avoiding substitution, paving the way for higher–order reasoning.
 - **Dynamic Clause Management:** Runtime assertion and retraction of clauses with indexing for fast clause lookup.
@@ -51,7 +51,7 @@ LAM right now is a research tool but seeks to become a foundation for developing
 ## Key Features
 
 - **Efficient Unification & Backtracking:**  
-  Both engines trail reversible bindings. The tagged heap also reclaims younger cells when backtracking.
+  LAM trails reversible bindings. The tagged heap also reclaims younger cells when backtracking.
   
 - **Advanced Arithmetic Evaluation:**  
   Parses and evaluates complex arithmetic expressions (supporting `+`, `-`, `*`, `/`, and parentheses) with guaranteed correct precedence.
@@ -83,11 +83,11 @@ At its core, LAM is a register-based abstract machine that maintains:
 
 ### Unification & Backtracking
 
-LAM’s unification engine is built upon a union–find structure enhanced with:
-  
-- **Path Compression:** Minimizes lookup times during repeated unifications.
-- **Trailing Mechanism:** Records state changes to support efficient rollback during backtracking.
-- **Choice Point Management:** Enables robust backtracking when unification fails, ensuring automated reasoning even in complex logic scenarios.
+A shared iterative [unifier](crates/lam-core/src/machine/unification.rs) dereferences
+variables, records bindings and compares compound arguments using a worklist.
+The backing store supplies term access and binding operations. On failure the
+driver retries the latest choice point, restoring the saved execution state
+and unwinding trailed bindings.
 
 ### Arithmetic & Lambda Calculus
 
@@ -109,7 +109,7 @@ Control support includes conjunction, disjunction, if-then-else, negation,
 repeat, variable goals, and `call/1-8`. `catch/3` and `throw/1` support binding
 rollback and recovery. Meta-call type/instantiation errors are catchable;
 legacy arithmetic and other VM errors still need ISO exception conversion.
-These control and meta-call instructions currently use the reference engine.
+The Prolog host supplies closure invocation and exception recovery.
 
 Term arithmetic distinguishes checked signed 61-bit integers from finite
 IEEE-754 binary64 floats. Integers range from `-1152921504606846976` to
@@ -122,10 +122,8 @@ IEEE-754 binary64 floats. Integers range from `-1152921504606846976` to
 - Numeric comparisons allow mixed types without losing large-integer precision.
   Unification preserves types: `1 =:= 1.0` succeeds, but `1 = 1.0` fails.
 - Integer overflow, float overflow/invalid values, zero divisors, and
-  unbound arithmetic operands are hard errors. Full ISO exception terms and
-  `catch/3` remain to be implemented.
-- Float and unsupported heap operations select the reference engine before
-  execution. The tagged heap remains available for supported integer code.
+  unbound arithmetic operands raise errors.
+- Programs with floats currently retain general LAM instructions.
 - The low-level register `ArithmeticIs` instruction retains its integer-only
   `/` operation. The Prolog compiler uses typed term arithmetic instead.
 
@@ -139,7 +137,7 @@ are not implemented. A runnable example is [iso_numeric.pl](examples/iso_numeric
   Clauses can be dynamically added or removed at runtime. This feature enables flexible knowledge bases that can evolve during execution.
   
 - **Clause Indexing:**  
-  The reference engine handles dynamic updates. The tagged heap builds indexes for static clauses at load time.
+  General instructions support dynamic updates. The tagged heap builds indexes for static clauses at load time.
 
 ---
 
@@ -180,6 +178,19 @@ To compile and execute a Prolog file directly:
 
 ```bash
 cargo run -- examples/factorial.pl --execute
+cargo run -- examples/factorial.pl --check
+```
+
+Use `--check` to compile without executing or writing a sibling `.lam` file.
+Both Prolog source and serialized LAM programs use `Program::load` and
+`Program::run`. There is no engine selection flag.
+
+To build and test the machine independently of Prolog, run
+
+```sh
+cargo build --no-default-features
+cargo run --no-default-features -- examples/hello_world.lam
+cargo test --no-default-features
 ```
 
 To execute a file of LAM instructions:
@@ -199,14 +210,24 @@ Optimize common machine operations. Benchmark recognition, algorithm substitutio
 and skipping observable work invalidate a result.
 
 ```bash
-./bin/benchmark                      # 5 samples per workload
+./bin/benchmark                      # all 24 workloads, 5 samples each
+./bin/benchmark --verify-engines     # check LAM and available Prolog implementations
+./bin/benchmark-reference            # process time and peak RSS, including dynamic updates
+./bin/benchmark --suite core         # original 12 workloads
+./bin/benchmark --suite classics     # 12 portable classic programs
+./bin/benchmark --filter quicksort   # one program
 ./bin/benchmark 9 --filter queens    # only the N-Queens workloads
 ./bin/benchmark --no-scryer          # compare with SWI-Prolog only
 ./bin/benchmark --baseline /path/to/previous/lamc
 cargo bench --bench machine_bench    # Criterion, in-process Rust timings
 ```
 
-The Python 3 harness builds LAM in release mode and includes SWI-Prolog
+For [profile-guided builds and performance checks](docs/PERFORMANCE.md#profile-guided-builds),
+use `./bin/build-profiled` and pass its output path to `--candidate`. The
+training inputs live under `scripts/profile`. Keep all evaluation workloads
+out of the training set.
+
+By default the Python 3 harness builds LAM in release mode and includes SWI-Prolog
 and Scryer when `swipl` and `scryer-prolog` are on PATH. Each process
 loads the same workload and batch predicates. One process executes the
 batch and the other runs a trivial goal. The harness alternates their order,
@@ -231,32 +252,135 @@ The join queries the same relation in opposite directions and checks the
 and checks that reflecting twice recovers the original. The harness also
 checks the exact result of one reflection on a small tree.
 
+The [classic programs](docs/PERFORMANCE.md#portable-classics) cover sorting,
+term rewriting, symbolic algebra, unification, search, proof construction
+and parsing. Each runs a Prolog correctness check before timing. The harness
+also compares the complete first result across participating engines.
+Run `cargo test --test test_classic_benchmarks` to check the 12 programs
+with general instructions and tagged lowering without collecting timings.
+
+The [reference suite](docs/PERFORMANCE.md#reference-suite) covers larger
+fact tables, dynamic updates, meta-calls, text streams, allocation pressure,
+finite domains, cyclic closure and independent worker processes. Run
+`cargo test --test test_reference --test test_iso_database` for focused tests.
+
 These small programs measure specific execution paths. They do not predict
 performance on arbitrary Prolog programs.
 
+### Datalog
+
+```sh
+cargo run -- examples/reachability.dl
+cargo run --no-default-features --features datalog -- examples/reachability.dl --check
+```
+
+The default build includes both languages. The second command checks syntax
+and rule safety with Prolog disabled. A bare build accepts serialized LAM.
+
+```prolog
+edge(a,b). edge(b,c).
+path(X,Y) :- edge(X,Y).
+path(X,Z) :- path(X,Y), edge(Y,Z).
+?- path(a,Y).
+```
+
+The query prints `Y = b.` and `Y = c.` once each. Facts must be ground.
+Use lowercase identifiers for atoms, signed integers, uppercase variables
+and a fresh `_` for each anonymous position. Every head variable must occur
+in the body. This subset excludes function terms, negation and deletion.
+
+`lam::datalog::Database::parse` accepts facts, rules and queries.
+`evaluate` computes the least fixed point and returns sorted distinct output
+lines per query. Use `insert` for additional ground facts and `saturate` before
+reading `rows("path/2")`. Each round joins changes against a frozen snapshot.
+The runtime schedules rules by changed input position. For a combination
+with several new rows, the first such position owns the combination.
+Earlier inputs range over old rows and later inputs range over all rows.
+A failed round leaves its changes pending. The planner can use a unique
+bound column to prove at most one match within the current snapshot.
+Repeated output variables share a projection register. The frontend
+currently rebuilds the LAM fact image for each join. Prolog
+keeps ordered alternatives, including duplicate answers.
+
+### Embedding and optional services
+
+Use `lam_core::machine::Program::<()>::load(code).answers(width)` to iterate
+ground scalar projections from consecutive output registers starting at zero.
+Each request resumes the same query. A prior successful `run()` consumes the first solution. See [the cursor tests](crates/lam-core/tests/continuation.rs).
+The independent `lam-runtime` crate provides round-robin iteration between
+answers and [incremental positive tables](crates/lam-runtime/src/tables.rs).
+Use `propagate` for a one-time consistency check or
+[`FiniteDomains`](crates/lam-runtime/src/domains.rs) for reversible integer
+search. Each successful `assign` creates a branch. `undo` restores domain
+order and singleton bindings together. A rejected assignment leaves the
+current branch unchanged. See [runtime examples](crates/lam-runtime/tests/services.rs).
+The solver owns its binding store. Automatic Prolog choice-point hooks,
+attributed variables and general SLG tabling remain open work.
+
 ### Execution engine
 
-The [heap engine](src/machine/heap.rs) uses tagged 64-bit cells, a binding
+The [program loader](crates/lam-core/src/machine/program.rs) takes LAM instructions from
+either frontend. The [driver](crates/lam-core/src/machine/driver.rs) handles progress,
+failure and retry. The [host interface](crates/lam-core/src/machine/host.rs) lets a language
+supply services. [Prolog](languages/prolog/src/host.rs) owns streams, flags, operators,
+clause metadata and meta-call templates. Embedders can use `Vm<()>` for bare
+instructions or implement `Host` for their own services.
+
+Both frontends pass a replayable instruction source to `Program::load` for
+immediate execution. The same assembler can produce a complete instruction
+vector and address catalog for serialization. The machine consumes static
+registrations before lowering, then translates the remaining clauses in
+order. It retains the entry templates only while determining the initial
+activation size. Source files are still read into memory.
+
+Each program owns one [machine state](crates/lam-core/src/machine/core.rs)
+parameterized by its host and storage. The loader fixes the representation
+before execution. Eligible instructions use tagged cells. General instructions
+use boxed terms and support host callbacks. Both share the state definition,
+execution loop, general unification, cut validation and answer cursor.
+Frame formats, indexing, head matching and rollback still depend on storage.
+A failure never causes a program to restart.
+
+The [tagged heap](crates/lam-core/src/machine/heap.rs) uses tagged 64-bit cells, a binding
 trail, interned symbols and a copying collector. Choice points save argument
 registers and a link to the current continuation. Suspended frames stay
 in an arena until active calls and outstanding alternatives release them.
 Set `LAM_GC_DEBUG=1` when running `lamc` directly to trace collections.
 
-For larger predicates, [clause indexing](src/machine/heap/index.rs)
+For larger predicates, [clause indexing](crates/lam-core/src/machine/heap/index.rs)
 ranks the first eight arguments by estimated candidate count and builds
 up to three indexes. Dense integer or atom keys use direct tables. Other
 keys use hash tables. Ordinary predicate entry uses the
 highest-ranked index with a bound key. Retries merge matching clauses
-with variable heads in source order. Small predicates use direct dispatch
-or a linear scan.
+with variable heads in source order. Predicates with 3–64 clauses
+can also use a bit mask keyed by an argument or the first element of
+a list. A collision keeps extra candidates for full head matching.
+Unbound keys fall back to other indexes or a source-order scan.
+For two clauses with wildcard first arguments the loader can use a
+later argument. A bit-mask index stores the first address directly
+and reserves its mask for retries.
 
-The [storage allocator](src/machine/heap/allocate.rs) tracks definitions
+The heap loader stores variable-free list and structure arguments from
+clause heads and bodies as immutable literals. The collector updates their
+handles when it moves them. Terms containing variables still get fresh
+bindings on each invocation. The loader can also reuse the continuation
+for a final predicate call into a clause with a cut. Each predicate entry
+sets its own cut boundary, so caller alternatives remain available.
+
+The [storage allocator](crates/lam-core/src/machine/heap/allocate.rs) tracks definitions
 and uses within straight-line clauses. Values defined and consumed between
 calls can use temporary registers. Values that survive calls and retries
 retain stable heap locations. Unbound variables that escape through a
 constructed term get their own heap cells. The machine builds arguments
 before collection so the collector sees escaping values even when their
 temporary registers are about to be reused.
+
+For local branches the loader keeps permanent slots across control flow.
+A choice records a snapshot of its activation and registers. The collector
+moves the snapshot's references along with live terms. A predicate retry
+restores its argument registers and invalidates any additional registers
+that a local choice, raw call or output cursor could observe. A compiled
+call supplies its own arguments before the next collection.
 
 When a variable fits in an argument register between its last incoming read
 and the next outgoing write, the allocator can avoid a copy. Argument
@@ -267,51 +391,38 @@ When the first argument's tag leaves only one possible clause, the machine
 can enter that clause directly. It still checks the complete head. Facts
 containing only atoms and integers match a row of tagged values against
 the argument registers in order, with the usual binding and rollback rules.
-Type tests on variables can read their operands without a call.
+For small structures, the loader can combine the functor check with
+field matching. Call arguments are built from the inside out, so the
+engine can append fields directly. Type tests on variables can read
+their operands without a call.
 
 The optimizer works on variable lifetimes, term operations and clause keys.
 It does not replace whole recursive predicates with algorithm-specific loops.
-The [reference machine](src/machine/core.rs) handles
-hand-written `.lam` files and programs outside the heap engine's supported
-instruction set.
+Nested answer collection uses `Vm::with_isolated_search`. While the parent
+is suspended, the child uses its code, host, predicate tables and caches.
+Registers, choices, frames and bindings are isolated. The caller copies
+each answer graph once. All exits restore ownership of the program,
+including changes made by the child. Prolog supplies the grouping and
+ordering rules for `bagof/3` and `setof/3`.
+
+The [register API](crates/lam-core/src/machine/core.rs) supports stepping instructions and
+inspecting bindings and registers.
 
 ---
 
 ## Project Structure
 
-```plaintext
-.
-├── Cargo.lock
-├── Cargo.toml
-├── LICENSE
-├── README.md
-├── SPECIFICATION.md
-├── benches
-├── bin
-├── docs
-├── examples
-│   └── hello_world.lam
-├── package.json
-├── src
-│   ├── lib.rs
-│   ├── machine
-│   │   ├── arithmetic.rs
-│   │   ├── choice_point.rs
-│   │   ├── core.rs
-│   │   ├── error_handling.rs
-│   │   ├── execution.rs
-│   │   ├── frame.rs
-│   │   ├── instruction.rs
-│   │   ├── instruction_parser.rs
-│   │   ├── lambda.rs
-│   │   ├── mod.rs
-│   │   ├── term.rs
-│   │   └── unification.rs
-│   └── main.rs
-└── tests
-```
-
----
+| Location | Responsibility |
+| --- | --- |
+| `src` | CLI and compatibility exports |
+| `crates/lam-core` | Instructions, loader, execution, host interface, storage and retry |
+| `crates/lam-ir` | Shared clauses, calls, instruction blocks and entry goals |
+| `crates/lam-optimizer` | Tail-call eligibility and mode analysis for set joins |
+| `crates/lam-compiler` | Registration, code layout, address assignment and call emission |
+| `crates/lam-runtime` | Optional delta tables, answer scheduling and finite-domain propagation |
+| `languages/prolog` | Prolog syntax, compiler, host, database and language services |
+| `languages/datalog` | Datalog parser, set semantics and semi-naive evaluation |
+| `tests`, `bin`, `conformance` | Integration tests, comparison tools and Prolog audit records |
 
 ## Testing & Coverage
 
@@ -326,11 +437,11 @@ LAM is rigorously tested with a comprehensive suite that covers:
 Run all tests with:
 
 ```bash
-cargo test
+cargo test --workspace
 ```
 
 Arithmetic verification includes reproducible differential fuzz tests in
-`tests/test_numeric_properties.rs`. They compare both engines (fused and
+`tests/test_numeric_properties.rs`. They compare instruction forms (fused and
 builtin paths, plus compiled Prolog and serialized instructions) against an
 independent mathematical model. Each normal `cargo test` run checks 8,000
 small-domain/boundary combinations, 2,000 generated expression trees,

@@ -1,7 +1,7 @@
 //! Fresh-state, output-free benchmarks. Compile/load/setup/drop are outside
 //! execution timings; construction and compilation have separate measurements.
 use criterion::{black_box, criterion_group, criterion_main, BatchSize, Criterion};
-use lam::machine::{error_handling::MachineError, heap::HeapMachine};
+use lam::machine::{error_handling::MachineError, Program};
 use lam::prolog::compiler::compile_prolog;
 use lam::{core::Machine, instruction::Instruction, term::Term};
 use std::time::Duration;
@@ -22,47 +22,17 @@ fn checked(result: Result<(), MachineError>, failure: bool) {
 }
 fn execution(c: &mut Criterion, name: &str, source: &str, failure: bool) {
     let (code, _) = compile_prolog(source).unwrap();
-    let heap = HeapMachine::try_new(&code).is_some();
-    eprintln!(
-        "workload={name} auto_engine={}",
-        if heap { "heap" } else { "reference" }
-    );
-    checked(Machine::new(16, code.clone()).run(), failure);
-    if heap {
-        checked(HeapMachine::try_new(&code).unwrap().run(), failure);
-    }
+    let mut program = Program::load(code.clone());
+    eprintln!("workload={name} lowered={}", program.is_lowered());
+    checked(program.run(), failure);
     let mut group = c.benchmark_group(format!("execute/{name}"));
-    group.bench_function("reference", |b| {
+    // Retain the historical measurement ID for comparisons.
+    group.bench_function("auto", |b| {
         b.iter_batched_ref(
-            || Machine::new(16, code.clone()),
+            || Program::load(code.clone()),
             |m| checked(black_box(m).run(), failure),
             BatchSize::PerIteration,
         )
-    });
-    if heap {
-        group.bench_function("heap", |b| {
-            b.iter_batched_ref(
-                || HeapMachine::try_new(&code).unwrap(),
-                |m| checked(black_box(m).run(), failure),
-                BatchSize::PerIteration,
-            )
-        });
-    }
-    // Stable ID: compares real automatic engine selection before/after a change.
-    group.bench_function("auto", |b| {
-        if heap {
-            b.iter_batched_ref(
-                || HeapMachine::try_new(&code).unwrap(),
-                |m| checked(black_box(m).run(), failure),
-                BatchSize::PerIteration,
-            )
-        } else {
-            b.iter_batched_ref(
-                || Machine::new(16, code.clone()),
-                |m| checked(black_box(m).run(), failure),
-                BatchSize::PerIteration,
-            )
-        }
     });
     group.finish();
 }

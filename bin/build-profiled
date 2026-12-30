@@ -1,0 +1,51 @@
+#!/usr/bin/env python3
+"""Build a native release using fresh profiles from independent sample programs."""
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def main():
+    os.chdir(ROOT)
+    host = next(line.split()[1] for line in subprocess.check_output(
+        ["rustc", "-Vv"], text=True).splitlines() if line.startswith("host:"))
+    sysroot = Path(subprocess.check_output(["rustc", "--print", "sysroot"], text=True).strip())
+    profdata = sysroot / "lib/rustlib" / host / "bin/llvm-profdata"
+    if not profdata.is_file():
+        raise SystemExit("Install the matching profiler with rustup component add llvm-tools-preview")
+    out = ROOT / "target/profiled"
+    out.mkdir(parents=True, exist_ok=True)
+    binary = out / host / "release/lamc"
+    args = ["cargo", "build", "--locked", "--release", "--target", host,
+            "--target-dir", out, "--bin", "lamc"]
+
+    def build(flag):
+        env = os.environ.copy()
+        env.pop("RUSTFLAGS", None)
+        env["CARGO_ENCODED_RUSTFLAGS"] = "-C" + flag
+        subprocess.run(args, env=env, check=True)
+
+    def train():
+        for source in sorted((ROOT / "scripts/profile").glob("*.pl")):
+            result = subprocess.run([binary, source, "--execute"], capture_output=True,
+                                    check=True, timeout=90)
+            if result.stdout != b"ok\n" or result.stderr:
+                raise SystemExit(f"Unexpected output for {source}: {result}")
+
+    with tempfile.TemporaryDirectory(dir=out) as tmp:
+        raw = Path(tmp) / "raw"
+        raw.mkdir()
+        data = Path(tmp) / "merged.profdata"
+        build(f"profile-generate={raw}")
+        train()
+        subprocess.run([profdata, "merge", "-o", data, raw], check=True)
+        build(f"profile-use={data}")
+        train()
+    print(binary)
+
+
+if __name__ == "__main__":
+    main()

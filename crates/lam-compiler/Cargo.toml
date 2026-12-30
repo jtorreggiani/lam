@@ -1,0 +1,9 @@
+[package]
+name = "lam-compiler"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+lam-ir = { path = "../../crates/lam-ir" }
+lam-optimizer = { path = "../../crates/lam-optimizer" }
+lam-core = { path = "../lam-core" }

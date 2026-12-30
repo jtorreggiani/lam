@@ -1,0 +1,36 @@
+ASSERT_CLAUSE "pick/3", 16
+CLAUSE_INFO 16, "pick"("."("p"(V0), "[]"), V0, "bad"), "true"
+ASSERT_CLAUSE "pick/3", 18
+CLAUSE_INFO 18, "pick"("."("q"(V0), "[]"), V0, "other"), "true"
+ASSERT_CLAUSE "pick/3", 20
+CLAUSE_INFO 20, "pick"("."("p"(V0), "[]"), V0, "good"), "true"
+ASSERT_CLAUSE "make/3", 22
+CLAUSE_INFO 22, "make"("node"(V0, V1), "triple"(V0, V1, V0), "pair"(V1, V0)), "true"
+ASSERT_CLAUSE "pass/3", 24
+CLAUSE_INFO 24, "pass"(V0, V1, V2), ","("make"(V3, V4, V5), "send"(V0, V1, V2, V3, V4, V5))
+ASSERT_CLAUSE "send/6", 27
+CLAUSE_INFO 27, "send"(V0, V1, V2, "node"(V0, V1), "triple"(V0, V1, V0), "pair"(V1, V2)), "true"
+ASSERT_CLAUSE "main/0", 29
+CLAUSE_INFO 29, "main", ","("pick"("."("p"(V0), "[]"), V0, V1), ","("pass"(V0, "z", V2), ","("="(V0, "ok"), ","("="(V2, "ok"), "="(V1, "good")))))
+CALL      "main/0"
+HALT
+CLAUSE_HEAD 1, "."("p"(V0), "[]"), V0, "bad"
+PROCEED
+CLAUSE_HEAD 1, "."("q"(V0), "[]"), V0, "other"
+PROCEED
+CLAUSE_HEAD 1, "."("p"(V0), "[]"), V0, "good"
+PROCEED
+CLAUSE_HEAD 2, "node"(V0, V1), "triple"(V0, V1, V0), "pair"(V1, V0)
+PROCEED
+CLAUSE_HEAD 6, V0, V1, V2
+CALL_ARGS "make/3", V3, V4, V5
+TAIL_CALL_ARGS "send/6", V0, V1, V2, V3, V4, V5
+CLAUSE_HEAD 3, V0, V1, V2, "node"(V0, V1), "triple"(V0, V1, V0), "pair"(V1, V2)
+PROCEED
+CLAUSE_HEAD 3
+CALL_ARGS "pick/3", "."("p"(V0), "[]"), V0, V1
+CALL_ARGS "pass/3", V0, "z", V2
+CALL_ARGS "=", V0, "ok"
+CALL_ARGS "=", V2, "ok"
+CALL_ARGS "=", V1, "good"
+PROCEED

@@ -1,9 +1,9 @@
+#![cfg(feature = "prolog")]
 //! Reproducible, bounded differential fuzzing. No external fuzz runtime needed.
 //! This is testing, not a proof over every possible program.
 use lam::machine::arithmetic::{MAX_INTEGER, MIN_INTEGER};
 use lam::machine::core::Machine;
 use lam::machine::error_handling::MachineError;
-use lam::machine::heap::HeapMachine;
 use lam::machine::instruction::{CmpOp, Instruction};
 use lam::machine::instruction_parser::parse_instructions;
 use lam::machine::term::Term;
@@ -145,8 +145,7 @@ fn check(expr: &Expr, args: [i64; 2], compiled: bool) {
         assert_eq!(code, parsed);
         assert_outcome(Machine::new(3, parsed).run(), &expected);
         assert_outcome(
-            HeapMachine::try_new(&code)
-                .expect("must run heap, not fallback")
+            lowering::lowered(&code)
                 .run(),
             &expected,
         );
@@ -169,8 +168,7 @@ fn check(expr: &Expr, args: [i64; 2], compiled: bool) {
             &expected,
         );
         assert_outcome(
-            HeapMachine::try_new(&code)
-                .expect("compiled heap path")
+            lowering::lowered(&code)
                 .run(),
             &expected,
         );
@@ -328,7 +326,7 @@ fn generated_comparisons_match_integer_ordering() {
                 let code = vec![instruction, Instruction::Halt];
                 for result in [
                     Machine::new(2, code.clone()).run(),
-                    HeapMachine::try_new(&code).unwrap().run(),
+                    lowering::lowered(&code).run(),
                 ] {
                     match (result, expected) {
                         (Ok(()), true) | (Err(MachineError::ComparisonFailed(_)), false) => {},
@@ -339,3 +337,6 @@ fn generated_comparisons_match_integer_ordering() {
         }
     }
 }
+
+#[path = "support/lowering.rs"]
+mod lowering;

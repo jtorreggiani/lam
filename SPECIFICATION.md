@@ -1,5 +1,57 @@
 # LAM Formal Specification
 
+## Architecture rules
+
+1. Route executable code through one LAM loader and execution contract. Move remaining general operations onto shared state as their semantics become representable.
+2. Keep language syntax, libraries, error policy and search semantics in the frontends. The core must build and run independently of every frontend.
+3. Justify optimizations by instruction semantics, data flow or checked runtime properties. Preserve observable behavior including order, multiplicity and effects.
+4. Keep optional capabilities opt-in. Plain queries must avoid allocating tables, constraint domains or scheduler queues.
+5. Test and measure machine primitives independently. Also verify each frontend end to end, including serialized instructions where applicable.
+
+### Compilation and suspension
+
+A shared module contains ordered clauses and an entry sequence. Each clause
+declares its local variable count, head patterns and ordered goals. An opaque
+instruction block preserves internal ordering and relative offsets. A final
+invocation can reuse a return continuation when all local alternatives of the
+target permit it. Frontends supply any reflection metadata.
+
+An `InstructionSource` must expose the same finite sequence through
+`instructions()` and `into_instructions()`. Its instruction count includes
+registrations and metadata. Reading either view is side-effect free.
+Serialization and general execution use the original absolute addresses.
+A lowering pass may consume an initial run of static registrations and
+metadata, subtract its length from absolute clause and alternative addresses,
+and preserve relative offsets within the executable suffix. Registration
+order and duplicate alternatives must survive. References back into the
+removed prefix or later assertions require general execution. If lowering
+fails, materialize the original sequence before executing any instruction.
+The running program never switches representations.
+
+A fresh program's `answers(width)` cursor runs to success and reads ground
+scalars in registers zero through width minus one. The next request retries
+the most recent surviving choice. Logical exhaustion ends the cursor.
+After a successful `run()`, the cursor begins with the next alternative.
+After a failed `run()`, it is exhausted. An execution or projection error
+during iteration is returned once and ends iteration.
+Suspension preserves bindings, choice points and host state. Dropping the
+cursor abandons the remaining search. Scheduling occurs between answers.
+A divergent goal can therefore block a scheduler.
+
+A synchronous nested search starts with a copy of the caller's bindings
+and variable allocation boundary. It has its own registers, frames, trails
+and alternatives. The suspended caller lends the program, host and
+predicate tables to the nested search. Code appended during the search
+and changes to those shared resources survive failure and exceptions.
+The caller imports answers with fresh variables, preserving sharing within
+an answer and isolating separate answers. The frontend determines which
+answers to collect and how to group them.
+
+Only a frontend promising flat, ground set relations and pure conjunction
+may request join reordering. A successful relation probe grounds all its
+arguments. A fully grounded probe yields at most one row under set semantics.
+These assumptions do not apply to ordinary Prolog calls.
+
 ## Overview
 
 The Logical Abstract Machine (LAM) is a register-based abstract machine for logic programming. Its state consists of the following components:
@@ -8,7 +60,7 @@ The Logical Abstract Machine (LAM) is a register-based abstract machine for logi
 - **Control Stack:** Frames record return addresses, invocation cut boundaries, and optional shared exception-handler snapshots.
 - **Environment Stack:** A stack of frames that hold local variable bindings.
 - **Choice Stack:** A stack of choice points for backtracking. Each choice point records:
-  - The current registers.
+  - The register values needed to resume the alternative.
   - The current substitution.
   - The current control stack.
   - The union-find trail length.
@@ -145,8 +197,11 @@ Unification remains type-sensitive: integer `1` does not unify with float
 `1.0`. Floating-point terms reject NaN and infinity and canonicalize signed
 zero for equality/hash consistency. Printing retains float syntax.
 
-The tagged heap implements a subset of these operations. A loader rejection
-selects the reference engine before execution, with no partial effects.
+The program loader lowers eligible operations to tagged instructions. If a
+program cannot be lowered, the original general instructions are retained.
+This decision precedes execution. The driver never restarts a running program.
+Language hosts supply meta-call behavior, exception policy, output and
+nondeterministic callbacks. A bare LAM build requires no Prolog frontend.
 Float term handling and fallback are covered by `test_iso_foundation`.
 
 `ArithmeticIs` and the standalone register-expression evaluator remain
@@ -199,6 +254,7 @@ capabilities, not a claim of complete ISO language conformance.
   - Triggers backtracking by popping the most recent choice point.
   - Restores machine state by unwinding the change trail and the union-find trail to the positions recorded in the choice point (registers, control stack, environment stack, and variable-base bookkeeping are all restored this way, in O(changes since the choice point)).
   - If alternative clause addresses remain, selects the next one in source order (keeping the choice point if further alternatives remain) and sets the PC accordingly.
+  - For a boxed Prolog `clause/2` or `retract/1` choice point, alternatives are source clause addresses visible at invocation. Freshen each remaining clause in source order and unify it with the saved pattern. Undo partial bindings on mismatch. On success, resume the caller at the saved PC. A retraction removes the matched address from the current database if still present. Database updates survive backtracking and do not alter older snapshots.
   - If no choice point is available, returns a failure error. Both trails are cleared whenever the choice stack empties.
 
 ---
@@ -279,7 +335,7 @@ capabilities, not a claim of complete ISO language conformance.
   - The machine may have one or more choice points.
 - Effect:
   - Truncates the choice stack to the boundary saved on entry to the current predicate, before that predicate's own alternatives are pushed. At top level the boundary is zero.
-  - This removes alternatives created during the current invocation, while preserving alternatives from earlier calls even when they had the same control-stack depth. Both engines use this boundary; a tail transfer refreshes it for the callee.
+  - This removes alternatives created during the current invocation, while preserving alternatives from earlier calls even when they had the same control-stack depth. All instruction forms use this boundary; a tail transfer refreshes it for the callee.
   - Other state (registers, environment, etc.) remains unchanged.
 
 ---
@@ -403,7 +459,7 @@ capabilities, not a claim of complete ISO language conformance.
 - `SaveChoice { var_id }` (`SAVE_CHOICE`) binds a compiler-reserved clause-relative variable to the current choice-stack length. The marker follows normal variable scoping and rollback.
 - `CutTo { var_id }` (`CUT_TO`) truncates choices to that marker. A missing, noninteger, negative, or out-of-range marker is a hard `InvalidControlState` error.
 - The Prolog compiler uses these primitives for disjunction, if-then-else, negation, and repeat. Condition and negation cuts are scoped; disjunction and then/else cuts retain the enclosing cut scope.
-- These instructions currently select the reference engine before execution. They are not implemented in the tagged heap engine.
+- Programs using these instructions retain the general instruction representation.
 
 ---
 
@@ -451,7 +507,12 @@ The machine registers the following built-ins (callable via Call):
   An index may reject only clauses whose heads cannot unify with the call. Bound arguments may select different indexes. Preserve variable-headed clauses, duplicates and source order. A single candidate needs no alternative.
 
 - **Storage and backtracking**
-  Clause offsets describe logical variables. A temporary register may hold a value when no continuation or retry needs that register. An escaping unbound variable must have stable, shared identity. The heap engine saves argument cells and a continuation link, protects frames and rewinds the trail and heap on retry. The reference machine restores its saved state and trails. Both must restore observable bindings, alternatives and cut boundaries. Collection must preserve aliases and live rollback positions.
+  Clause offsets describe logical variables. A temporary register may hold a value when no continuation or retry needs that register. An escaping unbound variable must have stable, shared identity. Tagged execution saves argument cells and a continuation link, protects frames and rewinds the trail and heap on retry. General execution restores its saved state and trails. Both must restore observable bindings, alternatives and cut boundaries. Collection must preserve aliases and live rollback positions.
+
+- **Optional runtime services**
+  Positive set evaluation uses fixed rules and insertion-only facts. A round reads frozen tables. Its outputs become visible together after all consumers succeed. When multiple inputs have changed, a tuple combination belongs to its earliest changed position. A uniqueness proof applies only to the view from which it was derived. These transformations require pure set semantics.
+
+  Finite-domain assignments reduce domains to arc consistency. A failed assignment restores the entry state. Undo of a successful branch restores the exact previous domain order and bindings. Arc consistency alone does not establish satisfiability.
 
 - **Optimization equivalence**
   Transformations must preserve the complete ordered answer stream, side effects, exceptions, logical failure and termination behavior for supported modes. Never identify a benchmark algorithm or substitute its result. See [performance integrity](AGENTS.md#performance-integrity).

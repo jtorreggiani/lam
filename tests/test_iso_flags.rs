@@ -1,3 +1,4 @@
+#![cfg(feature = "prolog")]
 mod support;
 use std::process::Command;
 use support::check;

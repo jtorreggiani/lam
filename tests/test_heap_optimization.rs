@@ -1,10 +1,9 @@
-use lam::machine::heap::HeapMachine;
+#![cfg(feature = "prolog")]
 use lam::prolog::compiler::compile_prolog;
 
 fn run(source: &str) {
     let (code, _) = compile_prolog(source).unwrap();
-    HeapMachine::try_new(&code)
-        .expect("must stay on heap engine")
+    lowering::lowered(&code)
         .run()
         .unwrap();
 }
@@ -106,7 +105,7 @@ fn arithmetic_errors_are_not_logical_failures() {
              main :- {body}. main."
         ))
         .unwrap();
-        let error = HeapMachine::try_new(&code).unwrap().run().unwrap_err();
+        let error = lowering::lowered(&code).run().unwrap_err();
         assert!(!error.is_failure(), "{error:?}");
     }
 }
@@ -287,4 +286,164 @@ fn immediate_facts_trail_partial_bindings_and_retry_duplicates() {
     let src = "row(a,1,b). row(c,2,c). row(c,2,c). row(d,3,d).
                main :- row(X,N,X),write(X),write(N),fail. main.";
     assert_eq!(enumerate(src), "c2c2d3");
+}
+
+#[test]
+fn nested_keys_keep_wildcards_collisions_and_open_lists_in_order() {
+    let src = "pick([1|_],Y) :- Y=a. pick([33|_],Y) :- Y=b.
+               pick(_,Y) :- Y=c. pick([1|_],Y) :- Y=a.
+               pick([f(_)|_],Y) :- Y=d. pick([f(_,_)|_],Y) :- Y=e.
+               pick([_|_],Y) :- Y=g.
+               main :- pick([1|_],X), write(X), fail.
+               main :- pick([f(z)|_],X), write(X), fail.
+               main :- pick([_|_],X), write(X), fail.
+               main :- pick([],X), write(X), fail. main.";
+    assert_eq!(enumerate(src), "acagcdgabcadegc");
+}
+
+#[test]
+fn nested_index_restores_high_bits_after_cut_and_retry() {
+    let mut src = String::from("first(Y) :- item([z],Y), !. ");
+    for n in 0..64 {
+        let k = if n % 31 == 1 { "z" } else { "w" };
+        src.push_str(&format!("item([{k}],{n}). "));
+    }
+    src.push_str("main :- first(1),item([z],Y),write(Y),nl,fail. main.");
+    assert_eq!(enumerate(&src), "1\n32\n63\n");
+}
+
+#[test]
+fn small_compounds_share_fields_across_read_write_and_failure() {
+    run("build(X,box(X),pair(X,Y),triple(Y,X,Y)).
+         shape(wrap(7),tagged(key,V),tagged(5,V)).
+         choose(triple(a,wrong,b)). choose(triple(a,right,a)).
+         main :- build(X,B,P,T), T=triple(a,right,a), P=pair(right,a), B=box(X),
+                 shape(U,V,W), U=wrap(7), V=tagged(key,z), W=tagged(5,z),
+                 choose(R),build(A,box(right),pair(A,a),R).");
+}
+
+#[test]
+fn two_clause_retry_restores_partially_matched_terms() {
+    let src = "one(f(a),p(A,A),bad). one(f(a),p(a,b),ok).
+               other. other.
+               main :- one(f(a),p(X,b),Y), other, write(X),write(Y),fail. main.";
+    assert_eq!(enumerate(src), "bbadbbadaokaok");
+}
+
+#[test]
+fn compound_unification_checks_both_fields_and_undoes_partial_bindings() {
+    run("same(X,X).
+         attempt(X) :- same(p(a,X),p(b,right)), fail.
+         attempt(X) :- var(X), same(p(a,X),p(a,left)).
+         main :- attempt(X), X=left, same(box(box(t)),box(box(t))),
+                 same(p(Y,a),p(b,a)), Y=b, same(p(a,Z),p(a,b)), Z=b.");
+}
+
+#[test]
+fn primary_index_retries_whole_bucket_and_restores_argument_slots() {
+    let src = "row(k,1). row(w,2). row(k,3). row(w,4). row(x,5).
+               row(k,6). row(y,7). row(z,8). row(k,9).
+               forward(X,Y) :- opaque, pair(X,Y).
+               opaque. pair(k,Y) :- row(k,Y).
+               main :- forward(k,Y),write(Y),fail. main.";
+    assert_eq!(enumerate(src), "1369");
+}
+
+#[test]
+fn tail_transfer_into_cut_keeps_caller_alternatives() {
+    let src = "outer(left). outer(right).
+               choose(a). choose(b).
+               commit(K,X) :- choose(X), !, allowed(K).
+               commit(_,fallback).
+               allowed(right).
+               forward(K,X) :- commit(K,X).
+               main :- outer(K), forward(K,X), write(K),write(X),fail. main.";
+    assert_eq!(enumerate(src), "righta");
+}
+
+#[test]
+fn nested_arguments_read_before_and_after_overwrite() {
+    run("forward(A,B,C,D) :- verify(f(B,C),[A|D],B,g(D,A),C).
+         verify(f(b,c),[a|d],b,g(d,a),c).
+         compute(X,Y) :- T is X+Y, finish(T,wrap(Y)).
+         finish(7,wrap(3)).
+         main :- forward(a,b,c,d),compute(4,3).");
+}
+
+#[test]
+fn non_ground_literals_keep_per_call_identity() {
+    run("emit(X,Y) :- split([pair(X,X),node(k,_)],Y).
+         split([pair(A,B),node(k,C)],triple(A,B,C)).
+         main :- emit(X,T), emit(Y,U), T=triple(a,a,b), U=triple(c,c,d), X=a,Y=c.");
+}
+
+#[test]
+fn two_clause_secondary_keys_preserve_all_modes_and_tail_transfers() {
+    let src = "class(X,[Y|_],pair(X,Y)). class(X,[],empty(X)).
+               invoke(X,L,R) :- class(X,L,R).
+               main :- invoke(key,L,R), L=[a], R=pair(key,Y), write(Y),fail.
+               main :- invoke([x],[],empty([x])),write(b),fail.
+               main :- invoke([],wrong,_),write(wrong),fail. main.";
+    assert_eq!(enumerate(src), "ab");
+}
+
+#[test]
+fn repeated_ground_patterns_restore_partial_bindings() {
+    let src = "fact(node([red,blue],a)). fact(node([blue,blue],b)).
+               fact(node([blue,blue],b)). fact([blue]).
+               main :- fact(node([X,X],Y)),write(X),write(Y),nl,fail. main.";
+    assert_eq!(enumerate(src), "blueb\nblueb\n");
+}
+
+#[path = "support/lowering.rs"]
+mod lowering;
+
+#[test]
+fn scoped_branches_retry_bindings_and_prune_only_local_choices() {
+    run("select(a). select(b).
+         checked(X) :- (X=a -> fail ; true).
+         main :- select(X), checked(X), X=b,
+                 (Y=left,fail ; Y=right), Y=right,
+                 (Z=pair(T,T), T=discard, fail ; Z=pair(first,last)),
+                 Z=pair(first,last).");
+    run("main :- (X=one ; X=two), \\+ (X=one, !), X=two.");
+    run("main :- repeat, !.");
+}
+
+#[test]
+fn arithmetic_results_cross_calls_and_rewind_on_retry() {
+    let source = "price(3). price(1). price(1).
+        accept(_).
+        total(A,R) :- Base is A+2, price(P), Charge is Base+P,
+                      accept(Charge), Charge > P, R is Charge+Base.
+        main :- total(2,R), write(R), nl, fail. main.";
+    let (code, _) = compile_prolog(source).unwrap();
+    let _ = lowering::lowered(&code);
+    assert_eq!(enumerate(source), "11\n9\n9\n");
+    run("pass(_). eq(A,B) :- A is B+1, pass(A), A is B+2.
+         choose(a) :- eq(_,1). choose(b). main :- choose(X), !, X=b.");
+}
+
+#[test]
+fn slot_comparisons_evaluate_expressions_and_propagate_errors() {
+    run("earlier(X,Y) :- X < Y. main :- earlier(1+2,2*2).");
+    for expr in ["_", "unavailable", "1//0"] {
+        let source = format!("earlier(X,Y) :- X < Y. earlier(_,_). main :- earlier(2,{expr}).");
+        let (code, _) = compile_prolog(&source).unwrap();
+        let error = lowering::lowered(&code).run().unwrap_err();
+        assert!(!error.is_failure(), "{error:?}");
+    }
+}
+
+#[test]
+fn tests_after_head_matching_preserve_aliases_and_cut_scope() {
+    let source = "kind(ok, X) :- integer(X), !. kind(fallback, _).
+                  admit(X, Y, Y) :- X > Y, !. admit(_, _, retry).
+                  source(4). source(1).
+                  main :- source(V), kind(K,V), admit(V,2,A), write(K), write(A), nl, fail. main.";
+    let (code, _) = compile_prolog(source).unwrap();
+    let _ = lowering::lowered(&code);
+    assert_eq!(enumerate(source), "ok2\nokretry\n");
+    // A mismatched head must fail before a comparison can raise an error.
+    run("test(X, a) :- X > 2. test(_, b). main :- test(_, b).");
 }

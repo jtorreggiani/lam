@@ -1,3 +1,4 @@
+#![cfg(feature = "prolog")]
 mod support;
 use support::check;
 #[test]

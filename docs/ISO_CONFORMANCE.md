@@ -37,8 +37,10 @@ some extensions and deviations; agreement with SWI alone is not sufficient.
 
 ## Architecture for other languages
 
-`src/prolog/` owns source syntax, named predicates, variable scope, and
-lowering into LAM instructions. Machine term representations, numeric
+`languages/prolog/src/` owns source syntax, named predicates, variable scope, and
+lowering into shared clauses and instruction blocks. The Prolog host maps
+machine operand and arithmetic errors to ISO exception terms.
+Machine term representations, numeric
 operations, unification, and backtracking are reusable capabilities.
 `Machine::eval_arith_term` now returns `Number`, so Rust callers must handle
 integer and float results explicitly.
@@ -46,10 +48,10 @@ integer and float results explicitly.
 Other frontends should define their own language contract and lower it into
 those capabilities rather than copying Prolog's surface syntax. Prolog-specific
 runtime predicate naming, callable validation, and control lowering live in
-`src/prolog/runtime.rs`. `MetaCall` enters that runtime; branch instructions,
+`languages/prolog/src/runtime.rs`. `MetaCall` enters that runtime; branch instructions,
 frames, binding rollback, and exception snapshots are the underlying VM
-facilities. Meta-calls and exception handling currently use the reference
-engine, without the heap engine's GC or performance characteristics.
+facilities. The Prolog host supplies meta-call semantics and exception
+recovery. Programs using them retain general LAM instructions.
 
 Term arithmetic (`IsTerm`, `Compare`, and the example arithmetic builtins)
 now distinguishes integer and float results. The older register-expression
@@ -57,12 +59,11 @@ instruction `ArithmeticIs` still offers explicitly integer-only arithmetic;
 its `/` remains truncating division for compatibility. Prolog `/` is not
 lowered to that instruction. Frontends must choose operations deliberately.
 
-The reference engine supports finite binary64 terms. The tagged heap remains
-integer-only. The loader chooses the reference engine before execution when
-it sees unsupported values or numeric functions. Type tests on supported
-cells run directly on the heap. Programs with floats still require the
-reference engine. The loader may conservatively fall back when a term
-that looks like arithmetic is only used as data. Workloads with floats therefore do not inherit the heap's speed or GC.
+General LAM instructions support finite binary64 terms. Tagged lowering
+currently supports integer arithmetic only. The loader retains general
+instructions when it sees unsupported values or numeric functions, including
+some terms that resemble arithmetic but are used as data. Tagged cells support
+direct type tests and copying garbage collection.
 
 See [the performance protocol](PERFORMANCE.md) for engine comparisons. Timing results cannot discharge semantic requirements.
 
@@ -85,7 +86,7 @@ area has passed a conformance audit.
 | Dynamic database and procedure properties | Partial | Dynamic declarations, asserta/assertz, retract, abolish, clause/current_predicate, static protection and logical update view. Complete directive, inspection and error audit remains. |
 | All-solutions predicates | Partial | findall/bagof/setof, existential variables, grouping, fresh answers and persistent database/stream side effects. Exhaustive scoping and ordering audit remains. |
 | Streams and character/byte I/O | Partial | Standard/current streams, open/close, aliases, properties, saved positions, flush, character/code/byte get/peek/put, EOF states and actions. Fixed and generated cursor-model regressions cover source and serialized execution. Full clause/error-precedence audit remains. |
-| Term I/O | Partial | read/read_term, writeq/write_canonical/write_term, variables/variable_names/singletons and quoted/ignore_ops/numbervars/variable_names write options. Runtime reader flags/operators, stream effects and generated round trips are tested. write/1–2 now share the standard renderer in both engines. Full lexical and normative error audits remain. |
+| Term I/O | Partial | read/read_term, writeq/write_canonical/write_term, variables/variable_names/singletons and quoted/ignore_ops/numbervars/variable_names write options. Runtime reader flags/operators, stream effects and generated round trips are tested. write/1–2 now share the standard renderer in both instruction forms. Full lexical and normative error audits remain. |
 | Atom/number conversion | Partial | Atom concatenation/splitting, sub_atom, atom/number codes/chars, char_code and atom_length. Character conversion predicates and source/stream reader integration are implemented; complete lexical audit remains. |
 | Processor flags and directives | Partial | Current/set flags, operators, initialization and declaration validation. char_conversion now controls source/stream term reading; debug enables instruction tracing; include/ensure_loaded, source-unit ownership and deferred initialization have regressions. Complete directive/loading audits remain. |
 | Modules and DCGs | Future separate targets | No Part 2 or TS Part 3 claim. |
@@ -128,8 +129,8 @@ that intentionally need integer division must use `//`. Integer register
    cut scopes, hard errors, and instruction serialization through direct and
    compiled-file execution. Generated finite control trees are compared with
    an independent answer-sequence model; this is testing, not a formal proof.
-   These control instructions currently use the reference engine. Predicate
-   cut boundaries were also corrected in both engines. Full syntax/directive
+   These control instructions retain the general representation. Predicate
+   cut boundaries were also corrected in both instruction forms. Full syntax/directive
    audits remain. Variable goals and `call/1-8` now
    lower through `MetaCall`; reusable control templates avoid code growth for
    repeated calls with the same control shape and different values. `catch/3`
@@ -255,7 +256,7 @@ raises resource_error(finite_memory). These are explicit implementation
 policies pending the cyclic-term/resource audit. Term reading currently
 uses the existing parser, with its remaining lexical limitations, and applies
 character conversion before tokenization. write/1–2 share the write_term
-renderer with numbervars(true), including in the heap engine. Full published
+renderer with numbervars(true), including after tagged lowering. Full published
 clause and error-precedence review is still outstanding.
 
 Supplemental reference: [GNU Prolog term I/O](https://www.gprolog.org/manual/html_node/gprolog038.html).

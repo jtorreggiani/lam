@@ -1,3 +1,4 @@
+#![cfg(feature = "prolog")]
 //! Adapted WG17 syntax subset: 5,6,7,9,10,11,16,17,101,102,104,108,116,117,177,213.
 //! Source: https://www.complang.tuwien.ac.at/ulrich/iso-prolog/conformity_testing
 //! Retrieved 2026-12-01. These exercise read/2 followed by call/1, not merely

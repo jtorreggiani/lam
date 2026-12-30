@@ -1,3 +1,4 @@
+#![cfg(feature = "prolog")]
 //! Focused Cor.3 regressions, including adapted WG17 variable_names cases.
 //! Sources: https://webstore.ansi.org/preview-pages/DS/preview_M318054CURES.pdf
 //! https://www.complang.tuwien.ac.at/ulrich/iso-prolog/variable_names

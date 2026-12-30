@@ -1,3 +1,4 @@
+#![cfg(feature = "prolog")]
 mod support;
 use support::check;
 #[test]
@@ -59,4 +60,15 @@ fn bagof_and_setof_group_free_variables_and_support_existentials() {
         "[1, 2]\nfalse.\n",
         false,
     );
+}
+
+#[test]
+fn collected_scalars_keep_aliases_and_fresh_variables_independent() {
+    check("v(a). v(2). v(1.5). main :- findall(row(X,Y,Z,Z),(X=Y,v(Y)),[row(a,a,A,A),row(2,2,B,B),row(1.5,1.5,C,C)]),A=ok,var(B),var(C),var(X),var(Y),var(Z),write(ok),nl.", "ok\n", true);
+    check("main :- catch(bagof(X,G,[]),error(instantiation_error,_),true),var(X),var(G),write(ok),nl.", "ok\n", true);
+}
+
+#[test]
+fn cyclic_quantifier_chain_is_reported_without_looping() {
+    check("main :- G=(_^G),catch(bagof(X,G,_),error(representation_error(cyclic_term),_),Caught=yes),Caught==yes,var(X),write(ok),nl.", "ok\n", true);
 }

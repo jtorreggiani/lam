@@ -1,0 +1,32 @@
+ASSERT_CLAUSE "choice/1", 14
+CLAUSE_INFO 14, "choice"("wrong"), "true"
+ASSERT_CLAUSE "choice/1", 16
+CLAUSE_INFO 16, "choice"("ok"), "true"
+ASSERT_CLAUSE "load/1", 18
+CLAUSE_INFO 18, "load"(V0), "receive"("tree"("."("a", "."("b", "[]")), "leaf"(7)), V0)
+ASSERT_CLAUSE "receive/2", 20
+CLAUSE_INFO 20, "receive"(V0, V0), "true"
+ASSERT_CLAUSE "confirm/1", 22
+CLAUSE_INFO 22, "confirm"("tree"("."("a", "."("b", "[]")), "leaf"(7))), "true"
+ASSERT_CLAUSE "main/0", 24
+CLAUSE_INFO 24, "main", ","("choice"(V0), ","("load"(V1), ","("confirm"(V1), ","("load"(V2), ","("="(V1, V2), "="(V0, "ok"))))))
+CALL      "main/0"
+HALT
+CLAUSE_HEAD 0, "wrong"
+PROCEED
+CLAUSE_HEAD 0, "ok"
+PROCEED
+CLAUSE_HEAD 1, V0
+TAIL_CALL_ARGS "receive/2", "tree"("."("a", "."("b", "[]")), "leaf"(7)), V0
+CLAUSE_HEAD 1, V0, V0
+PROCEED
+CLAUSE_HEAD 0, "tree"("."("a", "."("b", "[]")), "leaf"(7))
+PROCEED
+CLAUSE_HEAD 3
+CALL_ARGS "choice/1", V0
+CALL_ARGS "load/1", V1
+CALL_ARGS "confirm/1", V1
+CALL_ARGS "load/1", V2
+CALL_ARGS "=", V1, V2
+CALL_ARGS "=", V0, "ok"
+PROCEED

@@ -317,6 +317,7 @@ mod tests {
         let cp = ChoicePoint {
             alternatives: std::rc::Rc::new(vec![30]),
             next_alternative: 0,
+            host_retry: None,
             saved_registers: machine.registers.clone(),
             saved_control_stack: machine.control_stack.clone(),
             saved_var_base_stack: machine.var_base_stack.clone(),
@@ -615,6 +616,7 @@ mod tests {
         let cp1 = ChoicePoint {
             alternatives: std::rc::Rc::new(vec![5]),
             next_alternative: 0,
+            host_retry: None,
             saved_registers: machine.registers.clone(),
             saved_control_stack: machine.control_stack.clone(),
             saved_var_base_stack: machine.var_base_stack.clone(),
@@ -627,6 +629,7 @@ mod tests {
         let cp2 = ChoicePoint {
             alternatives: std::rc::Rc::new(vec![6]),
             next_alternative: 0,
+            host_retry: None,
             saved_registers: machine.registers.clone(),
             saved_control_stack: machine.control_stack.clone(),
             saved_var_base_stack: machine.var_base_stack.clone(),

@@ -1,3 +1,4 @@
+#![cfg(feature = "prolog")]
 use assert_cmd::Command;
 use predicates::prelude::*;
 use std::io::Write;

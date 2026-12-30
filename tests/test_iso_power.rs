@@ -1,3 +1,4 @@
+#![cfg(feature = "prolog")]
 //! Power boundary regressions: ISO 9.3.1 and Cor.2/Cor.3 9.3.10.
 mod support;
 use support::check;

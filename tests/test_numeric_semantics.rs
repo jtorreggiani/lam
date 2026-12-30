@@ -1,7 +1,7 @@
+#![cfg(feature = "prolog")]
 use lam::machine::arithmetic::{evaluate, parse_expression, MAX_INTEGER, MIN_INTEGER};
 use lam::machine::core::Machine;
 use lam::machine::error_handling::MachineError;
-use lam::machine::heap::HeapMachine;
 use lam::machine::instruction::{CmpOp, Instruction};
 use lam::machine::instruction_parser::parse_instructions;
 use lam::machine::term::Term;
@@ -49,7 +49,7 @@ fn both_errors(source: &str) {
     let roundtrip = parse_instructions(&text).unwrap();
     assert_eq!(code, roundtrip);
     let legacy = Machine::new(10, roundtrip).run().unwrap_err();
-    let heap = HeapMachine::try_new(&code).expect("must exercise heap engine").run().unwrap_err();
+    let heap = lowering::lowered(&code).run().unwrap_err();
     assert!(matches!(legacy, MachineError::Exception(_)), "{legacy:?}");
     assert!(matches!(heap, MachineError::Exception(_)), "{heap:?}");
     assert!(!legacy.is_failure());
@@ -85,7 +85,7 @@ fn comparisons_keep_large_values_and_builtin_paths_agree() {
             };
             let code = vec![instruction, Instruction::Halt];
             assert_eq!(Machine::new(10, code.clone()).run().is_ok(), expected);
-            assert_eq!(HeapMachine::try_new(&code).unwrap().run().is_ok(), expected);
+            assert_eq!(lowering::lowered(&code).run().is_ok(), expected);
         }
     }
 }
@@ -108,7 +108,7 @@ fn numeric_literals_and_standalone_evaluator_obey_range() {
 fn bound_expression_terms_are_evaluated_in_both_engines() {
     let (code, _) = compile_prolog("?- E = 2147483647 + 1, X is E, X > 2147483647.").unwrap();
     Machine::new(10, code.clone()).run().unwrap();
-    HeapMachine::try_new(&code).unwrap().run().unwrap();
+    lowering::lowered(&code).run().unwrap();
 }
 
 #[test]
@@ -126,5 +126,8 @@ fn builtin_term_and_register_arithmetic_share_overflow_rules() {
         predicate: "is".into(), args: vec![Term::Var(0), expr].into(),
     }, Instruction::Halt];
     assert!(matches!(Machine::new(10, builtin_code.clone()).run(), Err(MachineError::Exception(_))));
-    assert!(matches!(HeapMachine::try_new(&builtin_code).unwrap().run(), Err(MachineError::Exception(_))));
+    assert!(matches!(lowering::lowered(&builtin_code).run(), Err(MachineError::Exception(_))));
 }
+
+#[path = "support/lowering.rs"]
+mod lowering;

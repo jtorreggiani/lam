@@ -1,0 +1,12 @@
+% A cycle, a duplicate and a disconnected component.
+edge(a,b).
+edge(b,c).
+edge(c,a).
+edge(a,b).
+edge(d,e).
+
+path(X,Y) :- edge(X,Y).
+path(X,Z) :- path(X,Y), edge(Y,Z).
+
+?- path(a,Y).
+?- path(a,e).

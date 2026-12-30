@@ -1,0 +1,15 @@
+[package]
+name = "lam-datalog"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+lam-core = { path = "../../crates/lam-core" }
+lam-runtime = { path = "../../crates/lam-runtime" }
+lam-ir = { path = "../../crates/lam-ir" }
+lam-compiler = { path = "../../crates/lam-compiler" }
+lam-optimizer = { path = "../../crates/lam-optimizer" }
+
+[[bench]]
+name = "closure"
+harness = false

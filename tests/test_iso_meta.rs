@@ -1,3 +1,4 @@
+#![cfg(feature = "prolog")]
 use lam::{
     machine::{core::Machine, error_handling::MachineError, instruction::Instruction, term::Term},
     prolog::compiler::compile_prolog,

@@ -1,22 +1,24 @@
-// src/lib.rs
-//! LAM (Logic Abstract Machine) library.
-//!
-//! An abstract machine for logic programming: unification, backtracking,
-//! first-argument indexing, last-call optimization, and arithmetic — plus a
-//! compiler from a basic Prolog subset onto the machine.
-//!
-//! - [`machine`] — the abstract machine (see `machine::core` for the
-//!   architecture map).
-//! - [`prolog`] — parser, AST, and compiler for the Prolog surface syntax.
+//! Public facade. The core has no language dependencies.
+#[cfg(feature = "prolog")]
+pub use lam_prolog as prolog;
+#[cfg(feature = "prolog")]
+pub type DefaultHost = prolog::Prolog;
+#[cfg(not(feature = "prolog"))]
+pub type DefaultHost = ();
+pub type Machine = lam_core::core::Vm<DefaultHost>;
+pub mod machine {
+    pub use lam_core::machine::*;
+    pub type Program = lam_core::machine::Program<crate::DefaultHost>;
+    pub mod core {
+        pub use crate::Machine;
+        pub use lam_core::core::*;
+    }
+    pub mod choice_point {
+        pub type ChoicePoint<R = <crate::DefaultHost as super::host::Host>::Retry> =
+            lam_core::machine::choice_point::ChoicePoint<R>;
+    }
+}
+pub use machine::{arithmetic, core, error_handling, instruction, term};
 
-// Re-export the machine modules for use in the library.
-pub mod machine;
-pub mod prolog;
-
-// Re-export the specific modules for use in the library.
-pub use machine::core;
-pub use machine::term;
-pub use machine::error_handling;
-pub use machine::arithmetic;
-pub use machine::instruction;
-
+#[cfg(feature = "datalog")]
+pub use lam_datalog as datalog;

@@ -1,3 +1,4 @@
+#![cfg(feature = "prolog")]
 //! Term reader/writer requirements, in direct and serialized execution.
 mod support;
 use support::check;
@@ -177,10 +178,10 @@ fn write_one_and_two_share_cycle_checks_and_stream_routing() {
 
 #[test]
 fn heap_and_reference_share_standard_write_semantics() {
-    use lam::{machine::heap::HeapMachine, prolog::compiler::compile_prolog};
+    use lam::{prolog::compiler::compile_prolog};
     let source = "main :- write((a+b)*c),nl,write('$VAR'(27)),nl,write([a-b,'-'(1)]),nl.";
     let (code, _) = compile_prolog(source).unwrap();
-    assert!(HeapMachine::try_new(&code).is_some());
+    assert!(lam::machine::Program::load(code.clone()).is_lowered());
     let expected = "(a + b) * c\nB1\n[a-b, - (1)]\n";
     check(source, expected, true);
     check(
@@ -192,11 +193,11 @@ fn heap_and_reference_share_standard_write_semantics() {
 
 #[test]
 fn heap_writer_handles_long_flat_lists_without_nesting_limit() {
-    use lam::{machine::heap::HeapMachine, prolog::compiler::compile_prolog};
+    use lam::{prolog::compiler::compile_prolog};
     let items = (0..300).map(|n| n.to_string()).collect::<Vec<_>>();
     let source = format!("main :- write([{}]),nl.", items.join(","));
     let (code, _) = compile_prolog(&source).unwrap();
-    assert!(HeapMachine::try_new(&code).is_some());
+    assert!(lam::machine::Program::load(code.clone()).is_lowered());
     check(&source, &format!("[{}]\n", items.join(", ")), true);
 }
 

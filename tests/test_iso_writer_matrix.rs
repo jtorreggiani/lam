@@ -1,3 +1,4 @@
+#![cfg(feature = "prolog")]
 //! Generated structural checks across every standard operator fixity.
 //! Reader/writer agreement is regression evidence, not independent certification.
 mod support;

@@ -1,0 +1,19 @@
+ASSERT_CLAUSE "step/1", 8
+CLAUSE_INFO 8, "step"(0), "!"
+ASSERT_CLAUSE "step/1", 11
+CLAUSE_INFO 11, "step"(V0), ","(">"(V0, 0), ","("is"(V1, "-"(V0, 1)), "step"(V1)))
+ASSERT_CLAUSE "main/0", 16
+CLAUSE_INFO 16, "main", "step"(1000)
+CALL      "main/0"
+HALT
+CLAUSE_HEAD 0, 0
+CUT
+PROCEED
+CLAUSE_HEAD 2, V0
+COMPARE   ">", V0, 0
+IS_TERM   V1, "-"(V0, 1)
+CALL_ARGS "step/1", V1
+PROCEED
+CLAUSE_HEAD 0
+CALL_ARGS "step/1", 1000
+PROCEED

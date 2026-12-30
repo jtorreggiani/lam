@@ -1,3 +1,4 @@
+#![cfg(feature = "prolog")]
 //! Adapted WG17 number_chars cases; source and serialized execution.
 //! https://www.complang.tuwien.ac.at/ulrich/iso-prolog/number_chars
 //! Cases 2–9, 10–15, 31–36, 47 and 53 (retrieved 2026-12-01).

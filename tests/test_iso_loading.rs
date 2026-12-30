@@ -1,3 +1,4 @@
+#![cfg(feature = "prolog")]
 use lam::{machine::instruction_parser::parse_instructions, prolog::compiler::compile_prolog_file};
 use std::{path::Path, process::Command};
 fn run(files: &[(&str, &str)], expected: &str) {
@@ -98,4 +99,19 @@ fn missing_invalid_and_recursive_includes_are_diagnosed() {
         let err = compile_prolog_file(Path::new(&p)).unwrap_err().to_string();
         assert!(err.contains(fragment), "{err}");
     }
+}
+
+#[test]
+fn parent_completion_replaces_children_and_keeps_textual_includes() {
+    run(&[
+        ("main.pl", "p(outer). :- ensure_loaded('child.pl'). :- include('part.pl'). main :- findall(X,p(X),L),write(L),nl."),
+        ("part.pl", "p(included)."),
+        ("child.pl", ":- multifile p/1. p(child). :- ensure_loaded('grand.pl')."),
+        ("grand.pl", ":- multifile p/1. p(grand)."),
+    ],"[outer, included]\n");
+}
+
+#[test]
+fn unicode_lookahead_preserves_quoted_delimiters_and_comments() {
+    run(&[("main.pl", "/* λ */ note('猫.%'). % π\n main :- note('猫.%'),write(ok),nl.")], "ok\n");
 }
