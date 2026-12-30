@@ -181,8 +181,13 @@ The chat does not provide undo.
 The chat uses automatic tool selection (`tool_choice=auto`). Qwen can
 answer a message directly or request tools when the task needs them.
 `Qwen>` shows model-generated text, which may be inaccurate.
-The independent `LAM>` report lists the tools
-that actually ran during this turn. A verified move means LAM checked
+The independent `LAM>` report summarizes tool calls for the turn. For
+example, `4 tools · 1 inspection · 3 shell commands` replaces four separate
+lines. Saves, moves, errors and denials still appear in execution order.
+A failed shell command counts as a failure and shows its exit status.
+Plain answers have no report. Use `/verbose` to toggle full reports,
+`/verbose on` or `/verbose off` to set the mode, and `/history` to
+inspect earlier receipts. A verified move means LAM checked
 that the source disappeared and the destination matched the previewed
 contents. A Bash exit status only describes how the process exited.
 

@@ -12,7 +12,7 @@ start_context(Mode, Window, Prefs, User, memory(History, Log),
               ctx(Window, Prompt, Start, Used, memory(Start, Log))) :-
     Start = [User|History],
     system_message(Mode, System), tools(Mode, Tools),
-    Prefs = prefs(Goal, Focus, Thinking),
+    Prefs = prefs(Goal, Focus, Thinking, _),
     project_pins(Goal, Focus, Log, Pins),
     Prompt = prompt(User, System, Tools, Thinking, Pins),
     estimate([System, Tools, Pins, Start], Used).

@@ -331,7 +331,7 @@ fn chat_recovers_from_silent_model_repeated_calls_and_truncation() {
     );
     assert_eq!(requests, 8, "{output}");
     assert!(
-        output.contains("LAM> Saved note\nQwen request stopped."),
+        output.contains("LAM> 1 tool · 1 change\nSaved note\nQwen request stopped."),
         "{output}"
     );
     assert!(
@@ -415,7 +415,11 @@ fn chat_compacts_by_prompt_usage_across_long_turns_and_large_batches() {
     );
     assert_eq!(requests, 31, "{output}");
     assert_eq!(output.matches("[read] note").count(), 51);
-    assert_eq!(output.matches("read note").count(), 51);
+    assert!(
+        output.contains("LAM> 51 tools · 51 inspections"),
+        "{output}"
+    );
+    assert!(!output.contains("read note"));
     assert!(output.contains("Qwen> review completed"), "{output}");
     assert!(!output.contains("tool calls left"));
 }
@@ -428,8 +432,10 @@ fn context_retry_does_not_replay_changes_or_dispatch_summary_calls() {
         "λλλ".to_owned() + &"x".repeat(48000),
     )
     .unwrap();
-    let (requests, output) =
-        scripted_chat(dir.path(), b"save then inspect\nyes\n/quit\n", |n, req| {
+    let (requests, output) = scripted_chat(
+        dir.path(),
+        b"/verbose\nsave then inspect\nyes\n/quit\n",
+        |n, req| {
             let response = match n {
                 1 => tool_response(n, "tool_calls", "ls", r#"{"path":"."}"#),
                 2 => tool_response(
@@ -474,7 +480,8 @@ fn context_retry_does_not_replay_changes_or_dispatch_summary_calls() {
                 _ => panic!("unexpected request {n}"),
             };
             Some((200, response))
-        });
+        },
+    );
     assert_eq!(requests, 7, "{output}");
     assert_eq!(output.matches("Type yes").count(), 1);
     assert!(output.contains("Qwen> finished"), "{output}");
@@ -642,4 +649,28 @@ fn thinking_is_display_only_and_precedes_tools_and_answers() {
     assert!(!output.contains('\x1b'));
     assert!(!output.contains("hidden"));
     assert!(output.contains("Qwen> next answer"));
+}
+
+#[test]
+fn report_mode_is_local_and_quiet_for_plain_answers() {
+    let dir = tempfile::tempdir().unwrap();
+    let (count, output) = scripted_chat(
+        dir.path(),
+        b"plain\n/verbose on\ninspect\n/verbose off\nagain\n/history\n/quit\n",
+        |n, request| {
+            assert!(!request.contains("/verbose"));
+            Some((
+                200,
+                match n {
+                    2 | 4 => tool_response(n, "tool_calls", "ls", r#"{"path":"."}"#),
+                    _ => answer("done"),
+                },
+            ))
+        },
+    );
+    assert_eq!(count, 5, "{output}");
+    assert_eq!(output.matches("LAM>").count(), 2, "{output}");
+    assert!(output.contains("LAM> ls ."), "{output}");
+    assert!(output.contains("LAM> 1 tool · 1 inspection"), "{output}");
+    assert!(output.contains("call2 inspected") && output.contains("call4 inspected"));
 }

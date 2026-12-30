@@ -2,7 +2,7 @@
 % The local journal survives compaction and never stores file bodies or output.
 :- ensure_loaded('reports.pl').
 
-new_session(Window, session(Window, prefs('', '', off), memory([], []))).
+new_session(Window, session(Window, prefs('', '', off, compact), memory([], []))).
 
 remember([], Memory, Memory).
 remember([record(Call, Event)|Rest], Memory, memory(History, [receipt(Id, Fact)|Log])) :-
@@ -11,10 +11,6 @@ remember([record(Call, Event)|Rest], Memory, memory(History, [receipt(Id, Fact)|
     receipt_event(Event, Fact),
     receipt_history(Call, Id, Summary, Earlier, History),
     remember(Rest, Memory, memory(Earlier, Log)).
-
-receipt_event(inspected(Name, Path, _, _), inspected(Name, Path)) :- !.
-receipt_event(failed(_, Reason), failed(Reason)) :- !.
-receipt_event(Event, Event).
 
 % Keep small exchanges paired. Replace a bulky historical exchange as a
 % unit, never fabricating executable arguments or an orphan tool result.

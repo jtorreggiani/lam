@@ -386,6 +386,32 @@ fn file_focus_uses_latest_relevant_receipt_and_invalidates_after_shell() {
 }
 
 #[test]
+fn compact_reports_count_archived_events_and_keep_exceptions_in_order() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("workspace");
+    fs::create_dir(&root).unwrap();
+    for compiled in [false, true] {
+        let output = run(
+            &root,
+            r#"
+            report_events([record(a,ran(last,0)),record(b,ran(second,0)),record(c,ran(first,0)),record(d,inspected(ls,src,[],data))],Success),
+            finish_turn(compact,Success,'',Summary),display_reply(Summary),
+            report_events([record(a,declined),record(b,failed(tool,error)),record(c,saved(note)),record(d,ran(secret,7))],Issues),
+            finish_turn(compact,Issues,'',Warnings),display_reply(Warnings)
+            "#,
+            "",
+            compiled,
+        );
+        assert!(
+            output.contains("LAM> 4 tools · 1 inspection · 3 shell commands\n"),
+            "{output}"
+        );
+        assert!(output.contains("LAM> 4 tools · 1 change · 2 failed · 1 declined\nBash exit status: 7\nSaved note\nTool failed. error\nAction declined."), "{output}");
+        assert!(!output.contains("secret"));
+    }
+}
+
+#[test]
 fn only_dispatcher_events_can_report_work() {
     let d = tempfile::tempdir().unwrap();
     let root = d.path().join("workspace");
@@ -397,18 +423,21 @@ fn only_dispatcher_events_can_report_work() {
             r#"
             H=ctx(32768,user,[],0,[]),
             End=[content='Done! The file has been moved.'],
-            handle_response(End,code,H,[],result(reply('Done! The file has been moved.','No tools executed this turn.'),32768,[])),
-            handle_response([content='Where should I put it?',tool_calls=[]],readonly,H,[],result(reply('Where should I put it?','No tools executed this turn.'),32768,[])),
-            handle_response([content='Verified move: a -> b'],readonly,H,[],result(reply('Verified move: a -> b','No tools executed this turn.'),32768,[])),
-            handle_response([content= @(null)],code,H,[],result(reply('',_),32768,[])),
+            handle_response(End,code,H,[],result('Done! The file has been moved.',[],32768,[])),
+            handle_response([content='Where should I put it?',tool_calls=[]],readonly,H,[],result('Where should I put it?',[],32768,[])),
+            handle_response([content='Verified move: a -> b'],readonly,H,[],result('Verified move: a -> b',[],32768,[])),
+            finish_turn(compact,[],text,reply(text,'')),
+            finish_turn(verbose,[],text,reply(text,'No tools executed this turn.')),
+            handle_response([content= @(null)],code,H,[],result('',[invalid_response],32768,[])),
             Call=json([id=a,function=json([name=read,arguments=json([path=note])])]),
-            handle_response([tool_calls=[Call,Call]],code,H,[],result(reply('','Malformed tool batch. No calls in this batch were executed.'),32768,[])),
+            handle_response([tool_calls=[Call,Call]],code,H,[],result('',[invalid_batch],32768,[])),
             run_calls(code,[Call],[],_,[],Events),
-            handle_response(End,code,H,Events,result(reply(_,'read note'),32768,[])),
-            handle_response(End,code,H,[ran(ls,0)],result(reply(_,'Bash exit status: 0 for "ls"'),32768,_)),
-            handle_response(End,code,H,[ran(ls,1)],result(reply(_,'Bash exit status: 1 for "ls"'),32768,_)),
-            handle_response(End,code,H,[saved(a)],result(reply(_,'Saved a'),32768,_)),
-            handle_response(End,code,H,[failed(tool,error)],result(reply(_,'Tool failed. error'),32768,_))
+            handle_response(End,code,H,Events,result(_,Events,32768,[])),
+            finish_turn(verbose,Events,'',reply('','read note')),
+            finish_turn(verbose,[ran(ls,0)],'',reply('','Bash exit status: 0 for "ls"')),
+            finish_turn(verbose,[ran(ls,1)],'',reply('','Bash exit status: 1 for "ls"')),
+            finish_turn(verbose,[saved(a)],'',reply('','Saved a')),
+            finish_turn(verbose,[failed(tool,error)],'',reply('','Tool failed. error'))
             "#,
             "",
             compiled,
@@ -430,7 +459,7 @@ fn move_requires_consent_and_reports_only_verified_paths() {
         let body = r#"
             Call=json([id=a,function=json([name=move,arguments='{"path":"old.txt","destination":"sub/new.txt"}'])]),
             run_calls(code,[Call],[],_,[],Events),
-            finish_turn(Events,'',Reply),display_reply(Reply)
+            finish_turn(compact,Events,'',Reply),display_reply(Reply)
         "#;
         let denied = run(&root, body, "no\n", compiled);
         assert!(denied.contains("[declined]"));

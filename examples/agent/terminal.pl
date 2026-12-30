@@ -28,6 +28,7 @@ show_help(Mode) :-
     writeln('/focus PATH Include prior file evidence. Use /focus alone to remove it.'),
     writeln('/thinking on or /thinking off  Enable and show model thinking (default off)'),
     writeln('/context   Show the goal, thinking mode and history estimate'),
+    writeln('/verbose   Toggle full tool reports or set /verbose on or /verbose off'),
     writeln('/history   Show local tool receipts, including compacted turns'),
     writeln('/reset     Clear memory and preferences, keeping the access mode'),
     writeln('/clear     Clear history and return to code mode'),
@@ -56,7 +57,8 @@ display_reply(reply(Text, Report)) :-
     ( Text == '' -> true
     ; terminal_markdown(Text, Rendered) -> format('Qwen>~n~a~n', [Rendered])
     ; terminal_text(Text, Display), format('Qwen> ~a~n', [Display]) ),
-    terminal_text(Report, Safe), format('LAM> ~a~n', [Safe]).
+    ( Report == '' -> true
+    ; terminal_text(Report, Safe), format('LAM> ~a~n', [Safe]) ).
 
 quoted(Text, Safe) :- json_encode(string(Text), Json), terminal_text(Json, Safe).
 

@@ -8,8 +8,9 @@
 turn(Mode, Line, session(Window, Prefs, Memory), Reply, session(Size, Prefs, Next)) :-
     User = json([role=user, content=string(Line)]),
     start_context(Mode, Window, Prefs, User, Memory, Context),
-    complete(Mode, Context, batch([], []), [], result(Reply, Size, Candidate)),
-    Reply = reply(Text, _),
+    complete(Mode, Context, batch([], []), [], result(Text, Events, Size, Candidate)),
+    Prefs = prefs(_, _, _, Style),
+    finish_turn(Style, Events, Text, Reply),
     Candidate = memory(History, Log),
     Memory = memory(_, Previous),
     ( Text \== '' -> Next = memory([json([role=assistant, content=string(Text)])|History], Log)
@@ -32,10 +33,9 @@ handle_response(Fields, Mode, Context, Events, Reply) :-
     ( valid_batch(Calls) -> dispatch_batch(Mode, Context, Calls, Events, Reply)
     ; Context = ctx(Size,_,_,_,Memory),
       end_turn([invalid_batch|Events], Memory, Size, Reply) ).
-handle_response(Fields, _, ctx(Size,_,_,_,Memory), Events, result(Reply, Size, Memory)) :-
+handle_response(Fields, _, ctx(Size,_,_,_,Memory), Events, result(Text, Events, Size, Memory)) :-
     option(tool_calls, Fields, [], Calls), ( Calls == [] ; Calls == @(null) ),
-    text_field(content, Fields, Text), Text \== '', !,
-    finish_turn(Events, Text, Reply).
+    text_field(content, Fields, Text), Text \== '', !.
 handle_response(_, _, ctx(Size,_,_,_,Memory), Events, Reply) :-
     end_turn([invalid_response|Events], Memory, Size, Reply).
 
@@ -49,7 +49,7 @@ dispatch_batch(Mode, Context, Calls, Events, Reply) :-
     ; stalled(Next) -> remember(Batch, Memory, Saved), end_turn([stalled|Next], Saved, Size, Reply)
     ; complete(Mode, Context, batch(Pending, Batch), Next, Reply) ).
 
-end_turn(Events, Memory, Size, result(Reply, Size, Memory)) :- finish_turn(Events, '', Reply).
+end_turn(Events, Memory, Size, result('', Events, Size, Memory)).
 
 % Only compare consecutive, non-mutating calls with identical inputs and
 % results. A changed file, a different page or a new action breaks the run.
