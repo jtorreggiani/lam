@@ -132,3 +132,35 @@ fn ontology_deduplicates_proofs_and_propagates_new_class_edges() {
     assert_eq!(answers[0], ["X = ash.", "X = pip."]);
     assert_eq!(db.evaluate().unwrap(), answers);
 }
+
+#[test]
+fn shared_facts_and_vector_views_follow_incremental_updates() {
+    use lam_core::term::Term;
+    use std::rc::Rc;
+
+    let mut db = Database::parse(
+        "item(red). item(red,1). item(red,2). label(X,Y) :- item(X,Y). ?- label(X,Y).",
+    )
+    .unwrap();
+    let first = Rc::clone(&db.shared_rows("item/2")[0]);
+    let [Term::Str(a), _] = &*first else { panic!() };
+    let [Term::Str(b), _] = &*db.shared_rows("item/2")[1] else {
+        panic!()
+    };
+    assert!(Rc::ptr_eq(a, b));
+    assert_eq!(db.rows("item/1").len(), 1);
+    assert_eq!(db.rows("item/2").len(), 2);
+    assert!(db.rows("label/2").is_empty());
+    db.saturate().unwrap();
+    assert_eq!(db.rows("label/2").len(), 2);
+    db.insert("item(red,1). item(blue,3). fresh.").unwrap();
+    assert_eq!(db.rows("fresh/0"), [Vec::<Term>::new()]);
+    assert_eq!(db.rows("item/2").len(), 3);
+    assert_eq!(db.rows("label/2").len(), 2);
+    assert_eq!(
+        db.evaluate().unwrap()[0],
+        ["X = blue, Y = 3.", "X = red, Y = 1.", "X = red, Y = 2."]
+    );
+    assert_eq!(db.rows("label/2").len(), 3);
+    assert!(Rc::ptr_eq(&first, &db.shared_rows("item/2")[0]));
+}

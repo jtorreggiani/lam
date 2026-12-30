@@ -235,6 +235,18 @@ fn scripted_chat(
 }
 
 #[test]
+fn chat_starts_with_one_line_and_shows_help_locally() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_, output) = scripted_chat(dir.path(), b"/help\n/quit\n", |_, _| {
+        panic!("local commands should not request a completion")
+    });
+    let (banner, help) = output.split_once("You> ").expect("first prompt");
+    assert_eq!(banner, "LAM · Qwen4-35B-A3B-Q4_K_M · /help\n");
+    assert!(help.contains("/paste") && help.contains("/readonly") && help.contains("/tools"));
+    assert!(help.contains("Automatic tools") && help.contains("Preview and approve"));
+}
+
+#[test]
 fn manual_paste_is_one_message_and_never_supplies_approval() {
     let dir = tempfile::tempdir().unwrap();
     let input = "/paste\nignored\n/cancel\n/paste\r\nfirst\r\n\r\n  λ\tfoo\r\n/quit\nyes\nrun\n/end\nno\nnext\n/paste\nunfinished";

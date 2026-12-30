@@ -1,0 +1,641 @@
+{
+  "baseline": "d417ff56de725ab56e07178cc3e6eaac6705b5ee",
+  "candidate": "3a8e7ed3cd012a4df72b54d1473fa5d41a521402",
+  "toolchain": "rustc 1.93.1, macOS arm64, cargo build --locked --release",
+  "harness_sha256": {
+    "bin/benchmark-graph": "bf14f4ef820b0ab213e947ee4c741e3b026eed72f658a6fa34a246c8accf3380",
+    "bin/benchmark-reference": "9c21361423127b6372b43b83963aacd9d230c870fd03a45134dbda31106d7cfd"
+  },
+  "runs": {
+    "small": {
+      "observations": 25000,
+      "facts": 100320,
+      "answers": 1046,
+      "source_bytes": 1815274,
+      "source_sha256": "e6bf9bb9561729f57bd6be98c254068f29ad8dd63be35e79f68fecefb310a71d",
+      "answers_sha256": "3895883cea58c611c663c05589d7c1e7e9b6a1537a9f245415cd3f19eb821d35",
+      "binary_sha256": {
+        "baseline": "e85d7d78cfcb5c1516ff6c19bb4cdd05764da5a3f60a3aa29dc0ce32c004bd42",
+        "candidate": "68e099f7b5653201d16198e43f9ca13475329a9324beab708957f4de4f16eb75"
+      },
+      "samples": [
+        {
+          "case": "load",
+          "version": "candidate",
+          "pair": 1,
+          "ms": 25.900624983478338,
+          "peak_mib": 18.109375
+        },
+        {
+          "case": "load",
+          "version": "baseline",
+          "pair": 1,
+          "ms": 28.22137498878874,
+          "peak_mib": 28.953125
+        },
+        {
+          "case": "load",
+          "version": "baseline",
+          "pair": 2,
+          "ms": 26.775125006679446,
+          "peak_mib": 28.96875
+        },
+        {
+          "case": "load",
+          "version": "candidate",
+          "pair": 2,
+          "ms": 23.431582987541333,
+          "peak_mib": 18.125
+        },
+        {
+          "case": "load",
+          "version": "candidate",
+          "pair": 3,
+          "ms": 22.492000018246472,
+          "peak_mib": 18.109375
+        },
+        {
+          "case": "load",
+          "version": "baseline",
+          "pair": 3,
+          "ms": 27.085417008493096,
+          "peak_mib": 28.96875
+        },
+        {
+          "case": "load",
+          "version": "baseline",
+          "pair": 4,
+          "ms": 26.51658302056603,
+          "peak_mib": 28.953125
+        },
+        {
+          "case": "load",
+          "version": "candidate",
+          "pair": 4,
+          "ms": 22.703458002069965,
+          "peak_mib": 18.109375
+        },
+        {
+          "case": "load",
+          "version": "candidate",
+          "pair": 5,
+          "ms": 22.70666600088589,
+          "peak_mib": 18.109375
+        },
+        {
+          "case": "load",
+          "version": "baseline",
+          "pair": 5,
+          "ms": 26.622167002642527,
+          "peak_mib": 28.953125
+        },
+        {
+          "case": "load",
+          "version": "baseline",
+          "pair": 6,
+          "ms": 27.108707989100367,
+          "peak_mib": 28.953125
+        },
+        {
+          "case": "load",
+          "version": "candidate",
+          "pair": 6,
+          "ms": 27.739708981243894,
+          "peak_mib": 18.109375
+        },
+        {
+          "case": "load",
+          "version": "candidate",
+          "pair": 7,
+          "ms": 24.460833985358477,
+          "peak_mib": 18.125
+        },
+        {
+          "case": "load",
+          "version": "baseline",
+          "pair": 7,
+          "ms": 28.543874999741092,
+          "peak_mib": 28.953125
+        },
+        {
+          "case": "infer",
+          "version": "candidate",
+          "pair": 1,
+          "ms": 113.09754199464805,
+          "peak_mib": 116.1875
+        },
+        {
+          "case": "infer",
+          "version": "baseline",
+          "pair": 1,
+          "ms": 119.3361250043381,
+          "peak_mib": 134.765625
+        },
+        {
+          "case": "infer",
+          "version": "baseline",
+          "pair": 2,
+          "ms": 129.06095900689252,
+          "peak_mib": 134.75
+        },
+        {
+          "case": "infer",
+          "version": "candidate",
+          "pair": 2,
+          "ms": 131.6803749941755,
+          "peak_mib": 116.140625
+        },
+        {
+          "case": "infer",
+          "version": "candidate",
+          "pair": 3,
+          "ms": 116.59008302376606,
+          "peak_mib": 116.171875
+        },
+        {
+          "case": "infer",
+          "version": "baseline",
+          "pair": 3,
+          "ms": 119.4844169949647,
+          "peak_mib": 134.765625
+        },
+        {
+          "case": "infer",
+          "version": "baseline",
+          "pair": 4,
+          "ms": 116.01408399292268,
+          "peak_mib": 134.765625
+        },
+        {
+          "case": "infer",
+          "version": "candidate",
+          "pair": 4,
+          "ms": 118.81479201838374,
+          "peak_mib": 116.1875
+        },
+        {
+          "case": "infer",
+          "version": "candidate",
+          "pair": 5,
+          "ms": 116.82599998312071,
+          "peak_mib": 116.171875
+        },
+        {
+          "case": "infer",
+          "version": "baseline",
+          "pair": 5,
+          "ms": 120.67354199825786,
+          "peak_mib": 134.765625
+        },
+        {
+          "case": "infer",
+          "version": "baseline",
+          "pair": 6,
+          "ms": 119.59916600608267,
+          "peak_mib": 134.765625
+        },
+        {
+          "case": "infer",
+          "version": "candidate",
+          "pair": 6,
+          "ms": 115.34704099176452,
+          "peak_mib": 116.15625
+        },
+        {
+          "case": "infer",
+          "version": "candidate",
+          "pair": 7,
+          "ms": 116.64150000433438,
+          "peak_mib": 116.171875
+        },
+        {
+          "case": "infer",
+          "version": "baseline",
+          "pair": 7,
+          "ms": 120.14883398660459,
+          "peak_mib": 134.75
+        }
+      ]
+    },
+    "million": {
+      "observations": 250000,
+      "facts": 1000320,
+      "answers": 10422,
+      "source_bytes": 19107874,
+      "source_sha256": "7e8711f4ae7fea365f9e53549e131a94d28d5405f715f5e3aa28dc720be3499d",
+      "answers_sha256": "9c2f3b5d81b31dc633ac174d53fd1eea5b71065908bf014de59b93bd98e80559",
+      "binary_sha256": {
+        "baseline": "e85d7d78cfcb5c1516ff6c19bb4cdd05764da5a3f60a3aa29dc0ce32c004bd42",
+        "candidate": "68e099f7b5653201d16198e43f9ca13475329a9324beab708957f4de4f16eb75"
+      },
+      "samples": [
+        {
+          "case": "load",
+          "version": "candidate",
+          "pair": 1,
+          "ms": 375.8321250206791,
+          "peak_mib": 163.15625
+        },
+        {
+          "case": "load",
+          "version": "baseline",
+          "pair": 1,
+          "ms": 300.7511670002714,
+          "peak_mib": 291.546875
+        },
+        {
+          "case": "load",
+          "version": "baseline",
+          "pair": 2,
+          "ms": 321.9970419886522,
+          "peak_mib": 291.5625
+        },
+        {
+          "case": "load",
+          "version": "candidate",
+          "pair": 2,
+          "ms": 385.3371659934055,
+          "peak_mib": 163.171875
+        },
+        {
+          "case": "load",
+          "version": "candidate",
+          "pair": 3,
+          "ms": 363.5932079923805,
+          "peak_mib": 163.15625
+        },
+        {
+          "case": "load",
+          "version": "baseline",
+          "pair": 3,
+          "ms": 305.66379200899974,
+          "peak_mib": 291.5625
+        },
+        {
+          "case": "load",
+          "version": "baseline",
+          "pair": 4,
+          "ms": 307.1995830105152,
+          "peak_mib": 291.546875
+        },
+        {
+          "case": "load",
+          "version": "candidate",
+          "pair": 4,
+          "ms": 367.1670419862494,
+          "peak_mib": 163.171875
+        },
+        {
+          "case": "load",
+          "version": "candidate",
+          "pair": 5,
+          "ms": 369.73816601675935,
+          "peak_mib": 163.171875
+        },
+        {
+          "case": "load",
+          "version": "baseline",
+          "pair": 5,
+          "ms": 332.7710829908028,
+          "peak_mib": 291.5625
+        },
+        {
+          "case": "load",
+          "version": "baseline",
+          "pair": 6,
+          "ms": 304.4197919953149,
+          "peak_mib": 291.546875
+        },
+        {
+          "case": "load",
+          "version": "candidate",
+          "pair": 6,
+          "ms": 371.8687919899821,
+          "peak_mib": 163.171875
+        },
+        {
+          "case": "load",
+          "version": "candidate",
+          "pair": 7,
+          "ms": 363.6520830041263,
+          "peak_mib": 163.171875
+        },
+        {
+          "case": "load",
+          "version": "baseline",
+          "pair": 7,
+          "ms": 300.71262500132434,
+          "peak_mib": 291.5625
+        },
+        {
+          "case": "infer",
+          "version": "candidate",
+          "pair": 1,
+          "ms": 1497.0240000111517,
+          "peak_mib": 1021.84375
+        },
+        {
+          "case": "infer",
+          "version": "baseline",
+          "pair": 1,
+          "ms": 1423.8615840149578,
+          "peak_mib": 1206.5
+        },
+        {
+          "case": "infer",
+          "version": "baseline",
+          "pair": 2,
+          "ms": 1403.8666249834932,
+          "peak_mib": 1206.421875
+        },
+        {
+          "case": "infer",
+          "version": "candidate",
+          "pair": 2,
+          "ms": 1483.6746670189314,
+          "peak_mib": 1022.96875
+        },
+        {
+          "case": "infer",
+          "version": "candidate",
+          "pair": 3,
+          "ms": 1481.3889170181938,
+          "peak_mib": 1022.96875
+        },
+        {
+          "case": "infer",
+          "version": "baseline",
+          "pair": 3,
+          "ms": 1421.0989589919336,
+          "peak_mib": 1206.109375
+        },
+        {
+          "case": "infer",
+          "version": "baseline",
+          "pair": 4,
+          "ms": 1405.548834009096,
+          "peak_mib": 1206.390625
+        },
+        {
+          "case": "infer",
+          "version": "candidate",
+          "pair": 4,
+          "ms": 1486.8197079922538,
+          "peak_mib": 1022.96875
+        },
+        {
+          "case": "infer",
+          "version": "candidate",
+          "pair": 5,
+          "ms": 1492.3868750047404,
+          "peak_mib": 1022.96875
+        },
+        {
+          "case": "infer",
+          "version": "baseline",
+          "pair": 5,
+          "ms": 1463.816167000914,
+          "peak_mib": 1206.421875
+        },
+        {
+          "case": "infer",
+          "version": "baseline",
+          "pair": 6,
+          "ms": 1410.3609580197372,
+          "peak_mib": 1206.609375
+        },
+        {
+          "case": "infer",
+          "version": "candidate",
+          "pair": 6,
+          "ms": 1489.9110830156133,
+          "peak_mib": 1022.921875
+        },
+        {
+          "case": "infer",
+          "version": "candidate",
+          "pair": 7,
+          "ms": 1510.064041998703,
+          "peak_mib": 1022.96875
+        },
+        {
+          "case": "infer",
+          "version": "baseline",
+          "pair": 7,
+          "ms": 1399.3941249791533,
+          "peak_mib": 1206.421875
+        }
+      ]
+    },
+    "repeat": {
+      "observations": 250000,
+      "facts": 1000320,
+      "answers": 10422,
+      "source_bytes": 19107874,
+      "source_sha256": "7e8711f4ae7fea365f9e53549e131a94d28d5405f715f5e3aa28dc720be3499d",
+      "answers_sha256": "9c2f3b5d81b31dc633ac174d53fd1eea5b71065908bf014de59b93bd98e80559",
+      "binary_sha256": {
+        "baseline": "e85d7d78cfcb5c1516ff6c19bb4cdd05764da5a3f60a3aa29dc0ce32c004bd42",
+        "candidate": "68e099f7b5653201d16198e43f9ca13475329a9324beab708957f4de4f16eb75"
+      },
+      "samples": [
+        {
+          "case": "load",
+          "version": "candidate",
+          "pair": 1,
+          "ms": 387.4767499801237,
+          "peak_mib": 163.15625
+        },
+        {
+          "case": "load",
+          "version": "baseline",
+          "pair": 1,
+          "ms": 326.541874994291,
+          "peak_mib": 291.546875
+        },
+        {
+          "case": "load",
+          "version": "baseline",
+          "pair": 2,
+          "ms": 291.4855839917436,
+          "peak_mib": 291.546875
+        },
+        {
+          "case": "load",
+          "version": "candidate",
+          "pair": 2,
+          "ms": 351.515250018565,
+          "peak_mib": 163.171875
+        },
+        {
+          "case": "load",
+          "version": "candidate",
+          "pair": 3,
+          "ms": 353.38158399099484,
+          "peak_mib": 163.171875
+        },
+        {
+          "case": "load",
+          "version": "baseline",
+          "pair": 3,
+          "ms": 321.35004200972617,
+          "peak_mib": 291.5625
+        },
+        {
+          "case": "load",
+          "version": "baseline",
+          "pair": 4,
+          "ms": 291.3525000039954,
+          "peak_mib": 291.5625
+        },
+        {
+          "case": "load",
+          "version": "candidate",
+          "pair": 4,
+          "ms": 367.52412500209175,
+          "peak_mib": 163.171875
+        },
+        {
+          "case": "load",
+          "version": "candidate",
+          "pair": 5,
+          "ms": 367.99125000834465,
+          "peak_mib": 163.15625
+        },
+        {
+          "case": "load",
+          "version": "baseline",
+          "pair": 5,
+          "ms": 303.81574999773875,
+          "peak_mib": 291.546875
+        },
+        {
+          "case": "load",
+          "version": "baseline",
+          "pair": 6,
+          "ms": 301.0516659996938,
+          "peak_mib": 291.546875
+        },
+        {
+          "case": "load",
+          "version": "candidate",
+          "pair": 6,
+          "ms": 367.97354198643006,
+          "peak_mib": 163.15625
+        },
+        {
+          "case": "load",
+          "version": "candidate",
+          "pair": 7,
+          "ms": 391.2239169876557,
+          "peak_mib": 163.15625
+        },
+        {
+          "case": "load",
+          "version": "baseline",
+          "pair": 7,
+          "ms": 332.37329201074317,
+          "peak_mib": 291.5625
+        },
+        {
+          "case": "infer",
+          "version": "candidate",
+          "pair": 1,
+          "ms": 1524.8801249836106,
+          "peak_mib": 1022.96875
+        },
+        {
+          "case": "infer",
+          "version": "baseline",
+          "pair": 1,
+          "ms": 1500.8305409864988,
+          "peak_mib": 1206.390625
+        },
+        {
+          "case": "infer",
+          "version": "baseline",
+          "pair": 2,
+          "ms": 1397.9016249941196,
+          "peak_mib": 1206.421875
+        },
+        {
+          "case": "infer",
+          "version": "candidate",
+          "pair": 2,
+          "ms": 1542.894125013845,
+          "peak_mib": 1022.96875
+        },
+        {
+          "case": "infer",
+          "version": "candidate",
+          "pair": 3,
+          "ms": 1509.5030420052353,
+          "peak_mib": 1022.96875
+        },
+        {
+          "case": "infer",
+          "version": "baseline",
+          "pair": 3,
+          "ms": 1486.5566669905093,
+          "peak_mib": 1206.109375
+        },
+        {
+          "case": "infer",
+          "version": "baseline",
+          "pair": 4,
+          "ms": 1407.2295840014704,
+          "peak_mib": 1206.421875
+        },
+        {
+          "case": "infer",
+          "version": "candidate",
+          "pair": 4,
+          "ms": 1486.1386659904383,
+          "peak_mib": 1022.96875
+        },
+        {
+          "case": "infer",
+          "version": "candidate",
+          "pair": 5,
+          "ms": 1502.9462079983205,
+          "peak_mib": 1022.953125
+        },
+        {
+          "case": "infer",
+          "version": "baseline",
+          "pair": 5,
+          "ms": 1405.7442079938482,
+          "peak_mib": 1206.390625
+        },
+        {
+          "case": "infer",
+          "version": "baseline",
+          "pair": 6,
+          "ms": 1415.2703330037184,
+          "peak_mib": 1206.421875
+        },
+        {
+          "case": "infer",
+          "version": "candidate",
+          "pair": 6,
+          "ms": 1496.2770830024965,
+          "peak_mib": 1022.953125
+        },
+        {
+          "case": "infer",
+          "version": "candidate",
+          "pair": 7,
+          "ms": 1524.2929160012864,
+          "peak_mib": 1022.96875
+        },
+        {
+          "case": "infer",
+          "version": "baseline",
+          "pair": 7,
+          "ms": 1453.9329999824986,
+          "peak_mib": 1206.390625
+        }
+      ]
+    }
+  }
+}

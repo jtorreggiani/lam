@@ -7,11 +7,8 @@
 
 main :-
     model(Model),
-    format('Chat with ~a. /tools, /readonly, /code, /reset, /clear, /quit~n', [Model]),
-    writeln('Files in this directory can be read automatically. Writes require yes.'),
-    writeln('Paste text and press Enter to send. Use /paste for manual multiline input.'),
-    show_tools(code), context_window(Window),
-    format('Model context: ~d tokens.~n', [Window]),
+    format('LAM · ~a · /help~n', [Model]),
+    context_window(Window),
     chat(code, session(Window, [])).
 
 chat(Mode, Session) :-
@@ -23,6 +20,7 @@ chat(Mode, Session) :-
     ).
 
 command('/quit', _, _) :- !.
+command('/help', Mode, H) :- !, show_help(Mode), chat(Mode, H).
 command('/reset', Mode, session(Window, _)) :- !, writeln('History cleared.'), chat(Mode, session(Window, [])).
 command('/clear', _, _) :- !, writeln('Context cleared.'), context_window(Window), chat(code, session(Window, [])).
 command('/tools', Mode, H) :- !, show_tools(Mode), chat(Mode, H).

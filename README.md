@@ -108,6 +108,7 @@ See the [networking guide](docs/NETWORK.md) for a runnable
 [client](examples/network/client.pl), predicate reference and limits.
 The [local Qwen chat](docs/NETWORK.md#chat-with-local-qwen) can search
 project files, read line ranges, preview grouped edits and run tests.
+Start it with `just agent` or run the Cargo command directly.
 
 ```sh
 cargo run --features agent -- examples/agent/main.pl --execute
@@ -386,9 +387,14 @@ with several new rows, the first such position owns the combination.
 Earlier inputs range over old rows and later inputs range over all rows.
 A failed round leaves its changes pending. The planner can use a unique
 bound column to prove at most one match within the current snapshot.
-Repeated output variables share a projection register. The frontend
-currently rebuilds the LAM fact image for each join. Prolog
-keeps ordered alternatives, including duplicate answers.
+Repeated output variables share a projection register. Each join streams
+immutable rows into the shared loader and builds indexes for that frozen
+view. Prolog keeps ordered alternatives, including duplicate answers.
+
+For large relations, use `shared_rows("path/2")` to borrow the stored rows.
+The original `rows` method caches a copy as vectors on first access.
+See the [graph measurements](docs/GRAPH_OPTIMIZATION.md) for the cost of
+loading and querying up to ten million facts.
 
 ### Embedding and optional services
 

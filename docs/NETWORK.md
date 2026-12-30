@@ -35,7 +35,9 @@ alias `Qwen4-35B-A3B-Q4_K_M` on port 9931. The [terminal chat](../examples/agent
 uses its launch directory as the workspace. **The chat can send file contents
 to the model automatically.** Choose a project you're comfortable sharing.
 
-Run the full tool set from the LAM repository with
+Run `just agent` from the LAM repository to start the chat with the full
+tool set. The recipe uses the repository root as the workspace. Without
+`just`, run the equivalent Cargo command.
 
 ```sh
 cargo run --features agent -- examples/agent/main.pl --execute
@@ -94,10 +96,12 @@ Review the paths and commit message in the command preview before typing
 not require a remote. The chat instructs the model to push only when
 explicitly requested.
 
-Use `/tools` to see the available tools, `/readonly` to disable changes and
+Use `/help` for the command list and current permissions, or `/tools` for
+just the available tools and permissions. Use `/readonly` to disable changes and
 commands, and `/code` to restore the tools compiled into the executable.
 The chat enforces read-only mode when dispatching each call. Use `/reset`
-to clear history without changing modes and `/quit` or Ctrl-D to exit.
+to clear history without changing modes, `/clear` to start fresh in code
+mode, and `/quit` or Ctrl-D to exit.
 
 ### Markdown replies
 

@@ -1,0 +1,110 @@
+#!/usr/bin/env python3
+"""Measure Datalog ingestion and recursive inference on a synthetic observation graph."""
+import argparse
+import hashlib
+import json
+from pathlib import Path
+import runpy
+import signal
+from statistics import median
+import subprocess
+import sys
+import tempfile
+
+ROOT = Path(__file__).resolve().parent.parent
+REFERENCE = runpy.run_path(str(ROOT / "bin" / "benchmark-reference"))
+
+
+def graph(path, count):
+    # Each species belongs to one family and each family to one order.
+    # Extra edges give some observations two proofs of the same order.
+    with path.open("w", encoding="ascii") as out:
+        for i in range(count):
+            out.write(f"kind({i},s{i % 256}). site({i},{i % 997}). "
+                      f"observer({i},{i % 4093}). quality({i},{i % 3}).\n")
+        for i in range(256):
+            out.write(f"parent(s{i},f{i // 8}).\n")
+            if i % 8 == 0:
+                out.write(f"parent(s{i},o{i // 32}).\n")
+        for i in range(32):
+            out.write(f"parent(f{i},o{i // 4}).\n")
+        out.write("kind(X,P) :- kind(X,C), parent(C,P).\n"
+                  "?- kind(X,o0), quality(X,1), site(X,S), observer(X,A).\n")
+
+    # Compute the selected IDs directly, independently of rule evaluation.
+    lines = sorted(f"X = {i}, S = {i % 997}, A = {i % 4093}.\n"
+                   for i in range(1, count, 3) if i % 256 < 32)
+    return "".join(lines).encode("ascii")
+
+
+def digest(path):
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("samples", type=int, nargs="?", default=7)
+    parser.add_argument("--observations", type=int, default=250_000)
+    parser.add_argument("--candidate", type=Path)
+    parser.add_argument("--baseline", type=Path)
+    parser.add_argument("--json", type=Path, help="save raw times in ms and peak RSS in MiB")
+    args = parser.parse_args()
+    if args.samples < 1 or args.observations < 2:
+        parser.error("use at least one sample and two observations")
+    if sys.platform not in ("darwin", "linux"):
+        parser.error("peak RSS measurement requires macOS or Linux")
+    candidate = (args.candidate or REFERENCE["LAM"]).resolve()
+    binaries = {}
+    if args.baseline:
+        baseline = args.baseline.resolve()
+        if not baseline.is_file() or baseline == candidate or (
+            candidate.exists() and baseline.samefile(candidate)
+        ):
+            parser.error("provide a separate saved baseline executable")
+        binaries["baseline"] = baseline
+    if not args.candidate:
+        subprocess.run(["cargo", "build", "--locked", "--release", "--bin", "lamc"],
+                       cwd=ROOT, check=True)
+    if not candidate.is_file():
+        parser.error("candidate executable does not exist")
+    binaries["candidate"] = candidate
+    signal.signal(signal.SIGALRM, REFERENCE["timeout"])
+    with tempfile.TemporaryDirectory() as temp:
+        path = Path(temp) / "graph.dl"
+        answers = graph(path, args.observations)
+        report = {
+            "observations": args.observations,
+            "facts": 4 * args.observations + 320,
+            "answers": answers.count(b"\n"),
+            "source_bytes": path.stat().st_size,
+            "source_sha256": digest(path),
+            "answers_sha256": hashlib.sha256(answers).hexdigest(),
+            "binary_sha256": {key: digest(binary) for key, binary in binaries.items()},
+            "samples": [],
+        }
+        print(f"{report['facts']:,} facts, {report['answers']:,} answers, "
+              f"{args.samples} samples after warmup", flush=True)
+        for case, option, expected in [("load", "--check", b""), ("infer", "-x", answers)]:
+            order = list(binaries)
+            for i in range(args.samples + 1):
+                for version in order:
+                    cmd = [str(binaries[version]), str(path), option]
+                    ms, mib = REFERENCE["sample"]([cmd], temp, expected)
+                    if i:
+                        report["samples"].append(dict(case=case, version=version,
+                                                      pair=i, ms=ms, peak_mib=mib))
+                order.reverse()
+            for version in binaries:
+                rows = [r for r in report["samples"]
+                        if r["case"] == case and r["version"] == version]
+                mid = median(r["ms"] for r in rows)
+                mad = median(abs(r["ms"] - mid) for r in rows)
+                peak = median(r["peak_mib"] for r in rows)
+                print(f"{case:6} {version:10} {mid:9.2f} ms  {mad:6.2f} MAD  "
+                      f"{peak:8.2f} MiB", flush=True)
+        if args.json:
+            args.json.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+
+
+if __name__ == "__main__":
+    main()

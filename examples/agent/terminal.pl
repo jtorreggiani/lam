@@ -20,6 +20,16 @@ read_block(Previous, Input) :-
         read_block(block(Next), Input)
     ; Input = Answer ).
 
+show_help(Mode) :-
+    writeln('/paste     Write multiple lines. Send with /end or discard with /cancel.'),
+    writeln('/readonly  Allow file inspection only'),
+    writeln('/code      Enable approved changes'),
+    writeln('/reset     Clear history and keep the current mode'),
+    writeln('/clear     Clear history and return to code mode'),
+    writeln('/tools     Show tools and permissions'),
+    writeln('/quit      Exit'),
+    nl, show_tools(Mode).
+
 show_tools(Mode) :-
     writeln('Automatic tools: ls, find, grep, read'),
     ( Mode == readonly -> writeln('Read-only mode. Use /code to enable changes.')

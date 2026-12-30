@@ -280,15 +280,39 @@ enum HeadExit {
     Tail { pred: u32, by_tag: [u32; 5] },
 }
 
-// Only immediate arguments in register order can bypass location decoding.
-// Repeated variables, compounds and non-facts retain the normal match stream.
-fn fact_row(hops: &[HOp], arity: u32) -> Option<Rc<[Cell]>> {
-    if hops.len() != arity as usize { return None; }
-    hops.iter().enumerate().map(|(i, h)| match *h {
-        HOp::GetAtom { atom, loc: Loc::Reg(r) } if r as usize == i => Some(Cell::atm(atom)),
-        HOp::GetInt { val, loc: Loc::Reg(r) } if r as usize == i => Some(Cell::immediate(val)),
-        _ => None,
-    }).collect()
+// The instruction already has space for four immediate cells. Keeping
+// short facts inline makes the code vector their only allocation.
+#[derive(Debug, Clone)]
+enum FactRow {
+    Inline { cells: [Cell; 4], len: usize },
+    Wide(Rc<[Cell]>),
+}
+
+impl FactRow {
+    fn from_patterns(patterns: &[CTerm]) -> Option<Self> {
+        fn immediate(term: &CTerm) -> Option<Cell> {
+            match term {
+                CTerm::Int(n) => Some(Cell::immediate(*n)),
+                CTerm::Atom(id) => Some(Cell::atm(*id)),
+                _ => None,
+            }
+        }
+        let mut cells = [Cell::EMPTY; 4];
+        if patterns.len() > cells.len() {
+            return Some(Self::Wide(patterns.iter().map(immediate).collect::<Option<_>>()?));
+        }
+        for (slot, pattern) in cells.iter_mut().zip(patterns) {
+            *slot = immediate(pattern)?;
+        }
+        Some(Self::Inline { cells, len: patterns.len() })
+    }
+
+    fn cells(&self) -> &[Cell] {
+        match self {
+            Self::Inline { cells, len } => &cells[..*len],
+            Self::Wide(row) => row,
+        }
+    }
 }
 
 // A known outer tag can rule out every clause but one. The target still
@@ -330,7 +354,7 @@ enum Op {
     /// of argument registers the head consumes.
     Head { nvars: u32, arity: u32, prefix: u32, exit: HeadExit, hops: Rc<[HOp]> },
     /// A fact consisting solely of immediate argument values.
-    Fact(Rc<[Cell]>),
+    Fact(FactRow),
     /// Fused call: run the flattened argument-build stream, then transfer.
     Call { target: Target, hops: Rc<[HOp]> },
     /// Fused last call: like Call but pushes no frame.
@@ -802,6 +826,9 @@ fn offset(expr: &AExpr) -> Option<(u32, i64)> {
 }
 
 fn head_key(op: &Op, arg: u32) -> u64 {
+    if let Op::Fact(row) = op {
+        return row.cells().get(arg as usize).map_or(ANY_KEY, |cell| cell.0);
+    }
     let Op::Head { hops, .. } = op else { return ANY_KEY };
     for hop in hops.iter() {
         match *hop {
@@ -989,12 +1016,22 @@ impl<H: Host> Tagged<H> {
             };
         }
 
-        for p in pre.into_iter().map(Some).chain(templates) {
+        let mut stream = pre.into_iter().map(Some).chain(templates).peekable();
+        while let Some(p) = stream.next() {
             let op = match p? {
                 Pre::Head { nvars, patterns } => {
                     finish_ctx!();
                     ctx = ClauseCtx::new(nvars);
                     ctx_head = Some(ops.len());
+                    // Only a closed scalar head with an immediate return
+                    // can omit the match stream and activation. Keep the
+                    // Proceed at its own PC for other incoming edges.
+                    if nvars == 0 && matches!(stream.peek(), Some(Some(Pre::Proceed))) {
+                        if let Some(row) = FactRow::from_patterns(&patterns) {
+                            ops.push(Op::Fact(row));
+                            continue;
+                        }
+                    }
                     let mut hops = Vec::new();
                     let arity = patterns.len() as u32;
                     for (i, pat) in patterns.into_vec().into_iter().enumerate() {
@@ -1060,6 +1097,7 @@ impl<H: Host> Tagged<H> {
                 pred.tags.push(head_key(head, 0));
                 pred.width = pred.width.max(match head {
                     Op::Head { arity, .. } => *arity,
+                    Op::Fact(row) => row.cells().len() as u32,
                     _ => u32::MAX,
                 });
             }
@@ -1084,6 +1122,7 @@ impl<H: Host> Tagged<H> {
         for op in &ops {
             match op {
                 Op::Head { arity, .. } => nregs = nregs.max(*arity as usize),
+                Op::Fact(row) => nregs = nregs.max(row.cells().len()),
                 Op::Control(Control::Choice(_)) => observable_regs = usize::MAX,
                 Op::Call { target, hops } | Op::TailCall { target, hops } => {
                     let supplied = widths.next()?;
@@ -1117,7 +1156,7 @@ impl<H: Host> Tagged<H> {
         // on a tail transfer. A bare return needs no new continuation.
         let mut in_clause = false;
         for i in 0..ops.len().saturating_sub(1) {
-            in_clause |= matches!(ops[i], Op::Head { .. });
+            in_clause |= matches!(ops[i], Op::Head { .. } | Op::Fact(_));
             if in_clause && matches!(ops[i + 1], Op::Proceed) {
                 if let Op::Call { target: target @ Target::Pred(_), hops } = &ops[i] {
                     ops[i] = Op::TailCall { target: *target, hops: Rc::clone(hops) };
@@ -1147,13 +1186,7 @@ impl<H: Host> Tagged<H> {
         for i in 0..ops.len() {
             let (here, after) = ops[i..].split_first_mut()?;
             match here {
-                Op::Head { nvars, arity, prefix, hops, exit } => {
-                    if *nvars == 0 && matches!(after.first(), Some(Op::Proceed)) {
-                        if let Some(row) = fact_row(hops, *arity) {
-                            *here = Op::Fact(row);
-                            continue;
-                        }
-                    }
+                Op::Head { prefix, hops, exit, .. } => {
                     *exit = match after.first() {
                         // Read only after the entire head succeeds. Keep
                         // the original instruction for other entry edges.
@@ -2383,7 +2416,7 @@ impl<H: Host> Tagged<H> {
             Op::Fact(row) => {
                 self.var_base = self.uf.len();
                 self.storage.cur_nvars = 0;
-                for (i, &value) in row.iter().enumerate() {
+                for (i, &value) in row.cells().iter().enumerate() {
                     let arg = self.deref(self.registers[i]);
                     if arg.tag() == TAG_REF {
                         self.bind(arg.addr(), value);

@@ -1,10 +1,14 @@
 //! Positive, function-free Datalog. Variables are local to a rule or query.
-use super::{Call, Database, Rule, Term};
-use std::collections::HashSet;
+use super::{Call, Database, Row, Rule, Term};
+use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 
 struct Parser<'a> {
     rest: &'a str,
     vars: Vec<String>,
+    atoms: HashSet<Rc<str>>,
+    relations: HashMap<(&'a str, usize), Rc<str>>,
+    args: Vec<Term>,
 }
 
 impl<'a> Parser<'a> {
@@ -62,7 +66,12 @@ impl<'a> Parser<'a> {
                 .map_err(|e| e.to_string());
         }
         if word.as_bytes()[0].is_ascii_lowercase() {
-            return Ok(Term::str(word));
+            if let Some(atom) = self.atoms.get(word) {
+                return Ok(Term::Str(Rc::clone(atom)));
+            }
+            let atom = Rc::<str>::from(word);
+            self.atoms.insert(Rc::clone(&atom));
+            return Ok(Term::Str(atom));
         }
         let index = if word == "_" {
             None
@@ -74,30 +83,41 @@ impl<'a> Parser<'a> {
             self.vars.len() - 1
         })))
     }
-    fn atom(&mut self) -> Result<Call, String> {
+    fn atom(&mut self) -> Result<(Rc<str>, Row), String> {
         let name = self.word()?;
         if !name.as_bytes()[0].is_ascii_lowercase() {
             return Err("expected lowercase relation name".into());
         }
-        let mut args = vec![];
+        self.args.clear();
         if self.take("(") {
             loop {
-                args.push(self.term()?);
+                let term = self.term()?;
+                self.args.push(term);
                 if !self.take(",") {
                     break;
                 }
             }
             self.expect(")")?;
         }
+        let arity = self.args.len();
+        let relation = self
+            .relations
+            .entry((name, arity))
+            .or_insert_with(|| Rc::from(format!("{name}/{arity}")));
+        Ok((Rc::clone(relation), self.args.drain(..).collect()))
+    }
+
+    fn call(&mut self) -> Result<Call, String> {
+        let (relation, args) = self.atom()?;
         Ok(Call {
-            relation: format!("{name}/{}", args.len()),
-            args: args.into(),
+            relation: relation.to_string(),
+            args,
         })
     }
     fn goals(&mut self) -> Result<Vec<Call>, String> {
-        let mut calls = vec![self.atom()?];
+        let mut calls = vec![self.call()?];
         while self.take(",") {
-            calls.push(self.atom()?);
+            calls.push(self.call()?);
         }
         self.expect(".")?;
         Ok(calls)
@@ -108,11 +128,17 @@ pub(super) fn parse(source: &str) -> Result<Database, String> {
     let mut p = Parser {
         rest: source,
         vars: vec![],
+        atoms: HashSet::new(),
+        relations: HashMap::new(),
+        args: Vec::new(),
     };
     let mut db = Database::default();
     loop {
         p.skip();
         if p.rest.is_empty() {
+            for name in p.relations.into_values() {
+                db.exports.entry(name.to_string()).or_default();
+            }
             return Ok(db);
         }
         p.vars.clear();
@@ -121,8 +147,12 @@ pub(super) fn parse(source: &str) -> Result<Database, String> {
             db.queries.push((calls, p.vars.clone()));
             continue;
         }
-        let head = p.atom()?;
+        let (relation, args) = p.atom()?;
         if p.take(":-") {
+            let head = Call {
+                relation: relation.to_string(),
+                args,
+            };
             let body = p.goals()?;
             let bound: HashSet<_> = body.iter().flat_map(|g| g.args.iter()).collect();
             if head
@@ -145,7 +175,7 @@ pub(super) fn parse(source: &str) -> Result<Database, String> {
             if !p.vars.is_empty() {
                 return Err("facts must be ground".into());
             }
-            db.tables.insert(head.relation, head.args.to_vec());
+            db.tables.insert_named(&relation, args);
         }
     }
 }

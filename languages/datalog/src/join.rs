@@ -1,18 +1,23 @@
 //! Compile a frozen set join to ordinary LAM clauses, then project its answers.
-use super::{Relations, Row};
+use super::Relations;
+use lam_compiler::Facts;
 use lam_core::machine::Program;
-use lam_ir::{Call, Clause, Goal, Instruction, Module, Term};
+use lam_ir::{Call, Goal, Instruction, Term};
 use std::collections::HashMap;
 
-fn plan_join(
-    tables: &Relations,
+struct Join<'a> {
+    groups: Vec<Facts<'a>>,
+    entry: Vec<Goal>,
+}
+
+fn plan_join<'a>(
+    tables: &'a Relations,
     body: &[Call],
     delta: Option<usize>,
-) -> Result<Option<Module>, String> {
-    let mut module = Module::default();
+) -> Result<Option<Join<'a>>, String> {
     let mut sizes = HashMap::new();
     let mut goals = body.to_vec();
-    let mut inputs = Vec::new();
+    let mut groups = Vec::new();
     for (i, call) in goals.iter_mut().enumerate() {
         let rows = if let Some(changed) = delta {
             let view = tables.input(&call.relation, i, changed);
@@ -33,27 +38,15 @@ fn plan_join(
         if sizes.insert(call.relation.clone(), rows.len()).is_some() {
             continue;
         }
-        inputs.push((i, rows));
+        groups.push(Facts {
+            relation: call.relation.clone(),
+            rows,
+        });
     }
-    // A single empty input makes the conjunction empty. Only build
-    // fact clauses once every input has passed that check.
-    let mut views = HashMap::new();
-    for (position, rows) in inputs {
-        let relation = &goals[position].relation;
-        views.insert(relation.as_str(), rows);
-        for row in rows {
-            module.clauses.push(Clause {
-                head: Call {
-                    relation: relation.clone(),
-                    args: row.clone().into(),
-                },
-                locals: 0,
-                goals: vec![],
-                needs_frame: false,
-                source: None,
-            });
-        }
-    }
+    let views: HashMap<_, _> = groups
+        .iter()
+        .map(|group| (group.relation.as_str(), group.rows))
+        .collect();
     // Compute evidence only when there is a choice of probes. Cache
     // it for this frozen view, never across insertions or rounds.
     let mut keys = HashMap::new();
@@ -66,12 +59,11 @@ fn plan_join(
             views[name].iter().all(|row| seen.insert(&row[column]))
         })
     })?;
-    for probe in plan {
-        module
-            .entry
-            .push(Goal::Invoke(goals[probe.position].clone()));
-    }
-    Ok(Some(module))
+    let entry = plan
+        .into_iter()
+        .map(|probe| Goal::Invoke(goals[probe.position].clone()))
+        .collect();
+    Ok(Some(Join { groups, entry }))
 }
 
 pub(super) fn join(
@@ -79,9 +71,9 @@ pub(super) fn join(
     body: &[Call],
     delta: Option<usize>,
     projection: &[Term],
-    mut accept: impl FnMut(Row),
+    mut accept: impl FnMut(Vec<Term>),
 ) -> Result<(), String> {
-    let Some(mut module) = plan_join(tables, body, delta)? else {
+    let Some(mut join) = plan_join(tables, body, delta)? else {
         return Ok(());
     };
     // Only variables need machine outputs. Head constants are immutable.
@@ -97,7 +89,7 @@ pub(super) fn join(
             _ => None,
         })
         .collect();
-    module.entry.push(Goal::Block(
+    join.entry.push(Goal::Block(
         outputs
             .iter()
             .enumerate()
@@ -108,7 +100,7 @@ pub(super) fn join(
             })
             .collect(),
     ));
-    let program: Program<()> = lam_compiler::load(module);
+    let program: Program<()> = lam_compiler::load_facts(&join.groups, &join.entry);
     for result in program.answers(outputs.len()) {
         let values = result.map_err(|e| e.to_string())?;
         // Outputs were allocated in order of first occurrence.

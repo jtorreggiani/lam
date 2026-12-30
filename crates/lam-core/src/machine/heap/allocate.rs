@@ -113,7 +113,9 @@ fn operands(op: &mut Op, mut visit: impl FnMut(&mut u32, Access)) {
             }
         }
         Op::PutVar { off, .. } | Op::TypeTest { src: off, .. } => visit(off, Read),
-        Op::CompareSlots { .. } | Op::CompareInt { .. } | Op::Offset { .. } => unreachable!("allocate before lowering"),
+        Op::CompareSlots { .. } | Op::CompareInt { .. } | Op::Offset { .. } => {
+            unreachable!("allocate before lowering")
+        }
         Op::Control(_)
         | Op::PutAtom { .. }
         | Op::Fact(_)
@@ -175,7 +177,9 @@ fn clause(code: &mut [Op], count: u32, args: u32) -> Option<usize> {
             // choice point. Later permanent slots can be revisited by a
             // call retry and must still use trailed unification.
             assign |= matches!(access, Access::UnifyResult)
-                && life[i].first.is_some_and(|chunk| chunk == 0 || *v & TEMP != 0);
+                && life[i]
+                    .first
+                    .is_some_and(|chunk| chunk == 0 || *v & TEMP != 0);
             life[i].first = None;
         });
         if let Op::Is { fresh, .. } = op {
@@ -380,19 +384,26 @@ pub(super) fn allocate(ops: &mut [Op], args: u32, entry_vars: usize) -> Option<u
     let mut width = 0;
     let mut start = ops
         .iter()
-        .position(|op| matches!(op, Op::Head { .. }))
+        .position(|op| matches!(op, Op::Head { .. } | Op::Fact(_)))
         .unwrap_or(ops.len());
     if ops[..start].iter().any(|op| matches!(op, Op::Control(_))) {
         control_block(&mut ops[..start], 0, entry_vars.try_into().ok()?)?;
     }
     while start < ops.len() {
-        let Op::Head { nvars, .. } = ops[start] else {
-            start += 1;
-            continue;
+        let nvars = match ops[start] {
+            Op::Head { nvars, .. } => nvars,
+            Op::Fact(_) => 0,
+            _ => unreachable!("expected a clause boundary"),
         };
         let end = (start + 1..ops.len())
-            .find(|&i| matches!(ops[i], Op::Head { .. }))
+            .find(|&i| matches!(ops[i], Op::Head { .. } | Op::Fact(_)))
             .unwrap_or(ops.len());
+        // A standalone immediate fact has no operands or scratch
+        // registers. Still validate any trailing code after its return.
+        if matches!(&ops[start..end], [Op::Fact(_), Op::Proceed]) {
+            start = end;
+            continue;
+        }
         if ops[start..end]
             .iter()
             .any(|op| matches!(op, Op::Control(_)))
@@ -424,7 +435,8 @@ mod tests {
         // Only B crosses a call. The second arithmetic result reuses
         // scratch space that ceased to be live at the first call.
         let sizes: Vec<_> = m
-            .code.0
+            .code
+            .0
             .iter()
             .filter_map(|op| match op {
                 Op::Head { nvars, .. } => Some(*nvars),

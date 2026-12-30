@@ -1,5 +1,5 @@
 use hashbrown::{hash_table, HashTable};
-use std::collections::{hash_map::Entry, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 use std::hash::{BuildHasher, Hash, RandomState};
 
 /// Append-only relation with a delta boundary for fixed-point evaluation.
@@ -8,6 +8,7 @@ pub struct Table<T> {
     rows: Vec<T>,
     // Append-only storage keeps indices stable even when the vector grows.
     index: HashTable<usize>,
+    row_hashes: Vec<u64>,
     hashes: RandomState,
     boundary: usize,
 }
@@ -17,6 +18,7 @@ impl<T> Default for Table<T> {
         Self {
             rows: Vec::new(),
             index: HashTable::new(),
+            row_hashes: Vec::new(),
             hashes: RandomState::new(),
             boundary: 0,
         }
@@ -28,15 +30,19 @@ impl<T> Table<T> {
     where
         T: Eq + Hash,
     {
+        // Growing the index can now relocate entries without visiting row
+        // payloads. A hash match alone never establishes equality.
+        let hash = self.hashes.hash_one(&value);
         let entry = self.index.entry(
-            self.hashes.hash_one(&value),
-            |&i| self.rows[i] == value,
-            |&i| self.hashes.hash_one(&self.rows[i]),
+            hash,
+            |&i| self.row_hashes[i] == hash && self.rows[i] == value,
+            |&i| self.row_hashes[i],
         );
         let hash_table::Entry::Vacant(slot) = entry else {
             return false;
         };
         self.rows.push(value);
+        self.row_hashes.push(hash);
         slot.insert(self.rows.len() - 1);
         true
     }
@@ -88,17 +94,22 @@ impl<T: Eq + Hash, W> Tables<T, W> {
     }
 
     pub fn insert(&mut self, name: String, row: T) -> bool {
-        let mut entry = match self.data.entry(name) {
-            Entry::Occupied(entry) => entry,
-            Entry::Vacant(entry) => entry.insert_entry(Table::default()),
+        self.insert_named(&name, row)
+    }
+
+    /// Reuse an interned relation name. An active relation already owns
+    /// its table key and a pending wakeup.
+    pub fn insert_named(&mut self, name: &str, row: T) -> bool {
+        let table = match self.data.get_mut(name) {
+            Some(table) => table,
+            None => self.data.entry(name.to_owned()).or_default(),
         };
-        let table = entry.get_mut();
         let idle = table.delta().is_empty();
         if !table.insert(row) {
             return false;
         }
         if idle {
-            self.active.push(entry.key().clone());
+            self.active.push(name.to_owned());
         }
         true
     }

@@ -190,3 +190,30 @@ fn non_clone_rows_survive_collisions_growth_and_delta_changes() {
         assert_eq!(copied, (0..start + 128).collect::<Vec<_>>());
     }
 }
+
+#[test]
+fn growing_the_table_hashes_each_incoming_row_once() {
+    use std::cell::Cell;
+    use std::hash::{Hash, Hasher};
+
+    struct Counted<'a>(usize, &'a Cell<usize>);
+    impl PartialEq for Counted<'_> {
+        fn eq(&self, other: &Self) -> bool {
+            self.0 == other.0
+        }
+    }
+    impl Eq for Counted<'_> {}
+    impl Hash for Counted<'_> {
+        fn hash<H: Hasher>(&self, state: &mut H) {
+            self.1.set(self.1.get() + 1);
+            self.0.hash(state);
+        }
+    }
+    let calls = Cell::new(0);
+    let mut table = Table::default();
+    for i in 0..4096 {
+        assert!(table.insert(Counted(i, &calls)));
+    }
+    assert!(!table.insert(Counted(7, &calls)));
+    assert_eq!(calls.get(), 4097);
+}

@@ -56,6 +56,12 @@ per-operation times. A noisy engine retains its samples but has no entry in
 
 ## Independent measurements
 
+The [immutable fact experiments](GRAPH_OPTIMIZATION.md) follow up on the
+loading regression and extend the comparison to ten million facts.
+
+The [knowledge graph baseline](KNOWLEDGE_GRAPH.md) compares loading and
+recursive inference on 100,320 and 1,000,320 Datalog facts.
+
 See [relation storage and inference](RELATION_STORAGE.md) for the table
 experiment, its limitations and the ontology example.
 

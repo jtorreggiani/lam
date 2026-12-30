@@ -151,3 +151,12 @@ pub fn assemble(module: Module) -> Image {
     }
     (code, catalog)
 }
+
+mod facts;
+pub use facts::Facts;
+
+/// Load ordered ground facts and a query without building a Clause per row.
+/// The caller supplies immutable, variable-free rows with the named arity.
+pub fn load_facts<H: Host>(groups: &[Facts<'_>], entry: &[Goal]) -> Program<H> {
+    Program::load(facts::FactSource { groups, entry })
+}

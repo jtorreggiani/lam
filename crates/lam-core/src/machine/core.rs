@@ -284,7 +284,17 @@ impl<H: Host> Vm<H> {
                 | Instruction::GetStructure { register, .. }
                 | Instruction::PutStr { register, .. }
                 | Instruction::GetStr { register, .. }
+                | Instruction::PutTerm { register, .. }
+                | Instruction::GetTerm { register, .. }
                 | Instruction::GetLocal { register, .. } => note(*register),
+                // Fused instructions address argument registers implicitly.
+                Instruction::ClauseHead { patterns: args, .. }
+                | Instruction::CallArgs { args, .. }
+                | Instruction::TailCallArgs { args, .. } => {
+                    if let Some(last) = args.len().checked_sub(1) {
+                        note(last);
+                    }
+                },
                 Instruction::ArithmeticIs { target, .. } => note(*target),
                 Instruction::IndexedCall { index_register, .. } => note(*index_register),
                 Instruction::MultiIndexedCall { index_registers, .. } => {
