@@ -106,8 +106,17 @@ use `cargo build --features json`. Both capabilities are off by default.
 See the [networking guide](docs/NETWORK.md) for a runnable
 [Prolog server](examples/network/server.pl) and
 [client](examples/network/client.pl), predicate reference and limits.
-The [local Qwen chat](docs/NETWORK.md#chat-with-local-qwen) can read
-project files automatically and preview edits for your approval.
+The [local Qwen chat](docs/NETWORK.md#chat-with-local-qwen) can search
+project files, read line ranges, preview grouped edits and run tests.
+
+```sh
+cargo run --features agent -- examples/network/chat.pl --execute
+```
+
+File reads are automatic. Type `yes` to save a previewed change or `run`
+to approve a Bash command with your full user permissions. Use
+`--features network` to omit Bash or enter `/readonly` in the chat to
+disable both commands and writes.
 
 ### Prolog I/O helpers
 

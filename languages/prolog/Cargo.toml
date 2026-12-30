@@ -12,7 +12,12 @@ serde_json = { version = "1", features = ["preserve_order"], optional = true }
 
 [features]
 json = ["dep:serde_json"]
-network = ["json", "dep:lam-net"]
+network = ["json", "dep:lam-net", "search"]
+search = ["dep:regex", "dep:globset", "dep:ignore"]
+shell = ["rustix/process"]
 
 [target.'cfg(unix)'.dependencies]
 rustix = { version = "0.38", features = ["fs"] }
+regex = { version = "1", optional = true }
+globset = { version = "0.4", optional = true }
+ignore = { version = "0.4", optional = true }

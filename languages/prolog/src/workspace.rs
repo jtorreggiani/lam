@@ -15,13 +15,21 @@ use std::{
     sync::atomic::{AtomicUsize, Ordering},
 };
 
-const MAX_BYTES: usize = 64 * 1024;
+const DEFAULT_BYTES: usize = 64 * 1024;
+const FILE_BYTES: usize = 4 * 1024 * 1024;
 const MAX_ENTRIES: usize = 256;
 
+#[cfg(feature = "search")]
+mod search;
+
 pub(crate) fn supported(name: &str, arity: usize) -> bool {
+    #[cfg(feature = "search")]
+    if arity == 4 && matches!(name, "workspace_read" | "workspace_search") {
+        return true;
+    }
     matches!(
         (name, arity),
-        ("workspace_file" | "workspace_list", 2) | ("workspace_write", 3)
+        ("workspace_list", 2) | ("workspace_file", 2 | 3) | ("workspace_write", 3 | 4)
     )
 }
 
@@ -29,12 +37,8 @@ fn allowed(name: &str) -> bool {
     let lower = name.to_ascii_lowercase();
     !name.starts_with('.')
         && name.trim() == name
-        && !name.contains([
-            '\u{202a}', '\u{202b}', '\u{202c}', '\u{202d}', '\u{202e}', '\u{2066}', '\u{2067}',
-            '\u{2068}', '\u{2069}',
-        ])
         && !name.contains(['\\', ':'])
-        && !name.chars().any(char::is_control)
+        && !name.chars().any(crate::text::hidden_control)
         && ![".pem", ".key", ".p12", ".pfx", ".env"]
             .iter()
             .any(|s| lower.ends_with(s))
@@ -47,12 +51,16 @@ fn allowed(name: &str) -> bool {
 // Open each component relative to its already opened parent. A symlink
 // anywhere in a path must never redirect a subsequent read or write.
 fn resolve(path: &str, directory: bool) -> io::Result<(File, Option<&str>)> {
+    resolve_with(path, directory, false)
+}
+
+fn resolve_with(path: &str, directory: bool, create: bool) -> io::Result<(File, Option<&str>)> {
     if path.is_empty() || (!directory && path.ends_with('/')) {
         return Err(io::Error::other("expected a relative path"));
     }
-    let mut dir = File::open(".")?;
-    let mut parts = Path::new(path).components().peekable();
-    while let Some(part) = parts.next() {
+    // Validate the entire path before looking up or creating any parents.
+    let mut parts = Vec::new();
+    for part in Path::new(path).components() {
         if part == Component::CurDir {
             continue;
         }
@@ -63,27 +71,39 @@ fn resolve(path: &str, directory: bool) -> io::Result<(File, Option<&str>)> {
             .to_str()
             .filter(|s| allowed(s))
             .ok_or_else(|| io::Error::other("restricted path"))?;
-        if parts.peek().is_none() && !directory {
-            return Ok((dir, Some(name)));
+        parts.push(name);
+    }
+    let leaf = if directory {
+        None
+    } else {
+        Some(
+            parts
+                .pop()
+                .ok_or_else(|| io::Error::other("expected file path"))?,
+        )
+    };
+    let mut dir = File::open(".")?;
+    for name in parts {
+        let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+        let open = || fs::openat(&dir, name, flags, Mode::empty());
+        dir = match open() {
+            Err(rustix::io::Errno::NOENT) if create => {
+                match fs::mkdirat(&dir, name, Mode::from_raw_mode(0o700)) {
+                    Ok(()) | Err(rustix::io::Errno::EXIST) => (),
+                    Err(e) => return Err(e.into()),
+                }
+                open()?
+            }
+            result => result?,
         }
-        dir = fs::openat(
-            &dir,
-            name,
-            OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
-            Mode::empty(),
-        )?
         .into();
     }
-    if !directory {
-        return Err(io::Error::other("expected file path"));
-    }
-    Ok((dir, None))
+    Ok((dir, leaf))
 }
 
-fn entries(path: &str) -> io::Result<Vec<String>> {
-    let (dir, _) = resolve(path, true)?;
+fn entries(dir: &File, max: usize) -> io::Result<Vec<String>> {
     let mut names = Vec::new();
-    for entry in Dir::read_from(&dir)? {
+    for entry in Dir::read_from(dir)? {
         let entry = entry?;
         let Ok(name) = entry.file_name().to_str() else {
             continue;
@@ -96,17 +116,17 @@ fn entries(path: &str) -> io::Result<Vec<String>> {
             FileType::RegularFile => names.push(name.to_owned()),
             _ => continue,
         }
-        if names.len() > MAX_ENTRIES {
-            return Err(io::Error::other(
-                "more than 256 entries; choose a subdirectory",
-            ));
+        if names.len() > max {
+            return Err(io::Error::other(format!(
+                "more than {max} entries; choose a subdirectory"
+            )));
         }
     }
     names.sort();
     Ok(names)
 }
 
-fn snapshot(dir: &File, name: &str) -> io::Result<Option<(String, u32)>> {
+fn read_text(dir: &File, name: &str, max: usize) -> io::Result<Option<(String, u32)>> {
     let stat = match fs::statat(dir, name, AtFlags::SYMLINK_NOFOLLOW) {
         Err(rustix::io::Errno::NOENT) => return Ok(None),
         result => result?,
@@ -129,27 +149,29 @@ fn snapshot(dir: &File, name: &str) -> io::Result<Option<(String, u32)>> {
             "expected a regular file without hard links",
         ));
     }
+    if meta.len() > max as u64 {
+        return Err(io::Error::other(format!("file exceeds {max} bytes")));
+    }
     let mut text = String::new();
-    file.take((MAX_BYTES + 1) as u64)
-        .read_to_string(&mut text)?;
-    validate(&text)?;
+    file.take((max + 1) as u64).read_to_string(&mut text)?;
+    validate(&text, max)?;
     Ok(Some((text, meta.mode() & 0o777)))
 }
 
-fn validate(text: &str) -> io::Result<()> {
-    if text.len() > MAX_BYTES || text.contains('\0') {
-        return Err(io::Error::other(
-            "expected UTF-8 text up to 64 KiB without NUL",
-        ));
+fn validate(text: &str, max: usize) -> io::Result<()> {
+    if text.len() > max || text.contains('\0') {
+        return Err(io::Error::other(format!(
+            "expected UTF-8 text up to {max} bytes without NUL"
+        )));
     }
     Ok(())
 }
 
-fn write(path: &str, expected: Option<&str>, content: &str) -> io::Result<()> {
-    validate(content)?;
-    let (dir, name) = resolve(path, false)?;
+fn write(path: &str, expected: Option<&str>, content: &str, max: usize) -> io::Result<()> {
+    validate(content, max)?;
+    let (dir, name) = resolve_with(path, false, expected.is_none())?;
     let name = name.unwrap();
-    let current = snapshot(&dir, name)?;
+    let current = read_text(&dir, name, max)?;
     if current.as_ref().map(|(s, _)| s.as_str()) != expected {
         return Err(io::Error::other(
             "file changed since preview; read it again",
@@ -181,7 +203,7 @@ fn write(path: &str, expected: Option<&str>, content: &str) -> io::Result<()> {
         file.sync_all()?;
         if current.is_some() {
             // Check once more after the temporary file has reached disk.
-            if snapshot(&dir, name)? != current {
+            if read_text(&dir, name, max)? != current {
                 return Err(io::Error::other("file changed during save"));
             }
             fs::renameat(&dir, tmp.as_str(), &dir, name)?;
@@ -208,6 +230,15 @@ fn atom<'a>(m: &'a Machine, t: &'a Term) -> Result<&'a str, MachineError> {
 
 pub(crate) fn execute(m: &mut Machine, name: &str, args: &[Term]) -> Result<(), MachineError> {
     let path = atom(m, &args[0])?;
+    let max = match (name, args.len()) {
+        ("workspace_file", 3) | ("workspace_write", 4) => {
+            match m.uf.resolve_ref(args.last().unwrap()) {
+                Term::Const(n) if (1..=FILE_BYTES as i64).contains(n) => *n as usize,
+                v => return Err(domain_error("workspace_size", v)),
+            }
+        }
+        _ => DEFAULT_BYTES,
+    };
     let exception = |e: io::Error| {
         error(Term::compound(
             "workspace_error",
@@ -215,13 +246,23 @@ pub(crate) fn execute(m: &mut Machine, name: &str, args: &[Term]) -> Result<(), 
         ))
     };
     let value = match name {
+        #[cfg(feature = "search")]
+        "workspace_read" | "workspace_search" => {
+            let result = search::execute(m, name, path, args)?;
+            return m.unify(&args[3], &Term::str(result.map_err(exception)?));
+        }
         "workspace_list" => {
-            let names = entries(path).map_err(exception)?;
+            let (dir, _) = resolve(path, true).map_err(exception)?;
+            let names = entries(&dir, MAX_ENTRIES).map_err(exception)?;
             make_list(m, names.into_iter().map(Term::str), Term::str("[]"))?
         }
         "workspace_file" => {
-            let (dir, name) = resolve(path, false).map_err(exception)?;
-            match snapshot(&dir, name.unwrap()).map_err(exception)? {
+            let state = match resolve(path, false) {
+                Ok((dir, name)) => read_text(&dir, name.unwrap(), max).map_err(exception)?,
+                Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+                Err(e) => return Err(exception(e)),
+            };
+            match state {
                 Some((s, _)) => Term::compound("text", vec![Term::str(s)]),
                 None => Term::str("missing"),
             }
@@ -234,7 +275,7 @@ pub(crate) fn execute(m: &mut Machine, name: &str, args: &[Term]) -> Result<(), 
                 }
                 t => return Err(domain_error("file_snapshot", t)),
             };
-            return write(path, expected, atom(m, &args[2])?).map_err(exception);
+            return write(path, expected, atom(m, &args[2])?, max).map_err(exception);
         }
         _ => unreachable!(),
     };

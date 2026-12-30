@@ -165,3 +165,156 @@ fn untrusted_paths_and_ambiguous_edits_cannot_modify_files() {
     );
     assert_eq!(fs::read_to_string(&outside).unwrap(), "secret");
 }
+
+#[test]
+fn search_and_read_are_bounded_and_workspace_relative() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().join("workspace");
+    fs::create_dir_all(root.join("src/skip")).unwrap();
+    fs::write(root.join(".gitignore"), "ignored.txt\n").unwrap();
+    fs::write(root.join("src/.gitignore"), "skip/\n").unwrap();
+    fs::write(root.join("src/a.txt"), "first\nB.lue\nlast\n").unwrap();
+    fs::write(root.join("src/b.rs"), "B.lue\n").unwrap();
+    fs::write(root.join("large"), "x\n".repeat(50000) + "last line").unwrap();
+    for name in ["ignored.txt", "src/skip/hide.txt", ".secret", "token.pem"] {
+        fs::write(root.join(name), "B.lue private").unwrap();
+    }
+    let outside = d.path().join("outside");
+    fs::write(&outside, "B.lue private").unwrap();
+    symlink(d.path(), root.join("loop")).unwrap();
+    symlink(&outside, root.join("link.txt")).unwrap();
+    fs::hard_link(&outside, root.join("double")).unwrap();
+    for compiled in [false, true] {
+        let output = run(
+            &root,
+            r#"
+            perform(ls,'.',[limit=1],Ls),writeln(Ls),
+            invoke(readonly,[name=find,arguments='{"pattern":"**/*.txt"}'],F),writeln(F),
+            perform(grep,'.',[pattern='b.lue',literal= @(true),ignoreCase= @(true),context=1,glob='*.txt'],G),writeln(G),
+            perform(grep,'src/a.txt',[pattern='^B'],One),writeln(One),
+            perform(grep,'.',[pattern='private'],None),writeln(None),
+            perform(read,'large',[offset=50001,limit=1],'last line'),
+            perform(read,'src/a.txt',[limit=1],Page),writeln(Page),
+            catch(perform(read,'link.txt',[],_),error(workspace_error(_),_),X=blocked),X==blocked,
+            catch(perform(find,'..',[pattern='*'],_),error(workspace_error(_),_),Y=blocked),Y==blocked,
+            catch(perform(grep,'.',[pattern='['],_),error(workspace_error(_),_),Z=blocked),Z==blocked
+        "#,
+            "",
+            compiled,
+        );
+        assert!(output.contains("[Showing 1 of"), "{output}");
+        assert!(output.contains("[find] .\nsrc/a.txt\n\n"), "{output}");
+        assert!(
+            output.contains("src/a.txt-1- first\nsrc/a.txt:2: B.lue\nsrc/a.txt-3- last"),
+            "{output}"
+        );
+        assert!(output.contains("No matches."), "{output}");
+        assert!(!output.contains("private"), "{output}");
+        assert!(output.contains("use offset=2"), "{output}");
+    }
+    run(&root, "perform(edit,large,[edits=[json([oldText='last line',newText=updated])]],_),perform(read,large,[offset=50001],updated)", "yes\n", true);
+    assert_eq!(
+        fs::read_to_string(root.join("large")).unwrap(),
+        "x\n".repeat(50000) + "updated"
+    );
+}
+
+#[test]
+fn grouped_edits_validate_the_original_and_prompt_once() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().join("workspace");
+    fs::create_dir(&root).unwrap();
+    let out = run(
+        &root,
+        r#"
+        perform(write,'rejected/a.txt',[content=cancel],_),
+        perform(write,'new/sub/a.txt',[content='one two three'],_),
+        invoke(code,[name=edit,arguments='{"path":"new/sub/a.txt","edits":[{"oldText":"two","newText":"one"},{"oldText":"one","newText":"two"}]}'],_),
+        catch(perform(edit,'new/sub/a.txt',[edits=[json([oldText=two,newText=x]),json([oldText='two one',newText=y])]],_),error(domain_error(non_overlapping_edits,_),_),X=blocked), X==blocked,
+        catch(workspace_write('bad/../x',missing,wrong),error(workspace_error(_),_),Y=blocked),Y==blocked
+    "#,
+        "no\nyes\nyes\n",
+        true,
+    );
+    assert_eq!(out.matches("Type yes").count(), 3);
+    assert_eq!(out.matches("[saved]").count(), 2);
+    assert!(!root.join("rejected").exists());
+    assert!(!root.join("bad").exists());
+    assert_eq!(
+        fs::read_to_string(root.join("new/sub/a.txt")).unwrap(),
+        "two one three"
+    );
+}
+
+#[test]
+fn read_only_mode_limits_schemas_and_dispatch_including_legacy_calls() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().join("workspace");
+    fs::create_dir(&root).unwrap();
+    let out = run(
+        &root,
+        r#"
+        tools(readonly,Tools),json_encode(Tools,S),writeln(S),
+        W=json([id=w,function=json([name=write_file,arguments=json([path=x,content=y])])]),
+        B=json([id=b,function=json([name=bash,arguments=json([command='touch x'])])]),
+        run_calls(readonly,[W,B],[],[json(T2),json(T1)],2,0),
+        text_field(content,T1,'Error: read_only_mode'),text_field(content,T2,'Error: read_only_mode')
+    "#,
+        "yes\nrun\n",
+        false,
+    );
+    for name in ["read", "ls", "grep", "find"] {
+        assert!(out.contains(&format!("\"name\":\"{name}\"")));
+    }
+    for blocked in ["bash", "write", "edit", "Type yes", "Type run"] {
+        assert!(!out.contains(blocked), "{out}");
+    }
+    assert!(!root.join("x").exists());
+}
+
+#[cfg(not(feature = "agent"))]
+#[test]
+fn network_only_build_does_not_offer_or_run_shell() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().join("workspace");
+    fs::create_dir(&root).unwrap();
+    let out = run(
+        &root,
+        r#"
+        tools(code,Tools),json_encode(Tools,S),writeln(S),
+        B=json([id=b,function=json([name=bash,arguments=json([command='touch x'])])]),
+        run_calls(code,[B],[],[json(T)],1,0),text_field(content,T,'Error: invalid tool or arguments')
+    "#,
+        "run\n",
+        true,
+    );
+    assert!(!out.contains("bash"));
+    assert!(!root.join("x").exists());
+}
+
+#[cfg(feature = "agent")]
+#[test]
+fn bash_requires_separate_consent_and_reports_status_tail_and_timeout() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().join("workspace");
+    fs::create_dir(&root).unwrap();
+    let out = run(
+        &root,
+        r#"
+        invoke(code,[name=bash,arguments=json([command='touch declined'])],_),
+        invoke(code,[name=bash,arguments=json([command='echo out; echo err >&2; exit 7'])],R),writeln(R),
+        invoke(code,[name=bash,arguments=json([command='sleep 4; touch late',timeout=1])],T),writeln(T),
+        shell_capture('yes data | head -n 30000; echo tail',10,0,Text),
+        atom_length(Text,N),N < 52000,writeln(Text)
+    "#,
+        "yes\nrun\nrun\n",
+        true,
+    );
+    assert!(out.contains("[declined]"));
+    assert!(!root.join("declined").exists());
+    assert!(out.contains("Exit status: 7\nout\nerr"));
+    assert!(out.contains("Exit status: timeout"));
+    assert!(out.contains("[Earlier output truncated]"));
+    assert!(out.contains("\ntail\n"));
+    assert!(!root.join("late").exists());
+}

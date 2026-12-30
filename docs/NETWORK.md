@@ -32,61 +32,108 @@ Hello from LAM!
 
 On macOS or Linux, start llama.cpp with tool calling enabled and the model
 alias `Qwen4-35B-A3B-Q4_K_M` on port 9931. The [terminal chat](../examples/network/chat.pl)
-uses the directory where you launch it as its workspace. **Reads are
-automatic.** The chat sends file contents to the configured model, so
-choose a directory you're comfortable sharing. To work on LAM itself, run
+uses its launch directory as the workspace. **The chat can send file contents
+to the model automatically.** Choose a project you're comfortable sharing.
+
+Run the full tool set from the LAM repository with
 
 ```sh
-cargo run --features network -- examples/network/chat.pl --execute
+cargo run --features agent -- examples/network/chat.pl --execute
 ```
 
-To work in another directory, build from the LAM repository first.
+Use `--features network` in place of `--features agent` to leave Bash out of
+the executable. To work on a different project, build in the LAM repository
+and change directories before launching the chat.
 
 ```sh
-cargo build --features network
+cargo build --features agent
 LAM_ROOT="$PWD"
 cd /path/to/your/project
 "$LAM_ROOT/target/debug/lamc" "$LAM_ROOT/examples/network/chat.pl" --execute
 ```
 
-Try asking `Read README.md and create SUMMARY.md with three bullet points.`
-Then try `Edit SUMMARY.md to add a heading above the first bullet.`
-The agent can list directories, read text, create or replace a file, and
-replace one exact, unambiguous match. Each write shows the path and the
-old and new text as quoted JSON. Type exactly `yes` to save. Any other
-line declines. If the file has changed since the preview, the save fails.
+Enter one message per line. Try these requests in a project with Rust files.
 
-The chat allows up to eight tool calls per turn. Use relative paths and
-existing parent directories. Listings are limited to 256 entries. Reads
-and writes accept UTF-8 text up to 64 KiB without NUL bytes. The tools
-reject absolute paths, `..`, hidden names, symlinks, hard-linked files
-and some common credential filenames. Other files can still contain
-secrets. The model has no shell or delete tool.
+- `Find the Rust files, then search for TODO comments and show their line numbers.`
+- `Read the first 40 lines of README.md and write a short summary to notes/summary.md.`
+- `Edit two headings in notes/summary.md in one call, then read it back.`
+- `Run cargo test and summarize any failures.`
 
-Enter one message per line. Each request sends the conversation so far
-to `http://127.0.0.1:9931/v1/chat/completions` and waits for a complete
-reply. The first request may take longer while llama.cpp loads the model.
-Only user messages and final replies carry over to later turns.
-Use `/reset` to clear history and `/quit` or Ctrl-D to exit. Failed requests
-leave the previous history intact. Neither a reset nor a failed request
-undoes a saved change. Edit `model/1` and `endpoint/1` at the
-top of the program to use a different server configuration.
+Use `/tools` to see the available tools, `/readonly` to disable changes and
+commands, and `/code` to restore the tools compiled into the executable.
+The chat enforces read-only mode when dispatching each call. Use `/reset`
+to clear history without changing modes and `/quit` or Ctrl-D to exit.
 
-### File predicates used by the chat
+### Tools and approvals
 
-The Prolog frontend provides these workspace operations on Unix. The chat
-handles confirmation before calling `workspace_write/3`. Programs calling
-that predicate directly must implement their own approval policy.
+The chat uses the [Pi coding and discovery tool names](https://github.com/badlogic/pi-mono/blob/main/packages/coding-agent/src/core/tools/index.ts).
+Each turn allows 24 tool calls. Directory arguments default to `.`, and paths
+in search results are relative to the workspace.
+
+| Tool | What it does | Approval |
+| --- | --- | --- |
+| `ls` | List sorted names, with a trailing slash for directories. Default limit 500. | Automatic |
+| `find` | Find files recursively by glob such as `**/*.pl`. Default limit 1,000. | Automatic |
+| `grep` | Search a file or directory by regex or literal. Supports `glob`, `ignoreCase`, `literal` and up to 20 lines of `context`. Default limit 100 matches. | Automatic |
+| `read` | Read UTF-8 text with a one-based line `offset` and optional line `limit`. | Automatic |
+| `write` | Create a file and missing parent directories or replace a whole file. Limited to 64 KiB. | Type `yes` |
+| `edit` | Apply up to 64 exact `oldText` and `newText` replacements to one file. Each match must be unique and disjoint in the original. | Type `yes` once for the batch |
+| `bash` | Run a command in a fresh noninteractive Bash process. Return the exit status and combined stdout and stderr. Requires the `agent` feature. | Type `run` |
+
+Review the quoted preview before approving a change. Any other input declines
+the action. A changed file fails the pre-save content check. Accepted changes
+persist across errors and resets. The chat does not provide undo.
+
+**Bash runs with your user permissions.** Approved commands can access
+files outside the workspace, use the network, read environment variables
+and delete files. The chat sends command output to the model. Inspect the
+entire command before typing `run`. Bash gets no stdin and starts in the
+workspace for every call. The default timeout is 30 seconds, adjustable from
+1 to 300 seconds. On timeout the runner attempts to stop the process group.
+A process that detaches can outlive the command. Output keeps the last
+2,000 lines or 50 KiB, whichever is smaller.
+
+### File and search limits
+
+- File tools reject absolute paths, `..`, hidden names, symlinks and
+  common credential filenames. Reads and writes also reject hard-linked
+  files, non-UTF-8 contents and NUL bytes. Other files can still contain
+  secrets. These checks do not constrain Bash.
+- Reads, targeted edits and content searches handle files up to 4 MiB.
+  A read returns at most 2,000 lines or 50 KiB of text. Follow the offset
+  hint to continue. Individual lines over 50 KiB are clipped.
+- Recursive searches apply `.gitignore` rules in directories visited
+  from the requested root. Direct reads and listings can still access
+  ignored names. Search output is limited to 50 KiB and at most 2,000
+  results. Narrow the path or glob if a search reports truncation.
+  Search stops at 20,000 entries, roughly 64 MiB of text or five seconds.
+  Grep clips individual lines after 500 bytes.
+
+Requests go to `http://127.0.0.1:9931/v1/chat/completions`. Edit `model/1`
+and `endpoint/1` at the top of the program to change servers. Each tool
+result goes back to the server during the current turn. Only user messages
+and final replies carry over to later turns. The first request may take
+longer while llama.cpp loads the model.
+
+### Prolog predicates used by the chat
+
+The Prolog frontend supplies the workspace predicates on Unix. The chat
+handles confirmations. Trusted programs that call the predicates directly
+must implement their own approval policy. Ordinary Prolog file operations
+such as `open/4` retain their usual access.
 
 | Predicate | Behavior |
 | --- | --- |
-| `workspace_list(Path, Names)` | List visible entries in sorted order. Directory names end in `/`. |
-| `workspace_file(Path, State)` | Return `missing` or `text(Contents)` with the contents as an atom. |
-| `workspace_write(Path, State, Contents)` | Check the expected state, then stage and save the new text in the same directory. |
-| `atom_replace_once(Text, Old, New, Result)` | Replace one nonempty substring. Missing or multiple matches raise a domain error. |
-
-These restrictions apply to the workspace predicates. Ordinary Prolog
-file operations such as `open/4` retain their usual access.
+| `workspace_list(Path, Names)` | List up to 256 visible entries in sorted order. |
+| `workspace_file(Path, State)` | Return `missing` or `text(Contents)`. The optional third argument sets the byte limit, default 64 KiB and maximum 4 MiB. |
+| `workspace_write(Path, State, Contents)` | Check the expected state, create missing parents for a new file, then stage and save the text. The optional fourth argument sets the same byte limit. |
+| `workspace_read(Path, Offset, Limit, Text)` | Return a page of text. Requires the frontend search feature, included with networking. |
+| `workspace_search(Path, Query, Limit, Text)` | Accept `ls`, `find(Glob)` or `grep(Pattern, Glob, IgnoreCase, Literal, Context)`. Flags are `true` or `false`. Requires search. |
+| `atom_replace_once(Text, Old, New, Result)` | Replace one unique, nonempty substring. |
+| `atom_replace_many(Text, Edits, Result)` | Apply a list of `replace(Old, New)` terms against the original text. |
+| `terminal_text(Text, Safe)` | Escape terminal control and directional formatting characters while keeping newlines and tabs. |
+| `shell_enabled/0` | Succeed when the executable supports Bash. |
+| `shell_capture(Command, Seconds, Status, Output)` | Run Bash with no confirmation at the predicate level. Status is an exit code, `signal(Number)` or `timeout`. Requires the frontend shell feature, included with `agent`. |
 
 ## JSON
 
@@ -206,4 +253,5 @@ service. Run them with
 ```sh
 cargo test --locked -p lam-net
 cargo test --locked --features network --test test_json --test test_network --test test_chat_files
+cargo test --locked --features agent --test test_chat_files
 ```

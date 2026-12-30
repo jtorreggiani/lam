@@ -16,6 +16,8 @@ mod format;
 mod cleanup;
 #[cfg(unix)]
 mod workspace;
+#[cfg(all(unix, feature = "shell"))]
+mod shell;
 #[cfg(feature = "json")]
 mod json;
 #[cfg(feature = "network")]

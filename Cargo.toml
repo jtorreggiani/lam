@@ -14,6 +14,7 @@ datalog = ["dep:lam-datalog"]
 prolog = ["dep:lam-prolog"]
 json = ["prolog", "lam-prolog/json"]
 network = ["json", "lam-prolog/network"]
+agent = ["network", "lam-prolog/shell"]
 
 [[bin]]
 name = "lamc"

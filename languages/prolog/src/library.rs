@@ -16,6 +16,9 @@ use std::{
 
 type Result<T> = std::result::Result<T, MachineError>;
 pub(crate) fn supported(name: &str, arity: usize) -> bool {
+    if name == "shell_enabled" && arity == 0 { return true; }
+    #[cfg(all(unix, feature = "shell"))]
+    if name == "shell_capture" && arity == 4 { return true; }
     #[cfg(unix)]
     if super::workspace::supported(name, arity) { return true; }
     #[cfg(feature = "json")]
@@ -255,6 +258,9 @@ impl LibraryExt for Machine {
         copy(self, term, &mut HashMap::new())
     }
     fn term_library(&mut self, name: &str, args: &[Term]) -> Result<()> {
+        if name == "shell_enabled" { return truth(cfg!(all(unix, feature = "shell"))); }
+        #[cfg(all(unix, feature = "shell"))]
+        if name == "shell_capture" { return super::shell::execute(self, args); }
         #[cfg(unix)]
         if super::workspace::supported(name, args.len()) { return super::workspace::execute(self, name, args); }
         #[cfg(feature = "json")]

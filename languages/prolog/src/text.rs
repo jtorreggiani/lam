@@ -8,8 +8,8 @@ type Result<T> = std::result::Result<T, MachineError>;
 pub(crate) fn supported(name: &str, arity: usize) -> bool {
     match name {
         "atom_length" | "atom_chars" | "atom_codes" | "number_chars" | "number_codes"
-        | "char_code" => arity == 2,
-        "atom_concat" => arity == 3,
+        | "char_code" | "terminal_text" => arity == 2,
+        "atom_concat" | "atom_replace_many" => arity == 3,
         "sub_atom" => arity == 5,
         "atom_replace_once" => arity == 4,
         _ => false,
@@ -20,6 +20,19 @@ fn atom(t: &Term) -> Result<&str> {
         Term::Str(s) => Ok(s),
         Term::Var(_) => Err(instantiation()),
         _ => Err(type_error("atom", t)),
+    }
+}
+pub(crate) fn hidden_control(c: char) -> bool {
+    c.is_control()
+        || matches!(c,
+        '\u{061c}' | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}'
+        | '\u{2066}'..='\u{2069}' | '\u{feff}')
+}
+fn unique_position(source: &str, old: &str, value: &Term) -> Result<usize> {
+    // rfind also catches overlapping matches.
+    match source.find(old) {
+        Some(i) if !old.is_empty() && Some(i) == source.rfind(old) => Ok(i),
+        _ => Err(domain_error("unique_substring", value)),
     }
 }
 pub(crate) fn character(t: &Term) -> Result<char> {
@@ -232,16 +245,59 @@ impl TextExt for Machine {
                 }
                 self.alternatives(rows)
             }
+            "terminal_text" => {
+                let mut output = String::new();
+                for c in atom(&values[0])?.chars() {
+                    if hidden_control(c) && !matches!(c, '\n' | '\t') {
+                        output.extend(c.escape_unicode());
+                    } else {
+                        output.push(c);
+                    }
+                }
+                self.unify(&args[1], &Term::str(output))
+            }
+            "atom_replace_many" => {
+                let source = atom(&values[0])?;
+                let edits = self.prolog_list(&values[1])?;
+                if edits.is_empty() || edits.len() > 64 {
+                    return Err(domain_error("one_to_64_edits", &values[1]));
+                }
+                // Locate every match in the original, before inserting any
+                // replacement text. One edit cannot change another's target.
+                let mut spans = Vec::new();
+                for edit in &edits {
+                    let pair = match self.uf.resolve_ref(edit) {
+                        Term::Compound(f, a) if f.as_ref() == "replace" && a.len() == 2 => a,
+                        _ => return Err(type_error("replacement", edit)),
+                    };
+                    let target = self.uf.resolve_ref(&pair[0]);
+                    let old = atom(target)?;
+                    let start = unique_position(source, old, target)?;
+                    spans.push((
+                        start,
+                        start + old.len(),
+                        atom(self.uf.resolve_ref(&pair[1]))?,
+                    ));
+                }
+                spans.sort_unstable_by_key(|s| s.0);
+                let mut output = String::new();
+                let mut cursor = 0;
+                for (start, end, new) in spans {
+                    if start < cursor {
+                        return Err(domain_error("non_overlapping_edits", &values[1]));
+                    }
+                    output.push_str(&source[cursor..start]);
+                    output.push_str(new);
+                    cursor = end;
+                }
+                output.push_str(&source[cursor..]);
+                self.unify(&args[2], &Term::str(output))
+            }
             "atom_replace_once" => {
                 let source = atom(&values[0])?;
                 let old = atom(&values[1])?;
                 let new = atom(&values[2])?;
-                // rfind also catches overlapping matches.
-                if old.is_empty()
-                    || !matches!(source.find(old), Some(i) if Some(i) == source.rfind(old))
-                {
-                    return Err(domain_error("unique_substring", &values[1]));
-                }
+                unique_position(source, old, &values[1])?;
                 self.unify(&args[3], &Term::str(source.replacen(old, new, 1)))
             }
             "sub_atom" => {
