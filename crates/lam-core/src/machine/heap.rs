@@ -2518,7 +2518,7 @@ impl<H: Host> Tagged<H> {
             },
             Op::Control(op) => self.control(*op),
             Op::Cut { returns } => {
-                self.prune(self.storage.cut_boundary);
+                self.prune(self.storage.cut_boundary)?;
                 if *returns {
                     self.pc += 1;
                     self.proceed();

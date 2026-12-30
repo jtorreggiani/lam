@@ -31,6 +31,11 @@ pub trait Host: Default + Sized {
     fn recover(_vm: &mut Vm<Self>, ball: Term) -> Result<()> {
         Err(MachineError::Exception(ball))
     }
+    /// The invocation just returned. Its alternatives, if any, are still live.
+    fn returned(_vm: &mut Vm<Self>) -> Result<()> { Ok(()) }
+    /// Notify the host before abandoning a suffix of the search stack.
+    /// An exceptional exit takes precedence over errors raised during unwinding.
+    fn discard(_vm: &mut Vm<Self>, _depth: usize, _unwind: bool) -> Result<()> { Ok(()) }
     fn retry(
         _vm: &mut Vm<Self>,
         _query: Rc<Self::Retry>,

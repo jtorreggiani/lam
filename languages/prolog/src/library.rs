@@ -16,7 +16,14 @@ use std::{
 
 type Result<T> = std::result::Result<T, MachineError>;
 pub(crate) fn supported(name: &str, arity: usize) -> bool {
-    if super::term_io::supported(name, arity)
+    #[cfg(unix)]
+    if super::workspace::supported(name, arity) { return true; }
+    #[cfg(feature = "json")]
+    if super::json::supported(name, arity) { return true; }
+    #[cfg(feature = "network")]
+    if super::network::supported(name, arity) { return true; }
+    if super::streams::helpers::supported(name, arity)
+        || super::term_io::supported(name, arity)
         || super::streams::supported(name, arity)
         || super::config::supported(name, arity)
         || super::database::supported(name, arity)
@@ -40,7 +47,7 @@ pub(crate) fn supported(name: &str, arity: usize) -> bool {
         | "=.."
         | "sort"
         | "keysort" => arity == 2,
-        "functor" | "arg" | "compare" | "findall" | "bagof" | "setof" => arity == 3,
+        "setup_call_cleanup" | "functor" | "arg" | "compare" | "findall" | "bagof" | "setof" => arity == 3,
         _ => false,
     }
 }
@@ -248,6 +255,18 @@ impl LibraryExt for Machine {
         copy(self, term, &mut HashMap::new())
     }
     fn term_library(&mut self, name: &str, args: &[Term]) -> Result<()> {
+        #[cfg(unix)]
+        if super::workspace::supported(name, args.len()) { return super::workspace::execute(self, name, args); }
+        #[cfg(feature = "json")]
+        if super::json::supported(name, args.len()) { return super::json::execute(self, name, args); }
+        #[cfg(feature = "network")]
+        if super::network::supported(name, args.len()) { return super::network::execute(self, name, args); }
+        if super::streams::helpers::supported(name, args.len()) {
+            return super::streams::helpers::execute(self, name, args);
+        }
+        if name == "setup_call_cleanup" {
+            return super::cleanup::start(self, args);
+        }
         if name == "once" {
             let call = Term::compound("call", vec![args[0].clone()]);
             return self.invoke_prolog(vec![Term::compound("->", vec![call, Term::str("true")])]);

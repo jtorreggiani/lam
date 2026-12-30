@@ -40,9 +40,15 @@ impl Default for Prolog {
     }
 }
 
+#[derive(Debug, Clone)]
+pub enum Retry {
+    Database(Rc<super::database::DatabaseRetry>),
+    Cleanup(Term),
+}
+
 impl Host for Prolog {
     const ALLOW_LOWERING: bool = true;
-    type Retry = super::database::DatabaseRetry;
+    type Retry = Retry;
     fn render(&self, term: &Term) -> Result<String, MachineError> {
         super::term_io::write_heap_term(term, &self.operators)
     }
@@ -70,7 +76,19 @@ impl Host for Prolog {
         clauses: Rc<Vec<usize>>,
         start: usize,
     ) -> Result<(), MachineError> {
-        vm.scan_clauses(query, clauses, start)
+        match query.as_ref() {
+            Retry::Database(query) => vm.scan_clauses(query.clone(), clauses, start),
+            Retry::Cleanup(goal) => {
+                super::cleanup::finalize(vm, goal)?;
+                Err(MachineError::UnificationFailed(String::new()))
+            }
+        }
+    }
+    fn returned(vm: &mut Machine) -> Result<(), MachineError> {
+        super::cleanup::returned(vm)
+    }
+    fn discard(vm: &mut Machine, depth: usize, unwind: bool) -> Result<(), MachineError> {
+        super::cleanup::discard(vm, depth, unwind)
     }
     fn write(vm: &mut Machine, term: Term) -> Result<(), MachineError> {
         vm.term_io_library("write", &[term])

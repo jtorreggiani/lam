@@ -199,7 +199,7 @@ impl<H: Host> Vm<H> {
         // Leaving the clause activation: restore the caller's variable base
         // (no-op for code that does not use EnterClause).
         self.leave_clause();
-        Ok(())
+        H::returned(self)
     }
 
     pub fn execute_choice(&mut self, alternative: usize) -> Result<(), MachineError> {
@@ -485,8 +485,7 @@ impl<H: Host> Vm<H> {
 
     pub fn execute_cut(&mut self) -> Result<(), MachineError> {
         let boundary = self.control_stack.last().map_or(0, |f| f.cut_boundary);
-        self.prune(boundary);
-        Ok(())
+        self.prune(boundary)
     }
 
     pub fn execute_enter_clause(&mut self, nvars: usize) -> Result<(), MachineError> {
@@ -720,6 +719,9 @@ impl<H: Host> Vm<H> {
 }
 
 impl<H: Host> super::driver::Prune for Vm<H> {
+    fn before_prune(&mut self, depth: usize) -> Result<(), MachineError> {
+        H::discard(self, depth, false)
+    }
     fn after_prune(&mut self) {
         if self.choice_stack.is_empty() { self.clear_trails(); }
     }

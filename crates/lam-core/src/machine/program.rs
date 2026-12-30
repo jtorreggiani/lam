@@ -63,6 +63,18 @@ impl<H: Host> Program<H> {
         matches!(&self.layout, Layout::Tagged(_))
     }
 
+    /// Abandon remaining answers and report errors from host finalizers.
+    pub fn finish(&mut self) -> Result<(), MachineError> {
+        self.cursor = Cursor::Done;
+        if let Layout::General(vm) = &mut self.layout {
+            if !vm.choice_stack.is_empty() {
+                H::discard(vm, 0, false)?;
+                vm.choice_stack.clear();
+            }
+        }
+        Ok(())
+    }
+
     pub fn run(&mut self) -> Result<(), MachineError> {
         let result = self.advance(false);
         self.cursor = if result.is_ok() {
@@ -71,6 +83,13 @@ impl<H: Host> Program<H> {
             Cursor::Done
         };
         result
+    }
+}
+
+impl<H: Host> Drop for Program<H> {
+    fn drop(&mut self) {
+        // Callers needing finalization errors use finish explicitly.
+        let _ = self.finish();
     }
 }
 
@@ -105,7 +124,7 @@ impl<H: Host> Program<H> {
             }
             Layout::General(state) => {
                 if retry {
-                    state.execute_fail()?;
+                    state.resume_search()?;
                 }
                 state.run()
             }

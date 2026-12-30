@@ -14,6 +14,7 @@ pub(crate) fn supported(name: &str, arity: usize) -> bool {
     match name {
         "read" | "writeq" | "write_canonical" => arity == 1 || arity == 2,
         "write" => arity == 2,
+        "writeln" => arity == 1 || arity == 2,
         "read_term" | "write_term" => arity == 2 || arity == 3,
         _ => false,
     }
@@ -80,76 +81,32 @@ impl TermIoExt for Machine {
         let explicit = args.len() == if has_options { 3 } else { 2 };
         let term = &args[usize::from(explicit)];
         let mut read_options = Vec::new();
-        let mut variable_names = HashMap::new();
-        let mut write_options = WriteOptions {
-            quoted: name == "writeq" || name == "write_canonical",
-            ignore_ops: name == "write_canonical",
-            numbervars: name == "writeq" || name == "write",
+        let (write_options, variable_names) = if name == "write_term" {
+            writer_options(self, args.last().unwrap())?
+        } else {
+            (
+                WriteOptions {
+                    quoted: matches!(name, "writeq" | "write_canonical"),
+                    ignore_ops: name == "write_canonical",
+                    numbervars: matches!(name, "writeq" | "write" | "writeln"),
+                },
+                HashMap::new(),
+            )
         };
-        // Validate the entire option list before consuming or emitting data.
-        if has_options {
-            let kind = if reading {
-                "read_option"
-            } else {
-                "write_option"
-            };
-            for option in self.prolog_list(args.last().unwrap())? {
-                let option = self.uf.resolve(&option);
-                if matches!(option, Term::Var(_)) {
-                    return Err(instantiation());
+        if name == "read_term" {
+            for (key, value, option) in options(self, args.last().unwrap(), "read_option")? {
+                if !matches!(key.as_str(), "variables" | "variable_names" | "singletons") {
+                    return Err(domain_error("read_option", &option));
                 }
-                let Term::Compound(f, a) = &option else {
-                    return Err(domain_error(kind, &option));
-                };
-                if a.len() != 1 {
-                    return Err(domain_error(kind, &option));
-                }
-                if reading {
-                    if !matches!(f.as_ref(), "variables" | "variable_names" | "singletons") {
-                        return Err(domain_error(kind, &option));
-                    }
-                    read_options.push((f.to_string(), a[0].clone()));
-                } else {
-                    if f.as_ref() == "variable_names" {
-                        variable_names = self.write_variable_names(&a[0], &option)?;
-                        continue;
-                    }
-                    if !matches!(f.as_ref(), "quoted" | "ignore_ops" | "numbervars") {
-                        return Err(domain_error(kind, &option));
-                    }
-                    let value = self.uf.resolve(&a[0]);
-                    if matches!(value, Term::Var(_)) {
-                        return Err(instantiation());
-                    }
-                    let flag = match &value {
-                        Term::Str(s) if s.as_ref() == "true" => true,
-                        Term::Str(s) if s.as_ref() == "false" => false,
-                        _ => return Err(domain_error(kind, &option)),
-                    };
-                    match f.as_ref() {
-                        "quoted" => write_options.quoted = flag,
-                        "ignore_ops" => write_options.ignore_ops = flag,
-                        "numbervars" => write_options.numbervars = flag,
-                        _ => return Err(domain_error(kind, &option)),
-                    }
-                }
+                read_options.push((key, value));
             }
         }
         let stream = self.term_io_stream(if explicit { Some(&args[0]) } else { None }, reading)?;
         if !reading {
-            // Detect cycles before recursive rendering and before any output.
-            if !self.term_acyclic(term) {
-                return Err(error(Term::compound(
-                    "representation_error",
-                    vec![Term::str("cyclic_term")],
-                )));
+            let mut text = render(self, term, write_options, &variable_names)?;
+            if name == "writeln" {
+                text.push('\n');
             }
-            let text = Writer {
-                resolve: |t: &Term| self.uf.resolve(t),
-                operators: &self.host.operators,
-                variable_names: Some(&variable_names),
-            }
-            .render_term(term, write_options, 1200, 0)?;
             return self.write_stream_text(&stream, &text);
         }
         let text = self.read_term_text(&stream)?;
@@ -231,6 +188,83 @@ impl TermIoExt for Machine {
             },
         )
     }
+}
+
+fn options(m: &Machine, args: &Term, kind: &str) -> Result<Vec<(String, Term, Term)>> {
+    m.prolog_list(args)?
+        .into_iter()
+        .map(|t| {
+            let option = m.uf.resolve(&t);
+            match &option {
+                Term::Var(_) => Err(instantiation()),
+                Term::Compound(f, a) if a.len() == 1 => Ok((f.to_string(), a[0].clone(), option)),
+                _ => Err(domain_error(kind, &option)),
+            }
+        })
+        .collect()
+}
+
+fn writer_options(m: &Machine, args: &Term) -> Result<(WriteOptions, HashMap<usize, String>)> {
+    let mut names = HashMap::new();
+    let mut flags = WriteOptions::default();
+    for (key, value, option) in options(m, args, "write_option")? {
+        let flag = match key.as_str() {
+            "variable_names" => {
+                names = m.write_variable_names(&value, &option)?;
+                continue;
+            }
+            "quoted" => &mut flags.quoted,
+            "ignore_ops" => &mut flags.ignore_ops,
+            "numbervars" => &mut flags.numbervars,
+            _ => return Err(domain_error("write_option", &option)),
+        };
+        *flag = match m.uf.resolve_ref(&value) {
+            Term::Var(_) => return Err(instantiation()),
+            Term::Str(s) if s.as_ref() == "true" => true,
+            Term::Str(s) if s.as_ref() == "false" => false,
+            _ => return Err(domain_error("write_option", &option)),
+        };
+    }
+    Ok((flags, names))
+}
+
+pub(crate) fn format_with_options(m: &Machine, term: &Term, args: &Term) -> Result<String> {
+    let (options, names) = writer_options(m, args)?;
+    render(m, term, options, &names)
+}
+
+pub(crate) fn format_term(m: &Machine, term: &Term, directive: char) -> Result<String> {
+    render(
+        m,
+        term,
+        WriteOptions {
+            quoted: matches!(directive, 'q' | 'k'),
+            ignore_ops: directive == 'k',
+            numbervars: directive != 'k',
+        },
+        &HashMap::new(),
+    )
+}
+
+fn render(
+    m: &Machine,
+    term: &Term,
+    write_options: WriteOptions,
+    variable_names: &HashMap<usize, String>,
+) -> Result<String> {
+    // Detect cycles before recursive rendering and before any output.
+    if !m.term_acyclic(term) {
+        return Err(error(Term::compound(
+            "representation_error",
+            vec![Term::str("cyclic_term")],
+        )));
+    }
+    Writer {
+        resolve: |t: &Term| m.uf.resolve(t),
+        operators: &m.host.operators,
+        variable_names: Some(variable_names),
+    }
+    .render_term(term, write_options, 1200, 0)
 }
 
 /// Heap terms have already been dereferenced; use the same standard formatter.

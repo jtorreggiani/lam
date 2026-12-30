@@ -72,7 +72,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         _ => return Err("expected a .lam, .pl or .dl file".into()),
     };
 
-    let result = program.run();
+    let result = program.run().and_then(|()| program.finish());
     // The CLI is exiting. The OS can reclaim the program without walking
     // potentially deep term graphs. Library callers retain normal ownership.
     std::mem::forget(program);

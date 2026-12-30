@@ -39,6 +39,9 @@ jobs:
       - name: Run tests
         run: cargo test --workspace --verbose
 
+      - name: Optional Prolog networking and JSON (loopback only)
+        run: cargo test --locked --features network --test test_json --test test_network --test test_chat_files
+
       - name: Heap execution and optimizer regressions (release)
         run: cargo test --release -p lam-core && cargo test --release --test test_heap_optimization
 

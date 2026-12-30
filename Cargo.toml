@@ -12,6 +12,8 @@ exclude = ["tests/*", "Cargo.lock", "README.md", "SPECIFICATION.md"]
 default = ["prolog", "datalog"]
 datalog = ["dep:lam-datalog"]
 prolog = ["dep:lam-prolog"]
+json = ["prolog", "lam-prolog/json"]
+network = ["json", "lam-prolog/network"]
 
 [[bin]]
 name = "lamc"

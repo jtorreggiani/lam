@@ -841,7 +841,34 @@ impl<H: Host> Vm<H> {
     /// backtracking via the choice stack; if no choice point is available the
     /// failure is returned to the caller. Hard errors are returned immediately.
     pub fn run(&mut self) -> Result<(), MachineError> {
-        super::driver::Dispatch::drive(self, &())
+        let result = super::driver::Dispatch::drive(self, &());
+        if result.is_err() {
+            let _ = H::discard(self, 0, true);
+        }
+        result
+    }
+
+    // Host retries can raise exceptions just like ordinary instructions.
+    pub fn resume_search(&mut self) -> Result<(), MachineError> {
+        loop {
+            let result = self.execute_fail();
+            match self.recover_result(result) {
+                Err(e) if e.is_failure() => continue,
+                result => return result,
+            }
+        }
+    }
+
+    fn recover_result(&mut self, result: Result<(), MachineError>) -> Result<(), MachineError> {
+        let mut result = result.map_err(|e| self.host.normalize(e));
+        // A recovery goal can throw again. Each recovery removes a handler.
+        while let Err(MachineError::Exception(ball)) = result {
+            if !self.control_stack.iter().any(|f| f.handler.is_some()) {
+                return Err(MachineError::Exception(ball));
+            }
+            result = H::recover(self, ball).map_err(|e| self.host.normalize(e));
+        }
+        result
     }
 }
 
@@ -851,21 +878,14 @@ impl<H: Host> super::driver::Dispatch<()> for Vm<H> {
         matches!(self.code.get(self.pc), None | Some(Instruction::Halt))
     }
     fn retry(&mut self) -> Result<(), MachineError> {
-        self.execute_fail()
+        self.resume_search()
     }
     fn next_instruction(&mut self, _: &()) -> Result<(), MachineError> {
         if self.host.trace() {
             eprintln!("[lam debug pc={}] {}", self.pc, self.code[self.pc]);
         }
-        let mut result = self.step().map_err(|e| self.host.normalize(e));
-        // A recovery goal can throw again. Each recovery removes a handler.
-        while let Err(MachineError::Exception(ball)) = result {
-            if !self.control_stack.iter().any(|f| f.handler.is_some()) {
-                return Err(MachineError::Exception(ball));
-            }
-            result = H::recover(self, ball).map_err(|e| self.host.normalize(e));
-        }
-        result
+        let result = self.step();
+        self.recover_result(result)
     }
 }
 

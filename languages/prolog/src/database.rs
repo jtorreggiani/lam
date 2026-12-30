@@ -354,7 +354,7 @@ impl DatabaseExt for Machine {
                 let cp = self.choice_stack.last_mut().unwrap();
                 cp.uf_trail_len = trail;
                 cp.saved_next_var = fresh;
-                cp.host_retry = Some((self.pc, query));
+                cp.host_retry = Some((self.pc, Rc::new(super::host::Retry::Database(query))));
             }
             return Ok(());
         }

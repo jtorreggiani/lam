@@ -35,7 +35,12 @@ After a successful `run()`, the cursor begins with the next alternative.
 After a failed `run()`, it is exhausted. An execution or projection error
 during iteration is returned once and ends iteration.
 Suspension preserves bindings, choice points and host state. Dropping the
-cursor abandons the remaining search. Scheduling occurs between answers.
+cursor abandons the remaining search. A host may attach actions to its
+retry records. The VM reports invocation returns and the suffix of choices
+being discarded so the host can release resources in innermost-first order.
+An exceptional exit preserves the original error. Explicit `Program::finish`
+abandons the remaining answers and reports finalization errors. Drop performs
+best-effort finalization and cannot return errors. Scheduling occurs between answers.
 A divergent goal can therefore block a scheduler.
 
 A synchronous nested search starts with a copy of the caller's bindings

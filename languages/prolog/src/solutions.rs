@@ -14,7 +14,7 @@ type Result<T> = std::result::Result<T, MachineError>;
 pub(crate) trait SolutionsExt {
     fn all_solutions(&mut self, name: &str, args: &[Term]) -> Result<()>;
 }
-fn import_term(
+pub(crate) fn import_term(
     dest: &mut BindingStore,
     next: &mut usize,
     source: &BindingStore,
@@ -115,7 +115,7 @@ impl SolutionsExt for Machine {
                     }
                     Err(e) => return Err(e.into_prolog()),
                 }
-                result = child.execute_fail();
+                result = child.resume_search();
             }
         })?;
         let Some(key) = key else {

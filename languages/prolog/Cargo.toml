@@ -7,3 +7,12 @@ edition = "2021"
 lam-core = { path = "../../crates/lam-core" }
 lam-ir = { path = "../../crates/lam-ir" }
 lam-compiler = { path = "../../crates/lam-compiler" }
+lam-net = { path = "../../crates/lam-net", optional = true }
+serde_json = { version = "1", features = ["preserve_order"], optional = true }
+
+[features]
+json = ["dep:serde_json"]
+network = ["json", "dep:lam-net"]
+
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "0.38", features = ["fs"] }

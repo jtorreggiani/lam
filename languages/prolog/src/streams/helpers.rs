@@ -1,0 +1,140 @@
+//! Convenience predicates over the same stream cursors used by ISO I/O.
+use super::{domain_error, instantiation, Machine, Result, StreamsExt, Term};
+use crate::library::{list, LibraryExt};
+
+pub(crate) fn supported(name: &str, arity: usize) -> bool {
+    match name {
+        "format" => matches!(arity, 2 | 3),
+        "read_line_to_codes" | "read_line_to_string" => arity == 2,
+        "read_file_to_codes" => arity == 3,
+        _ => false,
+    }
+}
+
+pub(crate) fn execute(m: &mut Machine, name: &str, args: &[Term]) -> Result<()> {
+    match name {
+        "format" => crate::format::execute(m, args),
+        "read_file_to_codes" => file_codes(m, args),
+        _ => {
+            let stream = m.stream_argument(&args[0]);
+            let value = match line(m, &stream)? {
+                None => Term::str("end_of_file"),
+                Some(text) if name == "read_line_to_string" => Term::str(text),
+                Some(text) => text_list(m, &text, Term::str("[]"), false)?,
+            };
+            m.unify(&args[1], &value)
+        }
+    }
+}
+
+pub(crate) fn column(m: &Machine, stream: &Term) -> Result<usize> {
+    let io = m.host.streams.borrow();
+    Ok(io.streams[&io.resolve(stream)?].column)
+}
+
+fn line(m: &Machine, stream: &Term) -> Result<Option<String>> {
+    let mut io = m.host.streams.borrow_mut();
+    let id = io.resolve(stream)?;
+    let input = io.streams.get_mut(&id).unwrap();
+    let mut text = String::new();
+    loop {
+        // Leave EOF for the next call when returning an unterminated last line.
+        if !text.is_empty() {
+            input.fill(1)?;
+            if input.pending.is_empty() {
+                return Ok(Some(text));
+            }
+        }
+        match input
+            .read_unit(input.binary, false, stream)?
+            .and_then(char::from_u32)
+        {
+            None => return Ok(None),
+            Some('\n') => {
+                if text.ends_with('\r') {
+                    text.pop();
+                }
+                return Ok(Some(text));
+            }
+            Some(c) => text.push(c),
+        }
+    }
+}
+
+pub(crate) fn text_list(m: &mut Machine, text: &str, tail: Term, chars: bool) -> Result<Term> {
+    make_list(
+        m,
+        text.chars().map(|c| {
+            if chars {
+                Term::str(c.to_string())
+            } else {
+                Term::Const(c as i64)
+            }
+        }),
+        tail,
+    )
+}
+
+// Bound the depth of each Rc spine, including when a failed unification
+// drops a large file. The intervening logical variables are already bound.
+pub(crate) fn make_list(
+    m: &mut Machine,
+    values: impl DoubleEndedIterator<Item = Term>,
+    mut tail: Term,
+) -> Result<Term> {
+    for (i, value) in values.rev().enumerate() {
+        if i != 0 && i % 256 == 0 {
+            let id = m.next_var;
+            m.next_var += 1;
+            m.uf.bind_owned(id, tail)?;
+            tail = Term::Var(id);
+        }
+        tail = Term::compound(".", vec![value, tail]);
+    }
+    Ok(tail)
+}
+
+fn file_codes(m: &mut Machine, args: &[Term]) -> Result<()> {
+    let mut options = Vec::new();
+    let mut tail = Term::str("[]");
+    for option in m.prolog_list(&args[2])? {
+        let opt = m.uf.resolve(&option);
+        match &opt {
+            Term::Compound(f, a) if f.as_ref() == "tail" && a.len() == 1 => tail = a[0].clone(),
+            Term::Compound(f, a) if f.as_ref() == "encoding" && a.len() == 1 => {
+                let kind = match m.uf.resolve_ref(&a[0]) {
+                    Term::Var(_) => return Err(instantiation()),
+                    Term::Str(s) if s.as_ref() == "utf8" => "text",
+                    Term::Str(s) if s.as_ref() == "octet" => "binary",
+                    _ => return Err(domain_error("stream_option", &opt)),
+                };
+                options.push(Term::compound("type", vec![Term::str(kind)]));
+            }
+            _ => options.push(opt),
+        }
+    }
+    let handle = Term::Var(m.next_var);
+    m.next_var += 1;
+    m.open_stream(&[
+        args[0].clone(),
+        Term::str("read"),
+        handle.clone(),
+        list(options),
+    ])?;
+    let stream = m.uf.resolve(&handle);
+    let read = (|| -> Result<Vec<u32>> {
+        let mut io = m.host.streams.borrow_mut();
+        let id = io.resolve(&stream)?;
+        let input = io.streams.get_mut(&id).unwrap();
+        let mut data = Vec::new();
+        while let Some(n) = input.read_unit(input.binary, false, &stream)? {
+            data.push(n);
+        }
+        Ok(data)
+    })();
+    let close = m.stream_library("close", &[stream]);
+    let data = read?;
+    close?;
+    let value = make_list(m, data.into_iter().map(|n| Term::Const(n.into())), tail)?;
+    m.unify(&args[1], &value)
+}

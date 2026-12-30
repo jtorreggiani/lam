@@ -1,5 +1,8 @@
 //! Stream state is shared by meta-evaluators and is deliberately not trailed:
 //! reading, writing, selecting, opening and closing survive backtracking.
+pub(crate) mod helpers;
+#[cfg(feature = "network")]
+pub(crate) mod sockets;
 use super::library::{domain_error, error, instantiation, type_error};
 use crate::library::LibraryExt;
 use crate::machine::{error_handling::MachineError, term::Term};
@@ -56,6 +59,8 @@ fn system_error(e: io::Error) -> MachineError {
 #[derive(Debug)]
 enum Device {
     File(BufReader<File>),
+    #[cfg(feature = "network")]
+    Tcp(BufReader<std::net::TcpStream>),
     Input,
     Output,
     Error,
@@ -102,6 +107,7 @@ struct Stream {
     eof: bool,
     past: bool,
     offset: u64,
+    column: usize,
 }
 impl Stream {
     fn new(device: Device, mode: Mode) -> Self {
@@ -116,6 +122,7 @@ impl Stream {
             eof: false,
             past: false,
             offset: 0,
+            column: 0,
         }
     }
     fn check(&self, input: bool, binary: Option<bool>, culprit: &Term) -> Result<()> {
@@ -156,6 +163,8 @@ impl Stream {
             let mut byte = [0u8];
             let read = match &mut self.device {
                 Device::File(file) => file.read(&mut byte),
+                #[cfg(feature = "network")]
+                Device::Tcp(socket) => socket.read(&mut byte),
                 Device::Input => io::stdin().read(&mut byte),
                 _ => unreachable!("direction validated"),
             };
@@ -212,12 +221,22 @@ impl Stream {
         self.check(false, Some(binary), culprit)?;
         let result = match &mut self.device {
             Device::File(file) => file.get_mut().write_all(bytes),
+            #[cfg(feature = "network")]
+            Device::Tcp(socket) => socket.get_mut().write_all(bytes),
             Device::Output => io::stdout().write_all(bytes),
             Device::Error => io::stderr().write_all(bytes),
             _ => unreachable!("direction validated"),
         };
         result.map_err(system_error)?;
         self.offset += bytes.len() as u64;
+        if !binary {
+            // Text output is always UTF-8. Count scalar positions for format.
+            let text = std::str::from_utf8(bytes).expect("text stream writes UTF-8");
+            self.column = match text.rsplit_once('\n') {
+                Some((_, last)) => last.chars().count(),
+                None => self.column + text.chars().count(),
+            };
+        }
         if self.mode == Mode::Append {
             if let Device::File(file) = &mut self.device {
                 if let Ok(offset) = file.stream_position() {
@@ -234,6 +253,8 @@ impl Stream {
     fn flush(&mut self) -> Result<()> {
         match &mut self.device {
             Device::File(file) => file.get_mut().flush(),
+            #[cfg(feature = "network")]
+            Device::Tcp(socket) => socket.get_mut().flush(),
             Device::Output => io::stdout().flush(),
             Device::Error => io::stderr().flush(),
             Device::Input => Ok(()),
@@ -281,6 +302,8 @@ pub(crate) struct Streams {
     positions: BTreeMap<usize, (usize, u64)>,
     position_ids: BTreeMap<(usize, u64), usize>,
     next_position: usize,
+    #[cfg(feature = "network")]
+    sockets: BTreeMap<usize, sockets::Socket>,
 }
 impl Default for Streams {
     fn default() -> Self {
@@ -303,6 +326,8 @@ impl Default for Streams {
             positions: BTreeMap::new(),
             position_ids: BTreeMap::new(),
             next_position: 0,
+            #[cfg(feature = "network")]
+            sockets: BTreeMap::new(),
         }
     }
 }
@@ -534,6 +559,12 @@ impl StreamsExt for Machine {
             if !force {
                 result?;
             }
+            #[cfg(feature = "network")]
+            if let Device::Tcp(socket) = &io.streams[&id].device {
+                use std::net::Shutdown;
+                let half = if io.streams[&id].mode == Mode::Read { Shutdown::Read } else { Shutdown::Write };
+                let _ = socket.get_ref().shutdown(half);
+            }
             io.streams.remove(&id);
             io.aliases.retain(|_, v| *v != id);
             io.positions.retain(|_, (owner, _)| *owner != id);
@@ -580,6 +611,7 @@ impl StreamsExt for Machine {
             file.seek(SeekFrom::Start(offset)).map_err(system_error)?;
             s.pending.clear();
             s.offset = offset;
+            s.column = 0;
             s.eof = false;
             s.past = false;
             return Ok(());

@@ -97,6 +97,85 @@ and unwinding trailed bindings.
 - **Lambda Calculus Support:**  
   Facilitates lambda abstractions, applications, and beta reductions, complete with capture–avoiding substitution. This module empowers LAM to handle higher–order logic programming.
 
+### Optional HTTP, JSON and sockets
+
+Use `cargo build --features network` to add HTTP and HTTPS clients, a
+local HTTP server, TCP streams, UDP datagrams and JSON. For JSON alone
+use `cargo build --features json`. Both capabilities are off by default.
+
+See the [networking guide](docs/NETWORK.md) for a runnable
+[Prolog server](examples/network/server.pl) and
+[client](examples/network/client.pl), predicate reference and limits.
+The [local Qwen chat](docs/NETWORK.md#chat-with-local-qwen) can read
+project files automatically and preview edits for your approval.
+
+### Prolog I/O helpers
+
+The Prolog frontend provides these predicates directly, including in
+serialized programs. Save this example as `greet.pl` and run
+`printf 'Ada\n' | cargo run --quiet -- greet.pl --execute`.
+
+```prolog
+main :-
+    read_line_to_string(user_input, Name),
+    ( Name == end_of_file ->
+        writeln(user_error, 'No input')
+    ; format('Hello, ~s!~n', [Name])
+    ).
+```
+
+For files, protect the stream across every answer of the goal.
+
+```prolog
+save_report(Path, Count) :-
+    setup_call_cleanup(
+        open(Path, write, Out),
+        (writeln(Out, 'Report'), format(Out, 'Count = ~d~n', [Count])),
+        close(Out)).
+```
+
+- `writeln(Term)` and `writeln(Stream, Term)` use the ordinary term writer
+  and append a newline.
+- `read_line_to_codes(Stream, Codes)` and `read_line_to_string(Stream, Text)`
+  strip LF or CRLF, preserve an unterminated final line and return
+  `end_of_file` when there is no line left. Text streams decode UTF-8.
+  Binary streams return byte values. LAM represents string results as
+  atoms. Use codes to distinguish a literal line containing `end_of_file`
+  from the end marker.
+- `read_file_to_codes(Path, Codes, Options)` reads the entire file and
+  closes it even if decoding or unification fails. Pass `[]` for UTF-8.
+  It accepts the existing file stream options, `encoding(utf8)`,
+  `encoding(octet)` and `tail(Tail)` for a difference list.
+- `setup_call_cleanup(Setup, Goal, Cleanup)` commits to the first successful
+  setup, allows retries of Goal and runs Cleanup once on deterministic
+  completion, exhaustion, cut, exception or abandonment. A failing setup
+  skips cleanup. Cleanup failure is ignored. A cleanup exception propagates
+  unless the goal is already throwing.
+
+`format(Template, Args)` uses the current output stream.
+`format(Destination, Template, Args)` accepts a stream or alias and also
+supports `atom(A)`, `string(A)`, `codes(Cs)` and `chars(Cs)` for capture.
+The latter two accept an optional tail argument. Templates may be atoms,
+character lists or code lists. For example,
+`format(atom(A), '~w-~16R', [item, 255])` binds A to `'item-FF'`.
+
+| Directives | Meaning |
+| --- | --- |
+| `~w`, `~p`, `~q`, `~k`, `~W` | Ordinary rendering for both `~w` and `~p`, quoted, canonical, or explicit write options |
+| `~a`, `~s`, `~c` | Atom, text, or character code |
+| `~d`, `~D`, `~r`, `~R` | Decimal, grouped decimal, lower or upper case radix |
+| `~f`, `~e`, `~E`, `~g`, `~G` | Fixed, scientific or general numeric rendering |
+| `~n`, `~N`, `~~`, `~i` | Newline, conditional newline, literal tilde, skip an argument |
+| `~t`, `~\|`, `~+` | Padding, absolute tab stop, relative tab stop |
+
+Numeric parameters can be literal or supplied with `*`, as in
+`~2f` or `~*f`. A backtick introduces a character parameter for padding.
+This is a subset of SWI formatting. Unsupported directives and mismatched
+argument counts raise catchable errors before output is written.
+Tabulation counts Unicode scalar values. Repositioning resets the column
+counter. Directive parameters are bounded at 1,000,000 and floating-point
+precision at 65,531.
+
 ### Prolog conformance and numeric semantics
 
 The example Prolog frontend targets **ISO/IEC 13211-1:1995 with all three

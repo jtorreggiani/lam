@@ -12,6 +12,14 @@ pub(crate) mod text;
 use lam_core::{machine, strings};
 pub type Machine = machine::core::Vm<Prolog>;
 mod host;
+mod format;
+mod cleanup;
+#[cfg(unix)]
+mod workspace;
+#[cfg(feature = "json")]
+mod json;
+#[cfg(feature = "network")]
+mod network;
 pub use host::Prolog;
 
 pub(crate) mod streams;

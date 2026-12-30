@@ -252,6 +252,8 @@ impl RuntimeExt for Machine {
                 }
                 return Err(MachineError::Exception(ball));
             };
+            // Run scopes crossed by the throw before undoing setup bindings.
+            super::cleanup::discard(self, handler.choice_depth, true)?;
             self.undo_changes_to(handler.trail_len);
             self.uf.undo_trail(handler.uf_trail_len);
             self.choice_stack.truncate(handler.choice_depth);

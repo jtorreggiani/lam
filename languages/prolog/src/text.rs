@@ -11,6 +11,7 @@ pub(crate) fn supported(name: &str, arity: usize) -> bool {
         | "char_code" => arity == 2,
         "atom_concat" => arity == 3,
         "sub_atom" => arity == 5,
+        "atom_replace_once" => arity == 4,
         _ => false,
     }
 }
@@ -21,7 +22,7 @@ fn atom(t: &Term) -> Result<&str> {
         _ => Err(type_error("atom", t)),
     }
 }
-fn character(t: &Term) -> Result<char> {
+pub(crate) fn character(t: &Term) -> Result<char> {
     let s = match t {
         Term::Str(s) => s,
         Term::Var(_) => return Err(instantiation()),
@@ -33,7 +34,7 @@ fn character(t: &Term) -> Result<char> {
         _ => Err(type_error("character", t)),
     }
 }
-fn code(t: &Term) -> Result<char> {
+pub(crate) fn code(t: &Term) -> Result<char> {
     match t {
         Term::Var(_) => Err(instantiation()),
         Term::Const(n) => u32::try_from(*n)
@@ -230,6 +231,18 @@ impl TextExt for Machine {
                     ]);
                 }
                 self.alternatives(rows)
+            }
+            "atom_replace_once" => {
+                let source = atom(&values[0])?;
+                let old = atom(&values[1])?;
+                let new = atom(&values[2])?;
+                // rfind also catches overlapping matches.
+                if old.is_empty()
+                    || !matches!(source.find(old), Some(i) if Some(i) == source.rfind(old))
+                {
+                    return Err(domain_error("unique_substring", &values[1]));
+                }
+                self.unify(&args[3], &Term::str(source.replacen(old, new, 1)))
             }
             "sub_atom" => {
                 let whole = atom(&values[0])?;

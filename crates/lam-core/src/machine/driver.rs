@@ -30,17 +30,20 @@ use super::{
 };
 
 pub(super) trait Prune {
+    fn before_prune(&mut self, _depth: usize) -> Result<(), MachineError> { Ok(()) }
     fn after_prune(&mut self);
 }
 
 impl<H: Host, S: Storage> State<H, S> {
     #[inline]
-    pub(super) fn prune(&mut self, depth: usize)
+    pub(super) fn prune(&mut self, depth: usize) -> Result<(), MachineError>
     where
         Self: Prune,
     {
+        self.before_prune(depth)?;
         self.choice_stack.truncate(depth);
         self.after_prune();
+        Ok(())
     }
 
     pub(super) fn prune_mark(&mut self, mark: Option<i64>) -> Result<(), MachineError>
@@ -53,7 +56,6 @@ impl<H: Host, S: Storage> State<H, S> {
             .ok_or_else(|| {
                 MachineError::InvalidControlState("Invalid choice-point marker".into())
             })?;
-        self.prune(depth);
-        Ok(())
+        self.prune(depth)
     }
 }
