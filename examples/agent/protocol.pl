@@ -15,3 +15,6 @@ join([X|Xs], Tail, [X|Rest]) :- join(Xs, Tail, Rest).
 
 chronological([], Messages, Messages).
 chronological([X|Xs], Acc, Messages) :- chronological(Xs, [X|Acc], Messages).
+
+registry_member(X, [X|_]).
+registry_member(X, [_|Xs]) :- registry_member(X, Xs).

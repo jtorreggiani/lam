@@ -168,6 +168,7 @@ fn chat_server(
     );
     let mut chat = Server(
         Command::new(env!("CARGO_BIN_EXE_lamc"))
+            .env("HOME", dir)
             .env("LAM_HTTP_BRAVE", brave_key)
             .env("LAM_HTTP_FIREWORKS", "fw-secret")
             .env("LAM_HTTP_RUNPOD", "rp-secret")
@@ -250,7 +251,7 @@ fn chat_server(
         let expected = match first.split_whitespace().nth(1).unwrap() {
             "/inference/v1/chat/completions" => Some("Bearer fw-secret"),
             "/v2/pod-123/openai/v1/chat/completions"
-            | "/v2/b1dd8hy2hqo1nb/openai/v1/chat/completions" => Some("Bearer rp-secret"),
+            | "/v2/pod-large/openai/v1/chat/completions" => Some("Bearer rp-secret"),
             _ => None,
         };
         assert_eq!(auth.as_deref(), expected);
@@ -368,9 +369,13 @@ fn provider_switches_isolate_history_credentials_and_local_options() {
 #[test]
 fn model_budgets_follow_the_deployment_and_shrink_on_overflow() {
     let dir = tempfile::tempdir().unwrap();
+    let config = dir.path().join(".lam/agent/models.json");
+    std::fs::create_dir_all(config.parent().unwrap()).unwrap();
+    let presets = include_str!("../examples/agent/models.example.json");
+    std::fs::write(config, presets.replace("YOUR_ENDPOINT_ID", "pod-large")).unwrap();
     let (count, output) = scripted_chat(
         dir.path(),
-        b"/model runpod b1dd8hy2hqo1nb glm-5.3\nyes\n/context\nfirst\n/context\nsecond\n/model runpod pod-123 glm-5.3\nyes\nprivate\n/model fireworks accounts/fireworks/models/glm-5p3-flash\nyes\n/context\nflash\n/quit\n",
+        b"/model runpod pod-large glm-5.3\nyes\n/context\nfirst\n/context\nsecond\n/model runpod pod-123 glm-5.3\nyes\nprivate\n/model fireworks accounts/fireworks/models/glm-5p3-flash\nyes\n/context\nflash\n/quit\n",
         |n, request| {
             let tokens = match n {
                 1 | 5 => 16384,

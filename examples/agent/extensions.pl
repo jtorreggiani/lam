@@ -24,9 +24,6 @@ check_extensions :-
     inspection_tools(Builtins, Files), file_tools(Files, []),
     unique_extensions(Names, Builtins).
 
-registry_member(X, [X|_]).
-registry_member(X, [_|Xs]) :- registry_member(X, Xs).
-
 unique_extensions([], _).
 unique_extensions([Name|Rest], Builtins) :-
     ( ( registry_member(Name, Rest)

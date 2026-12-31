@@ -1,4 +1,5 @@
 % Only the CLI changes this session's selection. Never store key values here.
+:- ensure_loaded('presets.pl').
 :- dynamic selected/1.
 selected(local).
 
@@ -6,21 +7,18 @@ model('Qwen4-35B-A3B-Q4_K_M').
 endpoint('http://127.0.0.1:9931/v1/chat/completions').
 request_limits(240, 8192).
 
-% Match hosted limits by provider, deployment and served model. A private
-% worker can have a smaller window even if it uses the same model name.
-model_limits(runpod, 'b1dd8hy2hqo1nb', 'glm-5.3', 262144, 16384).
-model_limits(fireworks, shared, 'accounts/fireworks/models/glm-5p3', 1040000, 16384).
-model_limits(fireworks, shared, 'accounts/fireworks/models/glm-5p3-flash', 1040000, 16384).
-
-deployment_id(fixed(URL), URL, shared).
-deployment_id(deployment(Base, Suffix), URL, Id) :-
-    atom_concat(Base, Tail, URL), atom_concat(Id, Suffix, Tail).
+% Deployment-specific limits belong in personal presets.
+model_limits(fireworks, 'accounts/fireworks/models/glm-5p3', 1040000, 16384).
+model_limits(fireworks, 'accounts/fireworks/models/glm-5p3-flash', 1040000, 16384).
 
 hosted_limits(Window, Reply) :-
-    selected(remote(Id, URL, Model)),
-    hosted(Id, _, _, Style, _, Default),
-    deployment_id(Style, URL, Deployment),
-    ( model_limits(Id, Deployment, Model, Size, Tokens) -> Window = Size, Reply = Tokens
+    selected(Choice), Choice \== local,
+    ( preset(_, Choice, W, T) -> Window = W, Reply = T
+    ; default_limits(Choice, Window, Reply) ).
+
+default_limits(remote(Id, _, Model), Window, Reply) :-
+    hosted(Id, _, _, _, _, Default),
+    ( model_limits(Id, Model, Size, Tokens) -> Window = Size, Reply = Tokens
     ; Window = Default, Reply = 2048 ).
 
 % Leave room for the prompt, file contents and receipts, even on small servers.
@@ -74,7 +72,7 @@ endpoint_chars([C|Cs]) :-
     endpoint_chars(Cs).
 
 switch_model(Args, Session, Next) :-
-    ( model_choice(Args, Choice) ->
+    ( ( preset(Args, Choice, _, _) ; model_choice(Args, Choice) ) ->
         ( selected(Choice) -> show_model, Next = Session
         ; confirm_model(Choice) ->
             retract(selected(_)), assertz(selected(Choice)),

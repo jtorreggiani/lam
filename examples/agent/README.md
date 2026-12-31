@@ -43,12 +43,68 @@ or `LAM_HTTP_RUNPOD` instead.
 The CLI starts locally. A local server is optional for hosted use. If the
 startup context probe fails, select your provider at the first prompt.
 `/providers` lists supported commands and checks whether keys are present.
-`/model` shows the current selection.
+Use `/model` to see the active model and open the picker. Type to filter
+by alias, provider or model ID. Use ↑ and ↓ to move, Enter to select or
+Esc to cancel. An asterisk marks the active preset. A missing key prevents
+switching. In a pipe or dumb terminal, `/model` lists choices without
+consuming the next line.
+
+### Personal presets
+
+On first launch, `just agent` copies [the starter presets](models.example.json)
+to `~/.lam/agent/models.json`. Subsequent launches preserve your edits.
+Use `just agent-config` to create the file without starting the CLI. Direct
+Cargo launches read an existing file. Restart the agent after editing it.
+
+Replace `YOUR_ENDPOINT_ID` with your RunPod endpoint ID to enable `glm`.
+Adjust the token limits to match your deployment. The picker skips this
+preset while the placeholder is present.
+
+| Shortcut | Selection |
+| --- | --- |
+| `/model local` | Local Qwen |
+| `/model glm` | RunPod GLM-5.3 |
+| `/model fw-glm` | Fireworks GLM-5.3 |
+| `/model flash` | Fireworks GLM-5.3 Flash |
+
+Add a private deployment by inserting another entry in `models`. For
+example, a file with two presets could look like this.
+
+```json
+{
+  "models": {
+    "dev": {
+      "provider": "runpod",
+      "endpointId": "YOUR_ENDPOINT_ID",
+      "model": "org/served-model",
+      "contextWindow": 65536,
+      "maxTokens": 8192
+    },
+    "flash": {
+      "provider": "fireworks",
+      "model": "accounts/fireworks/models/glm-5p3-flash"
+    }
+  }
+}
+```
+
+Use letters, digits, hyphens or underscores for aliases. The name `local`
+is reserved. Give each deployment and model combination one alias. Only
+RunPod uses `endpointId`. Keep API keys in the environment. Hosts come
+from the provider registry. The file contains no commands or credentials.
+
+Optional `contextWindow` and `maxTokens` override the model's context and
+automatic reply budgets, including when selecting the same target by its
+full command. Use a window of at least 4,096 tokens. The automatic reply
+budget is capped at a quarter of that window. Invalid entries disable all
+personal presets until corrected. The full commands remain available.
+
+### Direct selection
 
 | Selection | Command |
 | --- | --- |
 | [Fireworks AI](https://docs.fireworks.ai/getting-started/quickstart) | `/model fireworks accounts/fireworks/models/glm-5p3-flash` |
-| [RunPod public GLM-5.3](https://docs.runpod.io/model-apis/models/glm-5-3) | `/model runpod b1dd8hy2hqo1nb glm-5.3` |
+| [RunPod GLM-5.3](https://docs.runpod.io/model-apis/models/glm-5-3) | `/model runpod ENDPOINT_ID glm-5.3` |
 | [RunPod Serverless vLLM](https://docs.runpod.io/serverless/vllm/openai-compatibility) | `/model runpod ENDPOINT_ID MODEL` |
 | Local llama.cpp | `/model local` |
 
@@ -76,14 +132,12 @@ authentication.
 | Model or deployment | Context tokens | Automatic reply limit |
 | --- | ---: | ---: |
 | Local llama.cpp | Discovered at startup | 8,192 |
-| [RunPod GLM-5.3](https://docs.runpod.io/model-apis/models/glm-5-3) on `b1dd8hy2hqo1nb` | 262,144 | 16,384 |
+| [RunPod GLM-5.3](https://docs.runpod.io/model-apis/models/glm-5-3) starter preset | 262,144 | 16,384 |
 | Fireworks [GLM-5.3](https://fireworks.ai/models/fireworks/glm-5p3) and [GLM-5.3 Flash](https://fireworks.ai/models/fireworks/glm-5p3-flash) | 1,040,000 | 16,384 |
 | Other hosted deployments | 32,768 | 2,048 |
 
 The agent chooses these budgets using the provider, deployment and model
-name. Add a `model_limits/5` fact in [providers.pl](providers.pl) for a
-private worker with known limits. Use its endpoint ID for RunPod or
-`shared` for a fixed provider URL. A smaller window reported on a successful
+name. Use [personal presets](#personal-presets) for private worker limits. A smaller window reported on a successful
 overflow retry takes precedence for the session. Reasoning can consume
 part of the reply budget. Longer prompts and replies can cost more.
 
@@ -285,6 +339,7 @@ names across files. The launch directory remains the workspace.
 | File | Responsibility |
 | --- | --- |
 | [agent.pl](agent.pl) | Run a turn, dispatch tool batches and detect repeated results. |
+| [presets.pl](presets.pl) | Load and validate saved models and display the picker. |
 | [providers.pl](providers.pl) | Define endpoints, model selection, credentials and limits. |
 | [model.pl](model.pl) | Discover the local context window and exchange HTTP messages. |
 | [streaming.pl](streaming.pl) | Read SSE events, assemble tool arguments and collect the completed answer. |
@@ -409,6 +464,8 @@ such as `open/4` retain their usual access.
 | `terminal_clear` | Clear the display and scrollback and move the cursor home. Fails on pipes and dumb terminals. Requires `readline`. |
 | `terminal_input_pending` | Succeeds if a Unix terminal has unread input. Leaves that input in place and fails on pipes. Requires `readline`. |
 | `current_timestamp(Time)` | Unify with the current local RFC 3339 timestamp to the second. Requires the Prolog `clock` feature, included with networking. |
+| `home_directory(Path)` | Unify with the home directory of the current user. |
+| `terminal_select(Title, Items, Choice)` | Select an atom with fuzzy search or return `[]` on cancellation. Fails without consuming input on pipes or dumb terminals. Requires `readline` on Unix. |
 | `terminal_readline(Prompt, Result)` | Prompt for an editable line with bracketed paste on interactive Unix terminals. Returns `line(Text)`, `interrupted` or `end_of_file`. Uses ordinary line input for pipes. Requires the frontend `readline` feature, included with networking. |
 | `terminal_markdown_chunk(Pending, Delta, Rest, Display)` | Start with an empty atom and pass each returned `Rest` as the next `Pending`. Print `Display` once per call, including a final call with an empty delta to flush pending text. Has the same display requirements as `terminal_markdown/2`. |
 | `terminal_markdown(Text, Rendered)` | Render Markdown with ANSI styles for interactive stdout. Fails for redirected output, a nonempty `NO_COLOR` or `TERM=dumb`. Requires the frontend `markdown` feature, included with networking. |

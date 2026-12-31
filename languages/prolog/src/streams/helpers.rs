@@ -8,6 +8,9 @@ pub(crate) fn supported(name: &str, arity: usize) -> bool {
         #[cfg(feature = "readline")]
         "terminal_readline" => arity == 2,
         #[cfg(feature = "readline")]
+        "terminal_select" => arity == 3,
+        "home_directory" => arity == 1,
+        #[cfg(feature = "readline")]
         "terminal_input_pending" | "terminal_clear" => arity == 0,
         "read_line_to_codes" | "read_line_to_string" => arity == 2,
         "read_file_to_codes" => arity == 3,
@@ -20,6 +23,14 @@ pub(crate) fn execute(m: &mut Machine, name: &str, args: &[Term]) -> Result<()> 
         "format" => crate::format::execute(m, args),
         #[cfg(feature = "readline")]
         "terminal_readline" => terminal_readline(m, args),
+        #[cfg(feature = "readline")]
+        "terminal_select" => terminal_select(m, args),
+        "home_directory" => {
+            let path = std::env::home_dir()
+                .and_then(|p| p.into_os_string().into_string().ok())
+                .ok_or_else(|| super::MachineError::UnificationFailed(String::new()))?;
+            m.unify(&args[0], &Term::str(path))
+        }
         #[cfg(feature = "readline")]
         "terminal_clear" => {
             if !interactive_terminal() {
@@ -64,6 +75,52 @@ fn interactive_terminal() -> bool {
     io::stdin().is_terminal()
         && io::stdout().is_terminal()
         && std::env::var("TERM").as_deref() != Ok("dumb")
+}
+
+// Return the selected atom, or [] on cancellation. Fail without reading
+// anything when the caller is using pipes or a non-interactive terminal.
+#[cfg(feature = "readline")]
+fn terminal_select(m: &mut Machine, args: &[Term]) -> Result<()> {
+    #[cfg(unix)]
+    if interactive_terminal() {
+        use dialoguer::{console::Term as Terminal, FuzzySelect};
+        let label = |t: &Term| match m.uf.resolve_ref(t) {
+            Term::Str(s) if !s.chars().any(crate::text::hidden_control) => Ok(s.to_string()),
+            Term::Str(_) => Err(domain_error("terminal_label", t)),
+            Term::Var(_) => Err(instantiation()),
+            _ => Err(super::type_error("atom", t)),
+        };
+        let title = label(&args[0])?;
+        let items = m
+            .prolog_list(&args[1])?
+            .iter()
+            .map(label)
+            .collect::<Result<Vec<_>>>()?;
+        if items.is_empty() {
+            return Err(domain_error("non_empty_list", &args[1]));
+        }
+        let term = Terminal::stdout();
+        let choice = FuzzySelect::new()
+            .with_prompt(title)
+            .items(&items)
+            .default(0)
+            .report(false)
+            .interact_on_opt(&term);
+        let result = match choice {
+            Ok(Some(index)) => Term::str(items[index].clone()),
+            Ok(None) => Term::str("[]"),
+            Err(e) => {
+                let _ = term.show_cursor();
+                let err = std::io::Error::from(e);
+                if err.kind() != std::io::ErrorKind::Interrupted {
+                    return Err(super::system_error(err));
+                }
+                Term::str("[]")
+            }
+        };
+        return m.unify(&args[2], &result);
+    }
+    Err(super::MachineError::UnificationFailed(String::new()))
 }
 
 // Keep line editing opt-in. Ordinary stream reads must retain their existing

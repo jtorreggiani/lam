@@ -26,7 +26,7 @@ read_block(Previous, Input) :-
 
 show_help(Mode) :-
     writeln('/providers List model providers and configuration'),
-    writeln('/model     Show selection or switch with /model PROVIDER ...'),
+    writeln('/model     Search presets or switch with /model ALIAS'),
     writeln('/paste     Write multiple lines. Send with /end or discard with /cancel.'),
     writeln('/readonly  Allow file inspection only'),
     writeln('/code      Enable approved changes'),

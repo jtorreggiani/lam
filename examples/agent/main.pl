@@ -6,7 +6,7 @@
 :- ensure_loaded('terminal.pl').
 
 main :-
-    check_extensions,
+    check_extensions, load_presets,
     model(Model),
     format('LAM · ~a · /help~n', [Model]),
     context_window(Window),
@@ -22,7 +22,7 @@ chat(Mode, Session) :-
 
 command('/quit', _, _) :- !.
 command('/providers', Mode, H) :- !, show_providers, chat(Mode, H).
-command('/model', Mode, H) :- !, show_model, chat(Mode, H).
+command('/model', Mode, H) :- !, pick_model(H, Next), chat(Mode, Next).
 command(Line, Mode, H) :-
     atom_concat('/model ', Args, Line), !, switch_model(Args, H, Next), chat(Mode, Next).
 command('/help', Mode, H) :- !, show_help(Mode), chat(Mode, H).

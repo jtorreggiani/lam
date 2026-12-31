@@ -23,6 +23,7 @@ fn run(root: &Path, body: &str, input: &str, compiled: bool) -> String {
         cmd.arg(source).arg("--execute");
     }
     let mut child = cmd
+        .env("HOME", root)
         .env_remove("LAM_HTTP_FIREWORKS")
         .env("LAM_HTTP_RUNPOD", "rp-secret")
         .env_remove("LAM_HTTP_BRAVE")
@@ -301,6 +302,45 @@ fn grouped_edits_validate_the_original_and_prompt_once() {
         fs::read_to_string(root.join("new/sub/a.txt")).unwrap(),
         "two one three"
     );
+}
+
+#[test]
+fn model_presets_load_as_data_and_use_the_existing_switch_policy() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("workspace");
+    let config = root.join(".lam/agent/models.json");
+    fs::create_dir_all(config.parent().unwrap()).unwrap();
+    for compiled in [false, true] {
+        fs::write(&config, r#"{"models":{
+            "dev":{"provider":"runpod","endpointId":"pod-123","model":"org/test","contextWindow":65536,"maxTokens":8192},
+            "flash":{"provider":"fireworks","model":"accounts/fireworks/models/glm-5p3-flash","contextWindow":8192}
+        }}"#).unwrap();
+        let output = run(
+            &root,
+            r#"load_presets, preset(flash,_,8192,16384), pick_model(old,old), switch_model(flash,old,old),
+               switch_model(dev,old,session(65536,_,memory([],[]))),
+               response_budget(65536,auto,8192), pick_model(same,same), writeln(ok)"#,
+            "yes\n",
+            compiled,
+        );
+        assert!(
+            output.contains("key missing") && output.contains("* dev · RunPod · org/test"),
+            "{output}"
+        );
+        assert!(output.contains("ok") && !output.contains("rp-secret") && !output.contains('\x1b'));
+
+        fs::write(&config, r#"{"models":{"good":{"provider":"fireworks","model":"demo"},"bad":{"provider":"runpod","endpointId":"../escape","model":"bad"}}}"#).unwrap();
+        let output = run(
+            &root,
+            "load_presets, presets([]), selected(local), writeln(ok)",
+            "",
+            compiled,
+        );
+        assert!(
+            output.contains("Cannot load") && output.contains("ok"),
+            "{output}"
+        );
+    }
 }
 
 #[test]
