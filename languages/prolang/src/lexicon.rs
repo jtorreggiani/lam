@@ -10,6 +10,14 @@ pub const ROOT_KIND: &str = "thing";
 /// Reserved identifier prefix for generated predicates (answer plumbing).
 const RESERVED_PREFIX: &str = "prolang_";
 
+/// Function words and statement keywords of the surface grammar. No
+/// declared word may collide with one (compared lowercased, since the
+/// parser matches function words case-insensitively).
+const RESERVED_WORDS: &[&str] = &[
+    "define", "fact", "rule", "question", "a", "an", "the", "as", "of", "from", "to", "if",
+    "then", "is", "does", "what", "kind", "relation", "name",
+];
+
 #[derive(Debug)]
 pub struct Relation {
     pub from: String,
@@ -67,6 +75,9 @@ impl Lexicon {
         }
         if word.starts_with(RESERVED_PREFIX) {
             return Err(format!("words starting with '{RESERVED_PREFIX}' are reserved"));
+        }
+        if RESERVED_WORDS.contains(&word.to_lowercase().as_str()) {
+            return Err(format!("'{word}' is a reserved word of the language"));
         }
         let class = if self.kinds.contains_key(word) {
             "a kind"

@@ -109,6 +109,51 @@ Fact: the Earth orbits Truth.
 }
 
 #[test]
+fn reserved_word_names_are_rejected() {
+    let file = pln_file(
+        "Define body as a kind of thing.
+Define the If as a name of body.
+",
+    );
+    lamc()
+        .arg(file.path())
+        .arg("--check")
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("reserved word").and(predicate::str::contains("line 2")));
+}
+
+#[test]
+fn reserved_word_kinds_are_rejected() {
+    let file = pln_file("Define does as a kind of thing.\n");
+    lamc()
+        .arg(file.path())
+        .arg("--check")
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("reserved word").and(predicate::str::contains("line 1")));
+}
+
+#[test]
+fn name_colliding_with_a_kind_is_rejected() {
+    let file = pln_file(
+        "Define body as a kind of thing.
+Define planet as a kind of body.
+Define the Planet as a name of body.
+",
+    );
+    lamc()
+        .arg(file.path())
+        .arg("--check")
+        .assert()
+        .failure()
+        .stderr(
+            predicate::str::contains("already defined as a kind")
+                .and(predicate::str::contains("line 3")),
+        );
+}
+
+#[test]
 fn refusal_when_knowledge_base_is_silent() {
     let file = pln_file(
         "Define body as a kind of thing.
