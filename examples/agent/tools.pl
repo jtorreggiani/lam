@@ -24,13 +24,23 @@ fresh_id(Id, [Previous|Rest]) :- Id \== Previous, fresh_id(Id, Rest).
 run_calls(_, [], History, History, Events, Events).
 run_calls(Mode, [json(Call)|Rest], History, Updated, Previous, Events) :-
     text_field(id, Call, Id), field(function, Call, json(Fn)),
-    ( catch(invoke(Mode, Fn, Result, Event), E, (format(atom(Result), 'Error: ~w', [E]), Event = failed(Fn,Result)))
+    ( catch(invoke(Mode, Fn, Result, Event), E, (tool_error(Fn, E, Result), Event = failed(Fn,Result)))
     -> true ; Result = 'Error: invalid tool or arguments', Event = failed(Fn,Result) ),
     ( Event = failed(_,_) -> terminal_text(Result, Safe), format('[tool failed] ~a~n', [Safe]), flush_output ; true ),
     Tool = json([role=tool, tool_call_id=Id, content=string(Result)]),
     Recorded = [record(Call, Event)|Previous],
     ( Event == declined -> Updated = [Tool|History], Events = Recorded
     ; run_calls(Mode, Rest, [Tool|History], Updated, Recorded, Events) ).
+
+% Keep the failed operation visible even if a later call succeeds.
+tool_error(Fn, error(workspace_error(Reason), _), Result) :-
+    arguments(Fn, Name, Args), !,
+    ( text_field(path, Args, Path) -> true ; Path = '.' ), quoted(Path, From),
+    ( Name == move, text_field(destination, Args, Dest) ->
+        quoted(Dest, To), format(atom(Target), '~a -> ~a', [From, To])
+    ; Target = From ),
+    format(atom(Result), 'Error: ~a ~a (~a)', [Name, Target, Reason]).
+tool_error(_, Error, Result) :- format(atom(Result), 'Error: ~w', [Error]).
 
 invoke(Mode, Fn, Result) :- invoke(Mode, Fn, Result, _).
 arguments(Fn, Name, Args) :-

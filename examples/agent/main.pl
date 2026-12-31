@@ -21,16 +21,38 @@ chat(Mode, Session) :-
     ).
 
 command('/quit', _, _) :- !.
+command('/providers', Mode, H) :- !, show_providers, chat(Mode, H).
+command('/model', Mode, H) :- !, show_model, chat(Mode, H).
+command(Line, Mode, H) :-
+    atom_concat('/model ', Args, Line), !, switch_model(Args, H, Next), chat(Mode, Next).
 command('/help', Mode, H) :- !, show_help(Mode), chat(Mode, H).
 command('/reset', Mode, session(Window, _, _)) :- !,
     new_session(Window, Empty), writeln('History cleared.'), chat(Mode, Empty).
 command('/history', Mode, Session) :- !,
     Session = session(_, _, memory(_, Log)), show_history(Log), chat(Mode, Session).
 command('/context', Mode, Session) :- !,
-    Session = session(Window, prefs(Goal, Focus, output(Thinking, Stream), Style), memory(History, _)),
-    estimate(History, Used), terminal_text(Goal, Safe), terminal_text(Focus, Path),
-    format('History ~d estimated tokens, window ~d, thinking ~a, streaming ~a, reports ~a~nGoal: ~a~nFocus: ~a~n', [Used, Window, Thinking, Stream, Style, Safe, Path]),
+    Session = session(Window, Prefs, memory(History, Log)),
+    Prefs = prefs(Goal, Focus, Output, Style), Output = output(Thinking, Stream, Limit),
+    prompt_parts(Mode, Prefs, Log, System, Tools, Pins),
+    estimate_prompt(System, Tools, Pins, History, Used),
+    prompt_budget(Window, Limit, Tokens, _, Threshold),
+    ( Used < Threshold -> Free is Threshold - Used ; Free = 0 ),
+    terminal_text(Goal, Safe), terminal_text(Focus, Path),
+    show_model,
+    format('Estimated prompt ~d tokens, window ~d, reply limit ~d~n~d tokens until compaction~n', [Used, Window, Tokens, Free]),
+    format('Thinking ~a, streaming ~a, reports ~a~nGoal: ~a~nFocus: ~a~n', [Thinking, Stream, Style, Safe, Path]),
     chat(Mode, Session).
+command(Line, Mode, Session) :-
+    ( Line == '/tokens' ; atom_concat('/tokens ', _, Line) ), !,
+    Session = session(W, prefs(G,F,output(T,S,Old),Style), Memory),
+    Max is W // 2,
+    ( Line == '/tokens' -> Limit = Old
+    ; Line == '/tokens auto' -> Limit = auto
+    ; atom_concat('/tokens ', Arg, Line), atom_codes(Arg, Codes),
+      catch(number_codes(N, Codes), _, fail), integer(N), N > 0, N =< Max -> Limit = N
+    ; format('Use /tokens auto or /tokens N (1 to ~d).~n', [Max]), Limit = Old ),
+    response_budget(W, Limit, Tokens), format('Reply limit: ~d tokens~n', [Tokens]),
+    chat(Mode, session(W, prefs(G,F,output(T,S,Limit),Style), Memory)).
 command(Line, Mode, session(W, prefs(G,F,T,Old), Memory)) :-
     report_mode(Line, Old, New), !,
     format('Tool reports: ~a~n', [New]),
@@ -39,7 +61,10 @@ command(Line, Mode, session(W, Prefs, Memory)) :-
     preference(Line, Prefs, Next), !,
     writeln('Updated. Use /context to review.'),
     chat(Mode, session(W, Next, Memory)).
-command('/clear', _, _) :- !, writeln('Context cleared.'), context_window(Window), new_session(Window, Empty), chat(code, Empty).
+command('/clear', _, _) :- !,
+    context_window(Window), new_session(Window, Empty),
+    ( terminal_clear -> true ; writeln('Context cleared.') ),
+    chat(code, Empty).
 command('/extensions', Mode, H) :- !, show_extensions, chat(Mode, H).
 command('/tools', Mode, H) :- !, show_tools(Mode), chat(Mode, H).
 command('/readonly', _, H) :- !, show_tools(readonly), chat(readonly, H).
@@ -56,10 +81,10 @@ send_message(Line, Mode, Session) :-
 
 preference('/goal', prefs(_, F, T, S), prefs('', F, T, S)).
 preference('/focus', prefs(G, _, T, S), prefs(G, '', T, S)).
-preference('/thinking on', prefs(G,F,output(_,A),S), prefs(G,F,output(on,A),S)).
-preference('/thinking off', prefs(G,F,output(_,A),S), prefs(G,F,output(off,A),S)).
-preference('/stream on', prefs(G,F,output(T,_),S), prefs(G,F,output(T,on),S)).
-preference('/stream off', prefs(G,F,output(T,_),S), prefs(G,F,output(T,off),S)).
+preference('/thinking on', prefs(G,F,output(_,A,L),S), prefs(G,F,output(on,A,L),S)).
+preference('/thinking off', prefs(G,F,output(_,A,L),S), prefs(G,F,output(off,A,L),S)).
+preference('/stream on', prefs(G,F,output(T,_,L),S), prefs(G,F,output(T,on,L),S)).
+preference('/stream off', prefs(G,F,output(T,_,L),S), prefs(G,F,output(T,off,L),S)).
 preference(Line, prefs(_, F, T, S), prefs(Goal, F, T, S)) :- atom_concat('/goal ', Goal, Line).
 preference(Line, prefs(G, _, T, S), prefs(G, Path, T, S)) :- atom_concat('/focus ', Path, Line).
 

@@ -121,6 +121,9 @@ fn client(m: &mut Machine, args: &[Term]) -> Result<()> {
                         {
                             credential(m, &args[0])?
                         }
+                        Term::Compound(f, args) if f.as_ref() == "bearer" && args.len() == 1 => {
+                            format!("Bearer {}", credential(m, &args[0])?)
+                        }
                         _ => atom(m, &pair[1])?,
                     };
                     headers.push((atom(m, &pair[0])?, header))

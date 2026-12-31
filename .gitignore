@@ -5,3 +5,4 @@ node_modules
 lcov.info
 coverage
 __pycache__/
+scratch

@@ -8,7 +8,7 @@ pub(crate) fn supported(name: &str, arity: usize) -> bool {
         #[cfg(feature = "readline")]
         "terminal_readline" => arity == 2,
         #[cfg(feature = "readline")]
-        "terminal_input_pending" => arity == 0,
+        "terminal_input_pending" | "terminal_clear" => arity == 0,
         "read_line_to_codes" | "read_line_to_string" => arity == 2,
         "read_file_to_codes" => arity == 3,
         _ => false,
@@ -20,6 +20,17 @@ pub(crate) fn execute(m: &mut Machine, name: &str, args: &[Term]) -> Result<()> 
         "format" => crate::format::execute(m, args),
         #[cfg(feature = "readline")]
         "terminal_readline" => terminal_readline(m, args),
+        #[cfg(feature = "readline")]
+        "terminal_clear" => {
+            if !interactive_terminal() {
+                return Err(
+                    crate::machine::error_handling::MachineError::UnificationFailed(String::new()),
+                );
+            }
+            // Erase the display and saved lines, then home the cursor.
+            m.write_stream_text(&Term::str("user_output"), "\x1b[2J\x1b[3J\x1b[H")?;
+            m.flush_prolog_streams()
+        }
         #[cfg(feature = "readline")]
         "terminal_input_pending" => {
             // Never consume typeahead or treat piped scripts as interrupts.
@@ -47,6 +58,14 @@ pub(crate) fn execute(m: &mut Machine, name: &str, args: &[Term]) -> Result<()> 
     }
 }
 
+#[cfg(feature = "readline")]
+fn interactive_terminal() -> bool {
+    use std::io::{self, IsTerminal};
+    io::stdin().is_terminal()
+        && io::stdout().is_terminal()
+        && std::env::var("TERM").as_deref() != Ok("dumb")
+}
+
 // Keep line editing opt-in. Ordinary stream reads must retain their existing
 // cursor and EOF semantics, including when stdin is a script or a pipe.
 #[cfg(feature = "readline")]
@@ -60,18 +79,14 @@ fn terminal_readline(m: &mut Machine, args: &[Term]) -> Result<()> {
     #[cfg(unix)]
     {
         use rustyline::{error::ReadlineError, DefaultEditor};
-        use std::io::{self, IsTerminal};
+        use std::io;
 
         let ready = {
             let io = m.host.streams.borrow();
             let stream = &io.streams[&io.resolve(&input)?];
             stream.pending.is_empty() && !stream.eof
         };
-        if ready
-            && io::stdin().is_terminal()
-            && io::stdout().is_terminal()
-            && std::env::var("TERM").as_deref() != Ok("dumb")
-        {
+        if ready && interactive_terminal() {
             // Rustyline enables bracketed paste while editing and restores
             // the terminal on return. Keep no editor history between prompts.
             let result = match DefaultEditor::new().and_then(|mut editor| editor.readline(&prompt))

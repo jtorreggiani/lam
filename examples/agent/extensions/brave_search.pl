@@ -2,7 +2,7 @@
 :- multifile extension_request/4.
 :- multifile extension_guidance/2.
 
-extension_guidance(web_search, 'You have public web access through Brave. For current prices, news, recent releases or other changing facts, call web_search before answering unless the user forbids searching. The terminal asks for approval. Cite source URLs and report the time of any quote when available. Search snippets may be stale. If the evidence is insufficient, say so.').
+extension_guidance(web_search, 'You have public web access through Brave. For current prices, news, recent releases or other changing facts, call web_search before answering unless the user forbids searching. For latest news, include the current month and year in your query unless the user specifies a different period. The terminal asks for approval. Cite source URLs and report the time of any quote when available. Search snippets may be stale. If the evidence is insufficient, say so.').
 
 extension(brave_search, web_search, Status, Tool) :-
     ( http_credential('BRAVE') -> Status = ready ; Status = 'set LAM_HTTP_BRAVE' ),

@@ -109,7 +109,8 @@ See the [networking guide](docs/NETWORK.md) for a runnable
 
 ### LAM Agent
 
-The [Prolog coding assistant](examples/agent/README.md) uses local Qwen.
+The [Prolog coding assistant](examples/agent/README.md) defaults to local Qwen
+and supports [Fireworks AI and RunPod](examples/agent/README.md#model-providers).
 It can search project files, read line ranges, preview grouped edits and
 run tests.
 Start it with `just agent` or run the Cargo command directly.

@@ -1,5 +1,6 @@
 % Terminal output, change previews and explicit user consent.
 
+:- ensure_loaded('providers.pl').
 :- ensure_loaded('capabilities.pl').
 :- ensure_loaded('protocol.pl').
 
@@ -24,6 +25,8 @@ read_block(Previous, Input) :-
     ; Input = Answer ).
 
 show_help(Mode) :-
+    writeln('/providers List model providers and configuration'),
+    writeln('/model     Show selection or switch with /model PROVIDER ...'),
     writeln('/paste     Write multiple lines. Send with /end or discard with /cancel.'),
     writeln('/readonly  Allow file inspection only'),
     writeln('/code      Enable approved changes'),
@@ -32,11 +35,12 @@ show_help(Mode) :-
     writeln('Press Enter while streaming to cancel at the next event.'),
     writeln('/stream on or /stream off  Stream text as it arrives (default on)'),
     writeln('/thinking on or /thinking off  Enable and show model thinking (default off)'),
+    writeln('/tokens    Show reply limit, set /tokens N or restore /tokens auto'),
     writeln('/context   Show the goal, thinking mode and history estimate'),
     writeln('/verbose   Toggle full tool reports or set /verbose on or /verbose off'),
     writeln('/history   Show local tool receipts, including compacted turns'),
     writeln('/reset     Clear memory and preferences, keeping the access mode'),
-    writeln('/clear     Clear history and return to code mode'),
+    writeln('/clear     Clear screen and history, return to code mode'),
     writeln('/extensions Show installed extensions and configuration status'),
     writeln('/tools     Show tools and permissions'),
     writeln('/quit      Exit'),
@@ -65,13 +69,14 @@ display_thinking(on, Fields) :-
     ( text_field(reasoning_content, Fields, Text) ; text_field(reasoning, Fields, Text) ),
     Text \== '', !,
     terminal_text(Text, Safe),
-    format('Qwen thinking> ~a~n', [Safe]), flush_output.
+    active_model(Label, _), format('~a thinking> ~a~n', [Label, Safe]), flush_output.
 display_thinking(_, _).
 
 display_reply(reply(Text, Report)) :-
+    active_model(Label, _),
     ( Text == '' -> true
-    ; terminal_markdown(Text, Rendered) -> format('Qwen>~n~a~n', [Rendered])
-    ; terminal_text(Text, Display), format('Qwen> ~a~n', [Display]) ),
+    ; terminal_markdown(Text, Rendered) -> format('~a>~n~a~n', [Label, Rendered])
+    ; terminal_text(Text, Display), format('~a> ~a~n', [Label, Display]) ),
     ( Report == '' -> true
     ; terminal_text(Report, Safe), format('LAM> ~a~n', [Safe]) ).
 
@@ -94,17 +99,17 @@ declined('User declined. Do not retry this action.') :- writeln('[declined]').
 
 % Append every fragment once. Only interactive terminals add Markdown styles.
 stream_thought(Previous, Text) :-
-    ( Previous == thinking -> true ; finish_display(Previous), write('Qwen thinking> ') ),
+    ( Previous == thinking -> true ; finish_display(Previous), active_model(Label, _), format('~a thinking> ', [Label]) ),
     plain_delta(Text).
 
 stream_answer(markdown(Pending), Text, markdown(Rest)) :- !,
     markdown_delta(Pending, Text, Rest).
 stream_answer(plain, Text, plain) :- !, plain_delta(Text).
 stream_answer(Previous, Text, Phase) :-
-    finish_display(Previous),
+    finish_display(Previous), active_model(Label, _),
     ( terminal_markdown_chunk('', Text, Rest, Display) ->
-        Phase = markdown(Rest), format('Qwen>~n~a', [Display]), flush_output
-    ; Phase = plain, write('Qwen> '), plain_delta(Text) ).
+        Phase = markdown(Rest), format('~a>~n~a', [Label, Display]), flush_output
+    ; Phase = plain, format('~a> ', [Label]), plain_delta(Text) ).
 
 plain_delta(Text) :-
     terminal_text(Text, Safe), format('~a', [Safe]), flush_output.

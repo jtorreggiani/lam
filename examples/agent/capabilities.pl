@@ -6,7 +6,7 @@
 capabilities(readonly, 'Read-only mode. You can inspect files with ls, find, grep and read. For edits or shell commands the user must switch to /code.').
 capabilities(code, Access) :-
     shell_access(Shell),
-    atom_concat('Inspections are automatic. File changes require approval with yes. For file moves and renames use the move tool with both complete relative paths. Inspect directories with ls if needed. ', Shell, Access).
+    atom_concat('File inspections are automatic. Prefer read and edit for file changes, including .gitignore. Never use Bash to bypass a restricted path. File changes require approval with yes. For file moves and renames use the move tool with both complete relative paths. Inspect directories with ls if needed. ', Shell, Access).
 
 shell_access(Access) :-
     ( shell_enabled ->

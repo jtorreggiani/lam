@@ -11,14 +11,15 @@ import time
 
 
 def check_paste(binary, workspace):
-    terminal = Path(__file__).resolve().parents[1] / "examples/agent/terminal.pl"
+    entry = Path(__file__).resolve().parents[1] / "examples/agent/main.pl"
     program = workspace / "paste.pl"
     program.write_text(
-        f""":- ensure_loaded('{str(terminal).replace("'", "''")}').
+        f""":- ensure_loaded('{str(entry).replace("'", "''")}').
+context_window(32768).
 main :-
     read_message(line(Text)), json_encode(string(Text), JSON), format('GOT ~a~n', [JSON]),
     ( approve('Approve> ', "yes") -> writeln(approved) ; writeln(declined) ),
-    read_message(interrupted), read_message(end_of_file), writeln(done).
+    read_message(interrupted), new_session(32768, S), chat(readonly, S), writeln(done).
 """,
         encoding="utf-8",
     )
@@ -63,6 +64,9 @@ main :-
         os.write(master, b"cancel\x03")
         until(b"\x1b[?2004l")
         until(b"You> ")
+        os.write(master, b"/clear\r")
+        until(b"\x1b[2J\x1b[3J\x1b[H")
+        assert b"Context cleared" not in until(b"You> ")
         os.write(master, b"\x04")
         until(b"done")
         assert child.wait(timeout=5) == 0

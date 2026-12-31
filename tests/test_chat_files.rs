@@ -23,6 +23,8 @@ fn run(root: &Path, body: &str, input: &str, compiled: bool) -> String {
         cmd.arg(source).arg("--execute");
     }
     let mut child = cmd
+        .env_remove("LAM_HTTP_FIREWORKS")
+        .env("LAM_HTTP_RUNPOD", "rp-secret")
         .env_remove("LAM_HTTP_BRAVE")
         .env("LAM_HTTP_TEST", "test-secret")
         .current_dir(root)
@@ -157,6 +159,9 @@ fn untrusted_paths_and_ambiguous_edits_cannot_modify_files() {
         "parent/secret",
         "alias",
         ".env",
+        ".git/config",
+        ".gitignore/secret",
+        ".private/.gitignore",
         "blob",
         "large",
     ] {
@@ -182,6 +187,40 @@ fn untrusted_paths_and_ambiguous_edits_cannot_modify_files() {
         true,
     );
     assert_eq!(fs::read_to_string(&outside).unwrap(), "secret");
+}
+
+#[test]
+fn gitignore_is_an_editable_file_but_never_a_directory_or_link() {
+    for compiled in [false, true] {
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path().join("workspace");
+        fs::create_dir_all(root.join("src")).unwrap();
+        fs::write(root.join(".gitignore"), "target").unwrap();
+        symlink("../.gitignore", root.join("src/.gitignore")).unwrap();
+        let output = run(
+            &root,
+            r#"
+            perform(read,'.gitignore',[],target),
+            perform(edit,'.gitignore',[edits=[json([oldText=target,newText=scratch])]],_),
+            perform(grep,'.gitignore',[pattern=scratch],Matches),writeln(Matches),
+            catch(workspace_file('src/.gitignore',_),error(workspace_error(_),_),X=blocked), X==blocked,
+            R=json([id=r,function=json([name=read,arguments='{"path":".env"}'])]),
+            run_calls(code,[R],[],_,[],Events),
+            finish_turn(compact,Events,'',Reply),display_reply(Reply)
+            "#,
+            "yes\n",
+            compiled,
+        );
+        assert_eq!(
+            fs::read_to_string(root.join(".gitignore")).unwrap(),
+            "scratch"
+        );
+        assert!(output.contains(".gitignore:1: scratch"), "{output}");
+        assert!(
+            output.contains(r#"Tool failed. Error: read ".env" (restricted path)"#),
+            "{output}"
+        );
+    }
 }
 
 #[test]
@@ -262,6 +301,35 @@ fn grouped_edits_validate_the_original_and_prompt_once() {
         fs::read_to_string(root.join("new/sub/a.txt")).unwrap(),
         "two one three"
     );
+}
+
+#[test]
+fn model_selection_validates_deployments_and_preserves_state_on_failure() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("workspace");
+    fs::create_dir(&root).unwrap();
+    for compiled in [false, true] {
+        let output = run(
+            &root,
+            r#"response_budget(131072,auto,8192), response_budget(8192,auto,2048),
+               response_budget(8192,16384,4096),
+               model_choice('fireworks accounts/test',remote(fireworks,'https://api.fireworks.ai/inference/v1/chat/completions','accounts/test')),
+               \+ model_choice('runpod ../other model',_),
+               \+ model_choice('runpod id?override model',_),
+               \+ model_choice('runpod missing-model',_),
+               switch_model('fireworks accounts/test',previous,previous), selected(local),
+               switch_model('runpod pod-123 org/test',previous,session(32768,_,memory([],[]))),
+               selected(remote(runpod,'https://api.runpod.ai/v2/pod-123/openai/v1/chat/completions','org/test')),
+               active_model('RunPod','org/test'), response_budget(32768,auto,2048), writeln(ok)"#,
+            "yes\n",
+            compiled,
+        );
+        assert!(
+            output.contains("FIREWORKS_API_KEY") && output.contains("ok"),
+            "{output}"
+        );
+        assert!(!output.contains("rp-secret"));
+    }
 }
 
 #[test]

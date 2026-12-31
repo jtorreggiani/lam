@@ -1,13 +1,13 @@
 # LAM Agent
 
-LAM Agent is a Prolog coding assistant that runs on LAM and talks to a
-local llama.cpp server over [HTTP](../../docs/NETWORK.md#http-client).
+LAM Agent is a Prolog coding assistant. It defaults to local Qwen through
+llama.cpp and can switch to Fireworks AI or RunPod Serverless vLLM.
 Run commands below from the LAM repository root.
 
 ## Start the CLI
 
-On macOS or Linux, start llama.cpp with tool calling enabled and the model
-alias `Qwen4-35B-A3B-Q4_K_M` on port 9931. The [terminal chat](main.pl)
+For local inference on macOS or Linux, start llama.cpp with tool calling and
+the model alias `Qwen4-35B-A3B-Q4_K_M` on port 9931. The [terminal chat](main.pl)
 uses its launch directory as the workspace. **The chat can send file contents
 to the model automatically.** Choose a project you're comfortable sharing.
 
@@ -31,6 +31,61 @@ LAM_ROOT="$PWD"
 cd /path/to/your/project
 "$LAM_ROOT/target/debug/lamc" "$LAM_ROOT/examples/agent/main.pl" --execute
 ```
+
+## Model providers
+
+Set `FIREWORKS_API_KEY` or `RUNPOD_API_KEY` in the environment before
+running `just agent`. Keep secrets out of chat and the workspace. The recipe
+maps keys to [HTTP credentials](../../docs/NETWORK.md#http-client) and
+unsets the original variables. For direct launches, use `LAM_HTTP_FIREWORKS`
+or `LAM_HTTP_RUNPOD` instead.
+
+The CLI starts locally. A local server is optional for hosted use. If the
+startup context probe fails, select your provider at the first prompt.
+`/providers` lists supported commands and checks whether keys are present.
+`/model` shows the current selection.
+
+| Selection | Command |
+| --- | --- |
+| [Fireworks AI](https://docs.fireworks.ai/getting-started/quickstart) | `/model fireworks accounts/fireworks/models/glm-5p3-flash` |
+| [RunPod public GLM-5.3](https://docs.runpod.io/model-apis/models/glm-5-3) | `/model runpod b1dd8hy2hqo1nb glm-5.3` |
+| [RunPod Serverless vLLM](https://docs.runpod.io/serverless/vllm/openai-compatibility) | `/model runpod ENDPOINT_ID MODEL` |
+| Local llama.cpp | `/model local` |
+
+Use a tool-capable model ID available to your account. For RunPod, supply
+your Serverless endpoint ID and the model name served by that worker.
+The worker must support automatic tool calling. Use `/stream off` if the
+deployment only returns buffered completions. On hosted providers,
+`/thinking on` displays reasoning when returned by the server.
+
+**A hosted model receives new messages and tool results, including automatic
+file reads.** Usage can incur charges. Confirm a switch with `yes`. This
+starts a fresh chat, clearing history, receipts, goals and preferences while
+preserving the access mode. A declined switch or missing key leaves the
+session intact. The first request tests the key and model. Requests never
+fall back to a different provider automatically.
+
+[providers.pl](providers.pl) holds the registry. To add a compatible
+provider, define a `hosted/6` fact with its CLI name, label, credential
+name, fixed URL or deployment URL parts, timeout in seconds and context
+budget. The shared transport uses OpenAI chat completions with bearer
+authentication.
+
+### Context budgets
+
+| Model or deployment | Context tokens | Automatic reply limit |
+| --- | ---: | ---: |
+| Local llama.cpp | Discovered at startup | 8,192 |
+| [RunPod GLM-5.3](https://docs.runpod.io/model-apis/models/glm-5-3) on `b1dd8hy2hqo1nb` | 262,144 | 16,384 |
+| Fireworks [GLM-5.3](https://fireworks.ai/models/fireworks/glm-5p3) and [GLM-5.3 Flash](https://fireworks.ai/models/fireworks/glm-5p3-flash) | 1,040,000 | 16,384 |
+| Other hosted deployments | 32,768 | 2,048 |
+
+The agent chooses these budgets using the provider, deployment and model
+name. Add a `model_limits/5` fact in [providers.pl](providers.pl) for a
+private worker with known limits. Use its endpoint ID for RunPod or
+`shared` for a fixed provider URL. A smaller window reported on a successful
+overflow retry takes precedence for the session. Reasoning can consume
+part of the reply budget. Longer prompts and replies can cost more.
 
 ## Extensions and Brave Search
 
@@ -84,9 +139,9 @@ the action. A changed file fails the pre-save content check. Accepted changes
 persist across errors and resets. Declining an action stops the current turn.
 The chat does not provide undo.
 
-The chat uses automatic tool selection (`tool_choice=auto`). Qwen can
+The chat uses automatic tool selection (`tool_choice=auto`). The model can
 answer a message directly or request tools when the task needs them.
-`Qwen>` shows model-generated text, which may be inaccurate.
+The provider prompt (for example, `Qwen>`) shows model-generated text, which may be inaccurate.
 The independent `LAM>` report summarizes tool calls for the turn. For
 example, `4 tools · 1 inspection · 3 shell commands` replaces four separate
 lines. Saves, moves, errors and denials still appear in execution order.
@@ -174,8 +229,9 @@ Use `/help` for the command list and current permissions, or `/tools` for
 just the available tools and permissions. Use `/readonly` to disable changes and
 commands, and `/code` to restore the tools compiled into the executable.
 The chat enforces read-only mode when dispatching each call. Use `/reset`
-to clear history without changing modes, `/clear` to start fresh in code
-mode, and `/quit` or Ctrl-D to exit.
+to clear history without changing modes. Use `/clear` to clear the screen
+and scrollback (where supported) and start fresh in code mode with the
+same model. Use `/quit` or Ctrl-D to exit.
 
 ## Managing a long task
 
@@ -191,8 +247,10 @@ mode, and `/quit` or Ctrl-D to exit.
   tool calls or the answer. The chat keeps
   these fields out of history. The same reply budget and timeout apply. Use
   `/thinking off` for the default. Summaries always disable thinking.
-- `/context` shows preferences, window size and estimated history tokens.
-  The estimate excludes the system prompt, tools, pins and generation reserve.
+- `/context` shows the model, preferences, window, reply limit and estimated
+  tokens remaining before compaction. The prompt estimate includes history,
+  the system message, tool definitions and pins. The reply reserve is
+  deducted before calculating the compaction threshold.
 - `/history` displays the in-memory tool journal in execution order. It
   can include paths, shell commands and errors. Compaction preserves it.
   Both `/reset` and `/clear` erase the journal and reset preferences.
@@ -227,7 +285,8 @@ names across files. The launch directory remains the workspace.
 | File | Responsibility |
 | --- | --- |
 | [agent.pl](agent.pl) | Run a turn, dispatch tool batches and detect repeated results. |
-| [model.pl](model.pl) | Configure llama.cpp, discover the context window and exchange HTTP messages. |
+| [providers.pl](providers.pl) | Define endpoints, model selection, credentials and limits. |
+| [model.pl](model.pl) | Discover the local context window and exchange HTTP messages. |
 | [streaming.pl](streaming.pl) | Read SSE events, assemble tool arguments and collect the completed answer. |
 | [context.pl](context.pl) | Build prompts, compact history and retry after context overflow. |
 | [memory.pl](memory.pl) | Record tool receipts and select prior evidence for a focused path. |
@@ -241,10 +300,10 @@ names across files. The launch directory remains the workspace.
 
 ## File and search limits
 
-- File tools reject absolute paths, `..`, hidden names, symlinks and
-  common credential filenames. Reads and writes also reject hard-linked
-  files, non-UTF-8 contents and NUL bytes. Other files can still contain
-  secrets. These checks do not constrain Bash.
+- File tools allow `.gitignore` as a regular file. They reject other hidden
+  names, absolute paths, `..`, symlinks and common credential filenames.
+  Reads and writes also reject hard-linked files, non-UTF-8 contents and
+  NUL bytes. Other files can still contain secrets. These checks do not constrain Bash.
 - Reads, targeted edits, moves and content searches handle files up to 4 MiB.
   A read returns at most 2,000 lines or 50 KiB of text. Follow the offset
   hint to continue. Individual lines over 50 KiB are clipped.
@@ -257,12 +316,26 @@ names across files. The launch directory remains the workspace.
 
 ## Model waits and conversation history
 
-Requests go to `http://127.0.0.1:9931/v1/chat/completions`. Edit `model/1`
-and `endpoint/1` in [model.pl](model.pl) to change servers. There is no
+Each model request includes the host’s current local date, time and UTC
+offset. The agent refreshes it after tool calls, on retries and for
+summaries. The timestamp stays out of chat history. For recent news the
+Brave extension asks the model to use the current month and year unless
+you specify another period.
+
+Local requests go to `http://127.0.0.1:9931/v1/chat/completions`. Edit
+`model/1` and `endpoint/1` in [providers.pl](providers.pl) to change local settings. There is no
 tool-call limit per turn. The chat displays the timeout before each request.
-`request_limits(60, 2048)` sets the timeout in seconds and the maximum
-generated tokens per request. Raise the timeout if loading the model
-takes longer. A turn may involve multiple requests.
+Local requests default to a 240-second timeout and up to 8,192 generated
+tokens per reply. See [context budgets](#context-budgets) for hosted limits.
+Automatic limits
+reserve at most a quarter of the context window. A turn can include
+multiple replies and tool calls.
+
+Use `/tokens` to check the reply limit, `/tokens 16384` to request a larger
+budget for this session or `/tokens auto` to restore the default. A custom
+limit can use up to half the context window. Larger limits leave less room
+for history and tool results. Servers may impose lower limits. Internal
+summaries use a separate 2,048-token cap.
 
 If a request times out or reaches the token limit, the chat discards
 the incomplete response, reports any actions already taken and returns
@@ -333,7 +406,9 @@ such as `open/4` retain their usual access.
 | `atom_replace_once(Text, Old, New, Result)` | Replace one unique, nonempty substring. |
 | `atom_replace_many(Text, Edits, Result)` | Apply a list of `replace(Old, New)` terms against the original text. |
 | `terminal_text(Text, Safe)` | Escape terminal control and directional formatting characters while keeping newlines and tabs. |
+| `terminal_clear` | Clear the display and scrollback and move the cursor home. Fails on pipes and dumb terminals. Requires `readline`. |
 | `terminal_input_pending` | Succeeds if a Unix terminal has unread input. Leaves that input in place and fails on pipes. Requires `readline`. |
+| `current_timestamp(Time)` | Unify with the current local RFC 3339 timestamp to the second. Requires the Prolog `clock` feature, included with networking. |
 | `terminal_readline(Prompt, Result)` | Prompt for an editable line with bracketed paste on interactive Unix terminals. Returns `line(Text)`, `interrupted` or `end_of_file`. Uses ordinary line input for pipes. Requires the frontend `readline` feature, included with networking. |
 | `terminal_markdown_chunk(Pending, Delta, Rest, Display)` | Start with an empty atom and pass each returned `Rest` as the next `Pending`. Print `Display` once per call, including a final call with an empty delta to flush pending text. Has the same display requirements as `terminal_markdown/2`. |
 | `terminal_markdown(Text, Rendered)` | Render Markdown with ANSI styles for interactive stdout. Fails for redirected output, a nonempty `NO_COLOR` or `TERM=dumb`. Requires the frontend `markdown` feature, included with networking. |

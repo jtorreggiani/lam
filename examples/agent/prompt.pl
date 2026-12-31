@@ -1,7 +1,10 @@
 % Rebuild the same background for every turn, independent of chat history.
 :- ensure_loaded('capabilities.pl').
+:- ensure_loaded('providers.pl').
 
-agent_background('You are LAM Agent, a coding assistant written in Prolog in examples/agent/ and running on LAM. You use a local model through llama.cpp. Identify yourself as LAM Agent when asked.').
+agent_background(Agent) :-
+    active_model(Label, Model),
+    format(atom(Agent), 'You are LAM Agent, a coding assistant written in Prolog in examples/agent/ and running on LAM. Your model is ~a (~a). Identify yourself as LAM Agent when asked.', [Model, Label]).
 
 project_background('LAM stands for Logic Abstract Machine, a Rust research platform for logic programming and automated reasoning in AI systems. The language-independent machine in crates/lam-core/ supports unification and backtracking. The frontends live in languages/prolog/ and languages/datalog/ (positive Datalog).').
 

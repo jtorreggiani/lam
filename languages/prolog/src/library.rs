@@ -16,6 +16,8 @@ use std::{
 
 type Result<T> = std::result::Result<T, MachineError>;
 pub(crate) fn supported(name: &str, arity: usize) -> bool {
+    #[cfg(feature = "clock")]
+    if name == "current_timestamp" && arity == 1 { return true; }
     if name == "shell_enabled" && arity == 0 { return true; }
     #[cfg(all(unix, feature = "shell"))]
     if name == "shell_capture" && arity == 4 { return true; }
@@ -258,6 +260,11 @@ impl LibraryExt for Machine {
         copy(self, term, &mut HashMap::new())
     }
     fn term_library(&mut self, name: &str, args: &[Term]) -> Result<()> {
+        #[cfg(feature = "clock")]
+        if name == "current_timestamp" {
+            let now = chrono::Local::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, false);
+            return self.unify(&args[0], &Term::str(now));
+        }
         if name == "shell_enabled" { return truth(cfg!(all(unix, feature = "shell"))); }
         #[cfg(all(unix, feature = "shell"))]
         if name == "shell_capture" { return super::shell::execute(self, args); }

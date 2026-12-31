@@ -36,7 +36,12 @@ pub(crate) fn supported(name: &str, arity: usize) -> bool {
     )
 }
 
-fn allowed(name: &str) -> bool {
+fn allowed(name: &str, regular_file: bool) -> bool {
+    // Git ignore rules are already read by the directory walker. Never
+    // allow the exception to authorize traversal through a dot directory.
+    if regular_file && name == ".gitignore" {
+        return true;
+    }
     let lower = name.to_ascii_lowercase();
     !name.starts_with('.')
         && name.trim() == name
@@ -72,7 +77,6 @@ fn resolve_with(path: &str, directory: bool, create: bool) -> io::Result<(File, 
         };
         let name = name
             .to_str()
-            .filter(|s| allowed(s))
             .ok_or_else(|| io::Error::other("restricted path"))?;
         parts.push(name);
     }
@@ -85,6 +89,18 @@ fn resolve_with(path: &str, directory: bool, create: bool) -> io::Result<(File, 
                 .ok_or_else(|| io::Error::other("expected file path"))?,
         )
     };
+    if leaf.is_some_and(|name| !allowed(name, true)) {
+        return Err(io::Error::other("restricted path"));
+    }
+    for name in &parts {
+        if !allowed(name, false) {
+            // Direct grep first probes its target as a directory.
+            if allowed(name, true) {
+                return Err(io::ErrorKind::NotADirectory.into());
+            }
+            return Err(io::Error::other("restricted path"));
+        }
+    }
     let mut dir = File::open(".")?;
     for name in parts {
         let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
@@ -111,7 +127,7 @@ fn entries(dir: &File, max: usize) -> io::Result<Vec<String>> {
         let Ok(name) = entry.file_name().to_str() else {
             continue;
         };
-        if !allowed(name) {
+        if !allowed(name, entry.file_type() == FileType::RegularFile) {
             continue;
         }
         match entry.file_type() {

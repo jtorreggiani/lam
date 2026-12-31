@@ -114,6 +114,15 @@ fn udp_datagram_boundaries_and_cleanup() {
 }
 
 #[test]
+fn local_timestamp_in_source_and_serialized_programs() {
+    check(
+        "main :- current_timestamp(T),atom_length(T,25),sub_atom(T,10,1,_,'T'),writeln(ok).",
+        "ok\n",
+        true,
+    );
+}
+
+#[test]
 fn invalid_options_and_schemes_fail_before_io() {
     check("main :- catch(http_get('file:///tmp/x',_,[]),error(domain_error(http_url,_),_),write(url)),catch(http_get('http://127.0.0.1/',_,[as(bogus)]),error(domain_error(http_option,_),_),writeln(option)).","urloption\n",true);
 }
@@ -151,11 +160,17 @@ fn chat_server(
     let program = dir.join("test_agent.pl");
     agent::write_program(
         &program,
-        &format!("endpoint('{endpoint}/v1/chat/completions').\nbrave_endpoint('{endpoint}/search').\nrequest_limits(1, 2048)."),
+        &format!("endpoint('{endpoint}/v1/chat/completions').
+                  brave_endpoint('{endpoint}/search').
+                  hosted(fireworks,'Fireworks','FIREWORKS',fixed('{endpoint}/inference/v1/chat/completions'),2,8192).
+                  hosted(runpod,'RunPod','RUNPOD',deployment('{endpoint}/v2/','/openai/v1/chat/completions'),3,16384).
+                  request_limits(1, 2048)."),
     );
     let mut chat = Server(
         Command::new(env!("CARGO_BIN_EXE_lamc"))
             .env("LAM_HTTP_BRAVE", brave_key)
+            .env("LAM_HTTP_FIREWORKS", "fw-secret")
+            .env("LAM_HTTP_RUNPOD", "rp-secret")
             .current_dir(dir)
             .arg(&program)
             .arg("--execute")
@@ -212,6 +227,7 @@ fn chat_server(
         reader.read_line(&mut first).unwrap();
         let mut size = None;
         let mut token = None;
+        let mut auth = None;
         loop {
             let mut line = String::new();
             assert!(reader.read_line(&mut line).unwrap() > 0);
@@ -224,10 +240,20 @@ fn chat_server(
             {
                 token = Some(line.split_once(':').unwrap().1.trim().to_owned());
             }
+            if line.to_ascii_lowercase().starts_with("authorization:") {
+                auth = Some(line.split_once(':').unwrap().1.trim().to_owned());
+            }
             if let Some(n) = line.to_ascii_lowercase().strip_prefix("content-length:") {
                 size = Some(n.trim().parse::<usize>().unwrap());
             }
         }
+        let expected = match first.split_whitespace().nth(1).unwrap() {
+            "/inference/v1/chat/completions" => Some("Bearer fw-secret"),
+            "/v2/pod-123/openai/v1/chat/completions"
+            | "/v2/b1dd8hy2hqo1nb/openai/v1/chat/completions" => Some("Bearer rp-secret"),
+            _ => None,
+        };
+        assert_eq!(auth.as_deref(), expected);
         if first.starts_with("POST /search ") {
             assert_eq!(token.as_deref(), Some("mock-secret"));
             let mut body = vec![0; size.unwrap()];
@@ -247,11 +273,19 @@ fn chat_server(
             write!(stream,"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}",reply.len()).unwrap();
             continue;
         }
-        assert!(first.starts_with("POST /v1/chat/completions "));
+        assert!(expected.is_some() || first.starts_with("POST /v1/chat/completions "));
         let mut body = vec![0; size.unwrap()];
         reader.read_exact(&mut body).unwrap();
         let request = String::from_utf8(body).unwrap();
-        assert!(request.contains("\"max_tokens\":2048"));
+        assert!(request.contains(r#""max_tokens":"#));
+        assert!(!request.contains("fw-secret") && !request.contains("rp-secret"));
+        assert_eq!(request.contains("chat_template_kwargs"), expected.is_none());
+        let clock = "The current local date and time is ";
+        assert_eq!(request.matches(clock).count(), 1);
+        let (_, timestamp) = request.split_once(clock).unwrap();
+        assert_eq!(&timestamp[4..5], "-");
+        assert_eq!(&timestamp[10..11], "T");
+        assert!(matches!(&timestamp[19..20], "+" | "-"));
 
         assert!(!request.contains(r#""name":"answer""#));
         assert!(!request.contains(r#""name":"finish""#));
@@ -282,6 +316,84 @@ fn chat_server(
     );
     assert_eq!(props, 1, "{output}");
     (requests, output)
+}
+
+#[cfg(unix)]
+#[test]
+fn provider_switches_isolate_history_credentials_and_local_options() {
+    let dir = tempfile::tempdir().unwrap();
+    let (count, output) = scripted_chat(
+        dir.path(),
+        b"/providers\n/goal private-goal\n/model fireworks declined\nno\nlocal-only\n/readonly\n/model fireworks accounts/test\nyes\nfw-only\n/model runpod pod-123 org/model\nyes\n/stream off\npod-only\n/quit\n",
+        |n, request| {
+            if n > 1 {
+                for forbidden in ["private-goal", "local-only", "local reply", "stream_options", r#""name":"write""#] {
+                    assert!(!request.contains(forbidden), "{request}");
+                }
+            }
+            let reply = match n {
+                1 => {
+                    assert!(request.contains("private-goal") && request.contains("local-only"));
+                    answer("local reply")
+                }
+                2 => {
+                    assert!(request.contains(r#""model":"accounts/test""#));
+                    assert!(request.contains("fw-only") && request.contains("Fireworks"));
+                    tool_response(n, "tool_calls", "ls", r#"{"path":"."}"#)
+                }
+                3 => {
+                    assert!(request.contains(r#""tool_call_id":"call2""#));
+                    "data: {\"choices\":[{\"delta\":{\"content\":\"fw reply\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n".into()
+                }
+                4 => {
+                    assert!(request.contains(r#""model":"org/model""#));
+                    assert!(request.contains("pod-only") && request.contains(r#""stream":false"#));
+                    assert!(!request.contains("fw-only") && !request.contains("call2"));
+                    answer("pod reply")
+                }
+                _ => panic!("unexpected request {n}"),
+            };
+            Some((200, reply))
+        },
+    );
+    assert_eq!(count, 4, "{output}");
+    assert!(output.contains("Model unchanged.") && output.contains("Qwen> local reply"));
+    assert!(
+        output.contains("Fireworks> fw reply") && output.contains("RunPod> pod reply"),
+        "{output}"
+    );
+    assert!(!output.contains("-secret"));
+}
+
+#[test]
+fn model_budgets_follow_the_deployment_and_shrink_on_overflow() {
+    let dir = tempfile::tempdir().unwrap();
+    let (count, output) = scripted_chat(
+        dir.path(),
+        b"/model runpod b1dd8hy2hqo1nb glm-5.3\nyes\n/context\nfirst\n/context\nsecond\n/model runpod pod-123 glm-5.3\nyes\nprivate\n/model fireworks accounts/fireworks/models/glm-5p3-flash\nyes\n/context\nflash\n/quit\n",
+        |n, request| {
+            let tokens = match n {
+                1 | 5 => 16384,
+                2 | 3 => 4096,
+                4 => 2048,
+                _ => panic!("unexpected request {n}"),
+            };
+            assert!(request.contains(&format!(r#""max_tokens":{tokens},"#)), "{n}");
+            if n == 1 {
+                return Some((400, r#"{"error":{"type":"context_length_exceeded","n_ctx":16384}}"#.into()));
+            }
+            Some((200, answer("ok")))
+        },
+    );
+    assert_eq!(count, 5, "{output}");
+    for expected in [
+        "window 262144, reply limit 16384",
+        "window 16384, reply limit 4096",
+        "window 1040000, reply limit 16384",
+        "tokens until compaction",
+    ] {
+        assert!(output.contains(expected), "{output}");
+    }
 }
 
 #[cfg(unix)]
@@ -372,13 +484,21 @@ fn manual_paste_is_one_message_and_never_supplies_approval() {
 
 #[test]
 fn chat_recovers_from_silent_model_repeated_calls_and_truncation() {
+    let mut before_timeout = String::new();
     let dir = tempfile::tempdir().unwrap();
     let (requests, output) = scripted_chat(
         dir.path(),
         b"save\nyes\nlist\ntruncated response\nnext question\nfollow-up\n/quit\n",
         |requests, request| {
             assert!(request.contains(r#""tool_choice":"auto""#));
+            let (_, clock) = request
+                .split_once("The current local date and time is ")
+                .unwrap();
+            if requests == 2 {
+                before_timeout = clock[..25].to_owned();
+            }
             if requests == 3 {
+                assert_ne!(before_timeout, &clock[..25]);
                 // The write completed before the timeout. Its result must be
                 // attributed to the corresponding tool, never to the model.
                 assert!(request
@@ -933,6 +1053,38 @@ fn http_streams_are_read_only_utf8_cursors_in_source_and_serialized_programs() {
         true,
     );
     handle.join().unwrap();
+}
+
+#[test]
+fn reply_limit_is_adjustable_after_a_completed_write() {
+    let dir = tempfile::tempdir().unwrap();
+    let (count, output) = scripted_chat(
+        dir.path(),
+        b"save\nyes\n/tokens 4096\n/tokens 99999\n/context\n/stream off\ncontinue\n/tokens auto\nnext\n/quit\n",
+        |n, request| {
+            let limit = if n == 3 { 4096 } else { 2048 };
+            assert!(request.contains(&format!(r#""max_tokens":{limit}"#)));
+            let reply = match n {
+                1 => tool_response(n, "tool_calls", "write", r#"{"path":"note","content":"saved"}"#),
+                2 => tool_response(n, "length", "write", r#"{"path":"partial","content":"bad"}"#),
+                3 | 4 => {
+                    assert!(request.contains("Saved note") && !request.contains("partial"));
+                    answer("done")
+                }
+                _ => panic!("unexpected request {n}"),
+            };
+            Some((200, reply))
+        },
+    );
+    assert_eq!(count, 4, "{output}");
+    assert_eq!(output.matches("Type yes").count(), 1);
+    assert!(output.contains("reached the response limit") && output.contains("reply limit 4096"));
+    assert!(output.contains("Use /tokens auto") && output.contains("Reply limit: 2048"));
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join("note")).unwrap(),
+        "saved"
+    );
+    assert!(!dir.path().join("partial").exists());
 }
 
 #[test]

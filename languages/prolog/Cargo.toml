@@ -4,6 +4,7 @@ version = "0.1.0"
 edition = "2021"
 
 [dependencies]
+chrono = { version = "0.4", default-features = false, features = ["clock"], optional = true }
 lam-core = { path = "../../crates/lam-core" }
 lam-ir = { path = "../../crates/lam-ir" }
 lam-compiler = { path = "../../crates/lam-compiler" }
@@ -14,7 +15,8 @@ unicode-width = { version = "0.2", optional = true }
 
 [features]
 json = ["dep:serde_json"]
-network = ["json", "dep:lam-net", "search", "markdown", "readline"]
+clock = ["dep:chrono"]
+network = ["json", "clock", "dep:lam-net", "search", "markdown", "readline"]
 readline = ["dep:rustyline"]
 markdown = ["dep:pulldown-cmark", "dep:unicode-width", "rustix/termios"]
 search = ["dep:regex", "dep:globset", "dep:ignore"]

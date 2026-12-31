@@ -45,11 +45,11 @@ report_action(failed(_, Reason), Line) :- format(atom(Line), 'Tool failed. ~a', 
 report_action(request_error(stream_cancelled), 'Stream cancelled. Discarded the unfinished response.') :- !.
 report_action(request_error(incomplete_stream), 'Stream ended before completion. Discarded the unfinished response.') :- !.
 report_action(request_error(context_window_exceeded), 'The request and tool results could not fit in the model context. Try a smaller message or narrower read.') :- !.
-report_action(request_error(response_token_limit), 'Qwen reached the response limit. Discarded the incomplete reply without executing any partial calls.') :- !.
-report_action(request_error(Reason), Line) :- format(atom(Line), 'Qwen request stopped. ~a', [Reason]).
+report_action(request_error(response_token_limit), 'Model reached the response limit. Completed changes are saved. No partial calls ran. Use /tokens to check the limit, then increase it with /tokens N or ask for smaller edits.') :- !.
+report_action(request_error(Reason), Line) :- active_model(Label, _), format(atom(Line), '~a request stopped. ~a', [Label, Reason]).
 report_action(stalled, 'Stopped after three identical tool results.').
 report_action(invalid_batch, 'Malformed tool batch. No calls in this batch were executed.').
-report_action(invalid_response, 'Qwen returned neither a message nor a tool call.').
+report_action(invalid_response, 'Model returned neither a message nor a tool call.').
 
 % Events arrive newest first. Keep changes and exceptions in execution
 % order. Count dispatch attempts separately from turn-level diagnostics.

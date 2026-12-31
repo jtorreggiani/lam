@@ -94,7 +94,9 @@ first_line(URL, Line) :-
 Use `http_credential('NAME')` to test for a nonempty `LAM_HTTP_NAME`
 environment variable. Names accept ASCII letters, digits and underscores.
 `request_header('X-Token'=credential('NAME'))` sends its value without
-binding it to a Prolog variable. A missing credential fails before I/O.
+binding it to a Prolog variable. Use
+`request_header('Authorization'=bearer('NAME'))` to add the `Bearer `
+prefix. A missing credential fails before I/O.
 Only run trusted programs with credentials set. Code can send them to
 any endpoint. `shell_capture/4` excludes `LAM_HTTP_*` from the child
 environment.
