@@ -6,7 +6,7 @@ Read [AGENTS.md](AGENTS.md) before editing. For optimization work follow [the pr
 
 ## Project
 
-LAM (Logic Abstract Machine) — a register-based abstract machine for logic programming in Rust, modeled loosely on the WAM. It ships a library (`lam`) plus a `lamc` binary that can either run `.lam` instruction files or compile/execute `.pl` Prolog files or evaluate positive Datalog in `.dl` files. Work in progress; the Prolog frontend and the `.lam` instruction parser are both incomplete.
+LAM (Logic Abstract Machine) — a register-based abstract machine for logic programming in Rust, modeled loosely on the WAM. It ships a library (`lam`) plus a `lamc` binary that can either run `.lam` instruction files, compile/execute `.pl` Prolog files, evaluate positive Datalog in `.dl` files, or compile/execute `.pln` prolang (controlled-English) files. Work in progress; the Prolog frontend and the `.lam` instruction parser are both incomplete.
 
 `SPECIFICATION.md` is the normative reference for instruction semantics and machine invariants — keep it in sync when adding or changing an `Instruction` variant.
 
@@ -32,6 +32,7 @@ Running programs:
 cargo run -- examples/hello_world.lam          # parse and execute LAM instructions
 cargo run -- languages/prolog/examples/hello_world.pl --execute # compile Prolog and execute in-process
 cargo run -- languages/prolog/examples/hello_world.pl           # compile only -> writes hello_world.lam next to the source
+cargo run -- languages/prolang/examples/solar.pln --execute     # controlled-English program, English answers
 RUST_LOG=debug cargo run -- <file>             # env_logger tracing (debug! calls in core/unification)
 ```
 
@@ -47,6 +48,24 @@ Both frontends use `lam-ir`, `lam-optimizer` and `lam-compiler`.
 Datalog owns its fixed point in `languages/datalog`. Restrict join reordering
 to pure ground sets. Follow the architecture rules in AGENTS.md and run
 `cargo test -p lam-core` for machine-only tests.
+
+### `languages/prolang/` — controlled-English frontend (v0)
+
+Prolang programs are controlled-English sentences: `Define` declarations
+build a typed lexicon (kinds under a `thing` root, binary relations with
+signatures, capitalized names), `Fact:`/`Rule:` build the knowledge base,
+and `Question:` forms compile to queries whose answers print as English
+sentences. Non-entailment answers "I do not have that information." —
+never "No" (non-entailment is not falsity). The crate splits along the
+multilingual seam: `ast.rs`/`lexicon.rs` are language-neutral, `surface.rs`
+is the verbalization contract, `en/` implements parse + verbalize for
+English (future surfaces: `es/`, ...). `compiler.rs` lowers to the Prolog
+AST via `lam_prolog::compiler::compile_ast`/`load_ast` (answers are
+pre-verbalized at compile time into `prolang_answer_N/0` predicates;
+declared-but-empty predicates get failing clauses so queries fail into
+the refusal instead of raising existence errors). A compiled `.pln` is a
+self-contained `.lam`. Type checking happens during parsing: a program
+that parses is well-typed. End-to-end tests: `tests/test_prolang.rs`.
 
 ### `crates/lam-core/src/machine/` — the abstract machine
 

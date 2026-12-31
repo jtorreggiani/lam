@@ -1,0 +1,192 @@
+//! Lowers the prolang core AST to Prolog AST clauses, which compile
+//! through the shared `lam-ir`/`lam-compiler` path. The emitted program
+//! is self-contained and answers in the surface language:
+//!
+//! - every declared name becomes a kind-membership fact,
+//! - every declared kind becomes a taxonomy rule `parent(X) :- kind(X)`,
+//! - rules guard typed variables whose kind is narrower than the
+//!   relation signature,
+//! - each question becomes a `prolang_answer_N/0` predicate whose
+//!   clauses print the pre-verbalized affirmation, one sentence per
+//!   solution (which-questions), or the refusal; `main/0` runs them in
+//!   source order.
+
+use crate::ast::{Arg, Atom, Item, Pred, Program, Question};
+use crate::lexicon::{Lexicon, ROOT_KIND};
+use crate::surface::Surface;
+use lam_prolog::ast::{Clause, Term};
+use std::collections::HashSet;
+
+fn atom_term(atom: &Atom, var_names: &[&str]) -> Term {
+    let name = match &atom.pred {
+        Pred::Kind(kind) => kind,
+        Pred::Relation(verb) => verb,
+    };
+    let args = atom
+        .args
+        .iter()
+        .map(|arg| match arg {
+            Arg::Constant(c) => Term::Atom(c.clone()),
+            Arg::Var(i) => Term::Var(var_names[*i].to_string()),
+        })
+        .collect();
+    Term::Compound(name.clone(), args)
+}
+
+fn write_text(text: String) -> Term {
+    Term::Compound("write".to_string(), vec![Term::Atom(text)])
+}
+
+pub fn lower(program: &Program, lexicon: &Lexicon, surface: &dyn Surface) -> Vec<Clause> {
+    let mut clauses = Vec::new();
+    let mut defined: HashSet<(String, usize)> = HashSet::new();
+
+    for (constant, entry) in lexicon.names_in_order() {
+        defined.insert((entry.kind.clone(), 1));
+        clauses.push(Clause::Fact {
+            head: Term::Compound(entry.kind.clone(), vec![Term::Atom(constant.to_string())]),
+        });
+    }
+
+    for (kind, parent) in lexicon.kinds_in_order() {
+        defined.insert((parent.to_string(), 1));
+        clauses.push(Clause::Rule {
+            head: Term::Compound(parent.to_string(), vec![Term::Var("X".to_string())]),
+            body: vec![Term::Compound(kind.to_string(), vec![Term::Var("X".to_string())])],
+        });
+    }
+
+    let var_names = ["V0", "V1"];
+    let mut answers = Vec::new();
+    let mut needs_subjects = false;
+
+    for item in &program.items {
+        match item {
+            Item::Fact(atom) => {
+                let Pred::Relation(verb) = &atom.pred else {
+                    unreachable!("v0 facts are relations");
+                };
+                defined.insert((verb.clone(), 2));
+                clauses.push(Clause::Fact { head: atom_term(atom, &[]) });
+            }
+            Item::Rule(rule) => {
+                let (head_name, head_arity) = match &rule.head.pred {
+                    Pred::Kind(kind) => (kind.clone(), 1),
+                    Pred::Relation(verb) => (verb.clone(), 2),
+                };
+                defined.insert((head_name, head_arity));
+                let mut body = vec![atom_term(&rule.body, &var_names)];
+                // Guard variables typed narrower than the relation
+                // signature; equal kinds need no runtime check.
+                let Pred::Relation(verb) = &rule.body.pred else {
+                    unreachable!("v0 rule bodies are relations");
+                };
+                let relation = lexicon.relation(verb).expect("parser checked the relation");
+                for (index, var_kind) in rule.vars.iter().enumerate() {
+                    let position_kind = if index == 0 { &relation.from } else { &relation.to };
+                    if var_kind != position_kind {
+                        body.push(Term::Compound(
+                            var_kind.clone(),
+                            vec![Term::Var(var_names[index].to_string())],
+                        ));
+                    }
+                }
+                clauses.push(Clause::Rule { head: atom_term(&rule.head, &var_names), body });
+            }
+            Item::Question(question) => {
+                let name = format!("prolang_answer_{}", answers.len() + 1);
+                let head = || Term::Atom(name.clone());
+                let refusal = vec![
+                    write_text(surface.refusal()),
+                    Term::Atom("nl".to_string()),
+                ];
+                match question {
+                    Question::YesNo(atom) => {
+                        clauses.push(Clause::Rule {
+                            head: head(),
+                            body: vec![
+                                atom_term(atom, &[]),
+                                Term::Atom("!".to_string()),
+                                write_text(surface.affirmation(lexicon, atom)),
+                                Term::Atom("nl".to_string()),
+                            ],
+                        });
+                        clauses.push(Clause::Rule { head: head(), body: refusal });
+                    }
+                    Question::Which(atom) => {
+                        needs_subjects = true;
+                        let each = format!("{name}_each");
+                        let goal = || atom_term(atom, &["X"]);
+                        clauses.push(Clause::Rule {
+                            head: head(),
+                            body: vec![
+                                goal(),
+                                Term::Atom("!".to_string()),
+                                Term::Atom(each.clone()),
+                            ],
+                        });
+                        clauses.push(Clause::Rule { head: head(), body: refusal });
+                        clauses.push(Clause::Rule {
+                            head: Term::Atom(each.clone()),
+                            body: vec![
+                                goal(),
+                                Term::Compound(
+                                    "prolang_subject".to_string(),
+                                    vec![Term::Var("X".to_string()), Term::Var("S".to_string())],
+                                ),
+                                Term::Compound(
+                                    "write".to_string(),
+                                    vec![Term::Var("S".to_string())],
+                                ),
+                                write_text(surface.which_suffix(lexicon, atom)),
+                                Term::Atom("nl".to_string()),
+                                Term::Atom("fail".to_string()),
+                            ],
+                        });
+                        clauses.push(Clause::Fact { head: Term::Atom(each) });
+                    }
+                }
+                answers.push(name);
+            }
+        }
+    }
+
+    // Declared-but-empty predicates must still exist, or querying them
+    // raises an existence error instead of failing into the refusal.
+    let kinds = std::iter::once(ROOT_KIND).chain(lexicon.kinds_in_order().map(|(k, _)| k));
+    let empties: Vec<(String, usize)> = kinds
+        .map(|kind| (kind.to_string(), 1))
+        .chain(lexicon.relations_in_order().map(|(verb, _)| (verb.to_string(), 2)))
+        .filter(|key| !defined.contains(key))
+        .collect();
+    for (name, arity) in empties {
+        let args = (0..arity).map(|i| Term::Var(format!("V{i}"))).collect();
+        clauses.push(Clause::Rule {
+            head: Term::Compound(name, args),
+            body: vec![Term::Atom("fail".to_string())],
+        });
+    }
+
+    if needs_subjects {
+        for (constant, _) in lexicon.names_in_order() {
+            clauses.push(Clause::Fact {
+                head: Term::Compound(
+                    "prolang_subject".to_string(),
+                    vec![
+                        Term::Atom(constant.to_string()),
+                        Term::Atom(surface.subject_form(lexicon, constant)),
+                    ],
+                ),
+            });
+        }
+    }
+
+    if !answers.is_empty() {
+        clauses.push(Clause::Rule {
+            head: Term::Atom("main".to_string()),
+            body: answers.into_iter().map(Term::Atom).collect(),
+        });
+    }
+
+    clauses
+}

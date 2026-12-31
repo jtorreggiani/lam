@@ -694,6 +694,7 @@ dependencies = [
  "criterion",
  "lam-core",
  "lam-datalog",
+ "lam-prolang",
  "lam-prolog",
  "mimalloc",
  "predicates",
@@ -753,6 +754,14 @@ name = "lam-optimizer"
 version = "0.1.0"
 dependencies = [
  "lam-ir",
+]
+
+[[package]]
+name = "lam-prolang"
+version = "0.1.0"
+dependencies = [
+ "lam-core",
+ "lam-prolog",
 ]
 
 [[package]]

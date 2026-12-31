@@ -49,6 +49,28 @@ fn main() -> Result<(), Box<dyn Error>> {
         }
         #[cfg(not(feature = "prolog"))]
         Some("pl") => return Err("Prolog source requires the prolog feature".into()),
+        #[cfg(not(feature = "prolang"))]
+        Some("pln") => return Err("Prolang source requires the prolang feature".into()),
+        #[cfg(feature = "prolang")]
+        Some("pln") if matches!(option.as_deref(), Some("-x" | "--execute")) => {
+            lam::prolang::load_prolang_file(path)?
+        }
+        #[cfg(feature = "prolang")]
+        Some("pln") => {
+            use std::io::Write;
+            let (instructions, _) = lam::prolang::compile_prolang_file(path)?;
+            if option.as_deref() == Some("--check") {
+                return Ok(());
+            }
+            let output = path.with_extension("lam");
+            let mut file = std::io::BufWriter::new(fs::File::create(&output)?);
+            for instruction in instructions {
+                writeln!(file, "{instruction}")?;
+            }
+            file.flush()?;
+            println!("Compiled code written to {output:?}");
+            return Ok(());
+        }
         #[cfg(feature = "prolog")]
         Some("pl") if matches!(option.as_deref(), Some("-x" | "--execute")) => {
             lam::prolog::compiler::load_prolog_file(path)?
@@ -69,7 +91,7 @@ fn main() -> Result<(), Box<dyn Error>> {
             println!("Compiled code written to {output:?}");
             return Ok(());
         }
-        _ => return Err("expected a .lam, .pl or .dl file".into()),
+        _ => return Err("expected a .lam, .pl, .pln or .dl file".into()),
     };
 
     let result = program.run().and_then(|()| program.finish());

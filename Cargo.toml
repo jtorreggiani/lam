@@ -9,9 +9,10 @@ edition = "2021"
 exclude = ["tests/*", "Cargo.lock", "README.md", "SPECIFICATION.md"]
 
 [features]
-default = ["prolog", "datalog"]
+default = ["prolog", "datalog", "prolang"]
 datalog = ["dep:lam-datalog"]
 prolog = ["dep:lam-prolog"]
+prolang = ["prolog", "dep:lam-prolang"]
 json = ["prolog", "lam-prolog/json"]
 network = ["json", "lam-prolog/network"]
 agent = ["network", "lam-prolog/shell"]
@@ -33,6 +34,7 @@ panic = "abort"
 [dependencies]
 lam-datalog = { path = "languages/datalog", optional = true }
 lam-core = { path = "crates/lam-core" }
+lam-prolang = { path = "languages/prolang", optional = true }
 lam-prolog = { path = "languages/prolog", optional = true }
 mimalloc = "0.1.52"
 

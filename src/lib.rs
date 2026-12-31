@@ -22,3 +22,6 @@ pub use machine::{arithmetic, core, error_handling, instruction, term};
 
 #[cfg(feature = "datalog")]
 pub use lam_datalog as datalog;
+
+#[cfg(feature = "prolang")]
+pub use lam_prolang as prolang;

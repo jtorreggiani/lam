@@ -1,0 +1,69 @@
+//! Renders core-AST answers as controlled English. The refusal wording
+//! is the spec's S6 template: non-entailment is answered honestly, never
+//! as "No" (which would itself be an unsourced claim).
+
+use crate::ast::{Arg, Atom, Pred};
+use crate::lexicon::Lexicon;
+use crate::surface::Surface;
+
+pub struct English;
+
+fn article_for(word: &str) -> &'static str {
+    match word.chars().next() {
+        Some('a' | 'e' | 'i' | 'o' | 'u') => "an",
+        _ => "a",
+    }
+}
+
+/// Mid-sentence form of a name ("the Moon", "Copper").
+fn mid_form(lexicon: &Lexicon, constant: &str) -> String {
+    let entry = lexicon.name(constant).expect("verbalized names are declared");
+    if entry.article {
+        format!("the {}", entry.surface)
+    } else {
+        entry.surface.clone()
+    }
+}
+
+fn constant(arg: &Arg) -> &str {
+    match arg {
+        Arg::Constant(c) => c,
+        Arg::Var(_) => panic!("verbalized atom argument must be ground"),
+    }
+}
+
+impl Surface for English {
+    fn affirmation(&self, lexicon: &Lexicon, atom: &Atom) -> String {
+        let subject = self.subject_form(lexicon, constant(&atom.args[0]));
+        match &atom.pred {
+            Pred::Kind(kind) => {
+                format!("Yes. {subject} is {} {kind}.", article_for(kind))
+            }
+            Pred::Relation(verb) => {
+                let object = mid_form(lexicon, constant(&atom.args[1]));
+                format!("Yes. {subject} {verb} {object}.")
+            }
+        }
+    }
+
+    fn refusal(&self) -> String {
+        "I do not have that information.".to_string()
+    }
+
+    fn subject_form(&self, lexicon: &Lexicon, constant: &str) -> String {
+        let entry = lexicon.name(constant).expect("verbalized names are declared");
+        if entry.article {
+            format!("The {}", entry.surface)
+        } else {
+            entry.surface.clone()
+        }
+    }
+
+    fn which_suffix(&self, lexicon: &Lexicon, atom: &Atom) -> String {
+        let Pred::Relation(verb) = &atom.pred else {
+            panic!("which-questions range over relations");
+        };
+        let object = mid_form(lexicon, constant(&atom.args[1]));
+        format!(" {verb} {object}.")
+    }
+}

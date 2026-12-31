@@ -288,6 +288,17 @@ pub fn compile_prolog_file(path: &std::path::Path) -> Result<(Vec<Instruction>, 
     Ok(lam_compiler::assemble(compile_clauses(super::loader::load_file(path)?)?))
 }
 
+/// Compile already-built AST clauses. Entry point for frontends (prolang)
+/// that lower to the Prolog AST instead of Prolog source text.
+pub fn compile_ast(clauses: Vec<Clause>) -> Result<(Vec<Instruction>, HashMap<String, Vec<usize>>), Box<dyn Error>> {
+    Ok(lam_compiler::assemble(compile_clauses(clauses)?))
+}
+
+/// Compile AST clauses for immediate execution without a serialized image.
+pub fn load_ast(clauses: Vec<Clause>) -> Result<crate::machine::Program<crate::Prolog>, Box<dyn Error>> {
+    Ok(lam_compiler::load(compile_clauses(clauses)?))
+}
+
 /// Compile for immediate execution without retaining a serialized image.
 pub fn load_prolog_file(path: &std::path::Path) -> Result<crate::machine::Program<crate::Prolog>, Box<dyn Error>> {
     let module = compile_clauses(super::loader::load_file(path)?)?;
