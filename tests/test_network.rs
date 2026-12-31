@@ -808,7 +808,7 @@ fn compaction_summarizes_only_older_turns_and_keeps_recent_dialogue() {
     let recent = "b".repeat(3200);
     let (count, output) = scripted_chat(
         dir.path(),
-        b"first question\nsecond question\ncurrent question\n/quit\n",
+        b"first question\nsecond question\ncurrent question\n/save\n/quit\n",
         |n, request| {
             let response = match n {
                 1 => answer(&older),
@@ -834,6 +834,16 @@ fn compaction_summarizes_only_older_turns_and_keeps_recent_dialogue() {
         },
     );
     assert_eq!(count, 4, "{output}");
+    let (_, output) = scripted_chat(
+        dir.path(),
+        b"/resume\n/transcript\ncontinue\n/quit\n",
+        |_, request| {
+            assert!(!request.contains(&older));
+            assert!(request.contains("older notes"));
+            Some((200, answer("ok")))
+        },
+    );
+    assert!(output.contains(&older));
 }
 
 #[test]
@@ -900,7 +910,7 @@ fn stream_flushes_thinking_and_answer_before_done_and_keeps_only_answer() {
     let dir = tempfile::tempdir().unwrap();
     let (count, output) = chat_server(
         dir.path(),
-        b"/thinking on\nhello\n/stream off\nagain\n/quit\n",
+        b"/save\n/thinking on\nhello\n/stream off\nagain\n/quit\n",
         "",
         |n, request, socket, output| {
             if n == 2 {
@@ -956,6 +966,11 @@ data: [DONE]
     assert_eq!(output.matches("Qwen> hello λ!").count(), 1, "{output}");
     assert!(!output.contains('\x1b'));
     assert!(output.contains("Qwen> buffered"));
+    let (_, history) = scripted_chat(dir.path(), b"/resume\n/transcript\n/quit\n", |_, _| {
+        panic!("local command")
+    });
+    assert!(history.contains("assistant> hello λ!"), "{history}");
+    assert!(!history.contains("consider"));
 }
 
 #[test]
@@ -1127,4 +1142,85 @@ fn interrupted_text_is_discarded_and_completed_effects_are_remembered() {
         std::fs::read_to_string(dir.path().join("note")).unwrap(),
         "once"
     );
+}
+
+#[test]
+fn saved_sessions_restore_context_without_replaying_tools() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    std::fs::write(root.join("note"), "raw-file-secret").unwrap();
+    let (_, output) = scripted_chat(
+        root,
+        b"/goal investigate\nfirst question\n/save\n/rename notes\nsecond question\n/private\nprivate question\n/quit\n",
+        |n, request| {
+            let response = match n {
+                1 => answer("first reply"),
+                2 => tool_response(n, "tool_calls", "read", r#"{"path":"note"}"#),
+                3 => {
+                    assert!(request.contains("raw-file-secret"));
+                    answer("inspected")
+                }
+                4 => {
+                    assert!(!request.contains("first question"));
+                    answer("private reply")
+                }
+                _ => panic!("unexpected request {n}"),
+            };
+            Some((200, response))
+        },
+    );
+    assert!(output.contains("Autosave on"), "{output}");
+    let folder = root.join(".lam/agent/sessions");
+    let path = std::fs::read_dir(&folder)
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    let id = &path.file_stem().unwrap().to_str().unwrap()[..8];
+    assert_eq!(path.metadata().unwrap().permissions().mode() & 0o777, 0o600);
+    let json = std::fs::read_to_string(&path).unwrap();
+    for excluded in [
+        "raw-file-secret",
+        "private question",
+        "private reply",
+        "tool_calls",
+    ] {
+        assert!(!json.contains(excluded), "{json}");
+    }
+    let input = format!("/sessions FIRST\n/view {id}\n/readonly\n/resume\n/history\n/context\ncontinue\n/export {id}\n/quit\n");
+    let (count, output) = scripted_chat(root, input.as_bytes(), |_, request| {
+        for included in [
+            "first question",
+            "first reply",
+            "second question",
+            "inspected",
+            "investigate",
+            "Past tool result",
+        ] {
+            assert!(request.contains(included), "{request}");
+        }
+        assert!(!request.contains("raw-file-secret"));
+        assert!(!request.contains(r#""name":"write""#));
+        Some((200, answer("continued")))
+    });
+    assert_eq!(count, 1, "{output}");
+    for expected in [
+        "notes",
+        "assistant> first reply",
+        "Resumed",
+        "inspected(read",
+        "Goal: investigate",
+        "Exported",
+    ] {
+        assert!(output.contains(expected), "{output}");
+    }
+    let input = format!("/delete {id}\nno\n/delete {id}\nyes\n/sessions\n/quit\n");
+    let (_, output) = scripted_chat(root, input.as_bytes(), |_, _| panic!("local command"));
+    assert!(
+        output.contains("Deletion cancelled.") && output.contains("No saved sessions"),
+        "{output}"
+    );
+    assert!(!path.exists());
 }

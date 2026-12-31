@@ -5,7 +5,10 @@
 :- ensure_loaded('reports.pl').
 :- ensure_loaded('tools.pl').
 
-turn(Mode, Line, session(Window, Prefs, Memory), Reply, session(Size, Prefs, Next)) :-
+turn(Mode, Line, Session, Reply, Next) :-
+    chat_turn(Mode, Line, Session, Reply, Next, _).
+
+chat_turn(Mode, Line, session(Window, Prefs, Memory), Reply, session(Size, Prefs, Next), Text) :-
     User = json([role=user, content=string(Line)]),
     start_context(Mode, Window, Prefs, User, Memory, Context),
     complete(Mode, Context, batch([], []), [], result(Answer, Events, Size, Candidate)),

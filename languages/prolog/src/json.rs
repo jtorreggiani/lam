@@ -7,9 +7,16 @@ use crate::machine::{
 use crate::{streams::helpers::make_list, Machine};
 use serde_json::{Map, Value};
 
+#[cfg(all(unix, feature = "network"))]
+mod journal;
+
 type Result<T> = std::result::Result<T, MachineError>;
 
 pub(crate) fn supported(name: &str, arity: usize) -> bool {
+    #[cfg(all(unix, feature = "network"))]
+    if journal::supported(name, arity) {
+        return true;
+    }
     arity == 2 && matches!(name, "atom_json_term" | "json_encode" | "json_decode")
 }
 
@@ -121,6 +128,10 @@ pub(crate) fn decode(m: &mut Machine, bytes: &[u8]) -> Result<Term> {
     from_json(m, v, 0)
 }
 pub(crate) fn execute(m: &mut Machine, name: &str, a: &[Term]) -> Result<()> {
+    #[cfg(all(unix, feature = "network"))]
+    if journal::supported(name, a.len()) {
+        return journal::execute(m, name, a);
+    }
     if name == "json_encode"
         || (name == "atom_json_term" && matches!(m.uf.resolve_ref(&a[0]), Term::Var(_)))
     {

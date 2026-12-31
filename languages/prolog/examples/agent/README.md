@@ -307,8 +307,60 @@ same model. Use `/quit` or Ctrl-D to exit.
   deducted before calculating the compaction threshold.
 - `/history` displays the in-memory tool journal in execution order. It
   can include paths, shell commands and errors. Compaction preserves it.
-  Both `/reset` and `/clear` erase the journal and reset preferences.
-  Exiting discards the session.
+  Both `/reset` and `/clear` reset the active journal and preferences.
+  Saved conversations stay on disk.
+
+## Session history
+
+Chats start in memory by default. Type `/save` at any point to save the
+conversation so far and turn on autosave for the rest of that chat. The
+agent prints its ID. When you return, use `/sessions` to browse or `/resume`
+to continue the most recently updated session. IDs accept unique prefixes.
+
+| Command | Effect |
+| --- | --- |
+| `/sessions [query]` | Search saved metadata and transcripts, newest first. Select a row to view it. Pipes print the list. |
+| `/view ID` | Read a saved transcript locally while keeping the current chat active. |
+| `/transcript` | Print the current conversation, including turns removed from model context. |
+| `/resume [ID]` | Replace the active chat with the saved checkpoint and enable autosave. |
+| `/rename TITLE` | Change the title, which defaults to the first 64 characters of the first message. |
+| `/new` | Start fresh with the default history setting and current access mode. |
+| `/private` | Start fresh with disk saving disabled for this chat. |
+| `/export ID` | Write a separate Markdown copy under the sessions directory. |
+| `/delete ID` | Confirm permanent deletion of the saved JSON file. Copies exported earlier remain. |
+
+Save any unsaved chat before replacing it, changing models, resetting or
+exiting. A successful model change, `/reset` and `/clear` start with the
+default history setting. Resume keeps the active model, context window and
+access mode. It prompts before changing workspace context or sharing a
+different target's saved context with a hosted model. Old actions and
+approvals are never replayed.
+
+Each chat uses a private, **unencrypted** JSON file under
+`~/.lam/agent/sessions/`. Messages, preferences, working notes, paths,
+model details and tool receipts may contain sensitive information.
+Tool records omit raw arguments, shell commands, file bodies and output.
+Messages and summaries can still quote these. Model thinking stays out of
+the transcript. Keep saved files outside projects you share.
+
+The agent records user messages and tool receipts incrementally. A finished
+turn saves the full answer and a checkpoint of the working context. After
+an interruption, review the transcript for effects that happened after
+the last checkpoint. A stale writer cannot overwrite another process's
+edits. If saving fails, review `/transcript` before leaving the chat.
+
+To enable autosave for new conversations, create
+`~/.lam/agent/settings.json` with the following content.
+
+```json
+{"history": {"enabled": true}}
+```
+
+Optional nonnegative integers `retentionDays` and `maxSessions` in the
+`history` object default to zero (unlimited). With autosave enabled, startup
+**permanently deletes** saved sessions that exceed either configured limit,
+using file modification time. This includes manually saved sessions.
+Markdown exports are excluded.
 
 ## Markdown replies
 
@@ -344,6 +396,8 @@ names across files. The launch directory remains the workspace.
 | [model.pl](model.pl) | Discover the local context window and exchange HTTP messages. |
 | [streaming.pl](streaming.pl) | Read SSE events, assemble tool arguments and collect the completed answer. |
 | [context.pl](context.pl) | Build prompts, compact history and retry after context overflow. |
+| [sessions.pl](sessions.pl) | Browse, resume, display, export and manage saved conversations. |
+| [session_store.pl](session_store.pl) | Record events, validate checkpoints and apply history settings. |
 | [memory.pl](memory.pl) | Record tool receipts and select prior evidence for a focused path. |
 | [prompt.pl](prompt.pl) | Set the agent identity, project background and instructions. |
 | [capabilities.pl](capabilities.pl) | Describe mode permissions and build the active tool schemas. |

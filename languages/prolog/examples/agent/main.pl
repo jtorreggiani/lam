@@ -2,11 +2,12 @@
 % Use --features network instead to compile without Bash.
 
 :- ensure_loaded('agent.pl').
+:- ensure_loaded('sessions.pl').
 :- ensure_loaded('model.pl').
 :- ensure_loaded('terminal.pl').
 
 main :-
-    check_extensions, load_presets,
+    check_extensions, load_presets, load_history_settings,
     model(Model),
     format('LAM · ~a · /help~n', [Model]),
     context_window(Window),
@@ -21,13 +22,18 @@ chat(Mode, Session) :-
     ).
 
 command('/quit', _, _) :- !.
+command(Line, Mode, H) :-
+    session_command(Line, Action, Arg), !,
+    ( catch(session_action(Action,Arg,H,New),_,fail) -> Next = New
+    ; writeln('Session command failed. Check the ID, arguments and saved files.'), Next = H ),
+    chat(Mode,Next).
 command('/providers', Mode, H) :- !, show_providers, chat(Mode, H).
 command('/model', Mode, H) :- !, pick_model(H, Next), chat(Mode, Next).
 command(Line, Mode, H) :-
     atom_concat('/model ', Args, Line), !, switch_model(Args, H, Next), chat(Mode, Next).
 command('/help', Mode, H) :- !, show_help(Mode), chat(Mode, H).
 command('/reset', Mode, session(Window, _, _)) :- !,
-    new_session(Window, Empty), writeln('History cleared.'), chat(Mode, Empty).
+    fresh_journal, new_session(Window, Empty), writeln('History cleared.'), chat(Mode, Empty).
 command('/history', Mode, Session) :- !,
     Session = session(_, _, memory(_, Log)), show_history(Log), chat(Mode, Session).
 command('/context', Mode, Session) :- !,
@@ -52,17 +58,17 @@ command(Line, Mode, Session) :-
       catch(number_codes(N, Codes), _, fail), integer(N), N > 0, N =< Max -> Limit = N
     ; format('Use /tokens auto or /tokens N (1 to ~d).~n', [Max]), Limit = Old ),
     response_budget(W, Limit, Tokens), format('Reply limit: ~d tokens~n', [Tokens]),
-    chat(Mode, session(W, prefs(G,F,output(T,S,Limit),Style), Memory)).
+    changed_preferences(Mode, session(W, prefs(G,F,output(T,S,Limit),Style), Memory)).
 command(Line, Mode, session(W, prefs(G,F,T,Old), Memory)) :-
     report_mode(Line, Old, New), !,
     format('Tool reports: ~a~n', [New]),
-    chat(Mode, session(W, prefs(G,F,T,New), Memory)).
+    changed_preferences(Mode, session(W, prefs(G,F,T,New), Memory)).
 command(Line, Mode, session(W, Prefs, Memory)) :-
     preference(Line, Prefs, Next), !,
     writeln('Updated. Use /context to review.'),
-    chat(Mode, session(W, Next, Memory)).
+    changed_preferences(Mode, session(W, Next, Memory)).
 command('/clear', _, _) :- !,
-    context_window(Window), new_session(Window, Empty),
+    fresh_journal, context_window(Window), new_session(Window, Empty),
     ( terminal_clear -> true ; writeln('Context cleared.') ),
     chat(code, Empty).
 command('/extensions', Mode, H) :- !, show_extensions, chat(Mode, H).
@@ -72,11 +78,14 @@ command('/code', _, H) :- !, show_tools(code), chat(code, H).
 command('', Mode, H) :- !, chat(Mode, H).
 command(Line, Mode, Session) :- send_message(Line, Mode, Session).
 
+changed_preferences(Mode, Session) :- autosave(Session), chat(Mode,Session).
+
 send_message(Line, Mode, Session) :-
-    ( catch(turn(Mode, Line, Session, Reply, Next), Error,
+    record_input(Line, Session),
+    ( catch(chat_turn(Mode, Line, Session, Reply, Next, Text), Error,
             (format(atom(Msg), 'Chat error: ~w', [Error]), terminal_text(Msg, Safe), writeln(user_error, Safe), fail))
-    -> display_reply(Reply), chat(Mode, Next)
-    ;  chat(Mode, Session)
+    -> record_answer(Text, Next), display_reply(Reply), chat(Mode, Next)
+    ;  record_answer('', Session), chat(Mode, Session)
     ).
 
 preference('/goal', prefs(_, F, T, S), prefs('', F, T, S)).

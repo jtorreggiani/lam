@@ -76,7 +76,7 @@ switch_model(Args, Session, Next) :-
         ( selected(Choice) -> show_model, Next = Session
         ; confirm_model(Choice) ->
             retract(selected(_)), assertz(selected(Choice)),
-            context_window(Window), new_session(Window, Next), show_model
+            fresh_journal, context_window(Window), new_session(Window, Next), show_model
         ; writeln('Model unchanged.'), Next = Session )
     ; show_providers, Next = Session ).
 

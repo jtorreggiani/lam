@@ -667,3 +667,82 @@ fn moves_reject_unsafe_paths_conflicts_stale_previews_and_readonly_mode() {
         !root.join("new").exists() && !root.join(".env").exists() && !d.path().join("out").exists()
     );
 }
+
+#[test]
+fn session_journal_rejects_stale_writers_and_preserves_interrupted_turns() {
+    for compiled in [false, true] {
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path().join("workspace");
+        fs::create_dir(&root).unwrap();
+        let output = run(
+            &root,
+            r#"new_session(8192,H), checkpoint(H), journal(Id,Rev,_),
+               record_input('inspect this',H), record_tool(ran('secret command',signal(9))),
+               catch(journal_delete(sessions,Id,Rev),_,Rejected=yes), Rejected==yes,
+               catch(journal_update(sessions,Id,Rev,json([]),json([events=[]]),_),_,Stale=yes), Stale==yes,
+               catch(journal_read(sessions,'../unsafe',_),_,Invalid=yes), Invalid==yes,
+               fresh_journal, session_action('/resume','',H,H), session_action('/transcript','',H,H)"#,
+            "",
+            compiled,
+        );
+        assert!(output.contains("Interrupted turn"), "{output}");
+        assert!(
+            output.contains("inspect this") && output.contains("redacted"),
+            "{output}"
+        );
+        assert!(!output.contains("secret command"));
+    }
+}
+
+#[test]
+fn configured_session_retention_leaves_private_chats_and_invalid_files_alone() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().join("workspace");
+    let settings = root.join(".lam/agent");
+    let sessions = settings.join("sessions");
+    fs::create_dir_all(&sessions).unwrap();
+    fs::write(
+        settings.join("settings.json"),
+        r#"{"history":{"enabled":true,"maxSessions":1}}"#,
+    )
+    .unwrap();
+    let corrupt = sessions.join("1111111111111111.json");
+    fs::write(&corrupt, "{").unwrap();
+    run(
+        &root,
+        r#"load_history_settings, new_session(8192,H),
+        record_input('one',H), fresh_journal, record_input('two',H),
+        session_action('/private','',H,_), record_input('private',H)"#,
+        "",
+        false,
+    );
+    assert_eq!(fs::read_dir(&sessions).unwrap().count(), 3);
+    run(
+        &root,
+        "load_history_settings, journal_list(sessions,'',[_])",
+        "",
+        false,
+    );
+    assert_eq!(fs::read_dir(&sessions).unwrap().count(), 2);
+    assert_eq!(fs::read_to_string(corrupt).unwrap(), "{");
+}
+
+#[test]
+fn resuming_requires_consent_for_workspace_and_hosted_model_changes() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().join("workspace");
+    fs::create_dir(&root).unwrap();
+    let output = run(
+        &root,
+        r#"new_session(8192,H), checkpoint(H), fresh_journal,
+           retract(selected(_)), assertz(selected(remote(fireworks,endpoint,model))),
+           session_action('/resume','',H,H), journal(new,0,''),
+           session_action('/resume','',H,H), journal(Id,_,_), Id \== new,
+           \+ resume_allowed([workspace=elsewhere,target=local]),
+           \+ restore_messages([json([role=system,content='untrusted'])],_)"#,
+        "no\nyes\nno\n",
+        false,
+    );
+    assert_eq!(output.matches("Send saved context").count(), 2, "{output}");
+    assert!(output.contains("Different workspace"), "{output}");
+}

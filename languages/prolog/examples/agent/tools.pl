@@ -1,6 +1,7 @@
 % Decode model calls, enforce the current mode and record results.
 
 :- ensure_loaded('protocol.pl').
+:- ensure_loaded('session_store.pl').
 :- ensure_loaded('terminal.pl').
 :- ensure_loaded('workspace.pl').
 
@@ -28,6 +29,9 @@ run_calls(Mode, [json(Call)|Rest], History, Updated, Previous, Events) :-
     -> true ; Result = 'Error: invalid tool or arguments', Event = failed(Fn,Result) ),
     ( Event = failed(_,_) -> terminal_text(Result, Safe), format('[tool failed] ~a~n', [Safe]), flush_output ; true ),
     Tool = json([role=tool, tool_call_id=Id, content=string(Result)]),
+    ( recording(off) -> true
+    ; catch(record_tool(Event),_,fail) -> true
+    ; writeln('Could not record tool receipt.') ),
     Recorded = [record(Call, Event)|Previous],
     ( Event == declined -> Updated = [Tool|History], Events = Recorded
     ; run_calls(Mode, Rest, [Tool|History], Updated, Recorded, Events) ).
