@@ -1,5 +1,7 @@
 /target
 .env
+.env.local
+.env.*.local
 docs/source.rs
 node_modules
 lcov.info

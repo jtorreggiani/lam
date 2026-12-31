@@ -371,7 +371,7 @@ fn model_budgets_follow_the_deployment_and_shrink_on_overflow() {
     let dir = tempfile::tempdir().unwrap();
     let config = dir.path().join(".lam/agent/models.json");
     std::fs::create_dir_all(config.parent().unwrap()).unwrap();
-    let presets = include_str!("../examples/agent/models.example.json");
+    let presets = include_str!("../languages/prolog/examples/agent/models.example.json");
     std::fs::write(config, presets.replace("YOUR_ENDPOINT_ID", "pod-large")).unwrap();
     let (count, output) = scripted_chat(
         dir.path(),

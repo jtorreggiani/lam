@@ -12,7 +12,7 @@ import termios
 
 
 def check_paste(binary, workspace):
-    entry = Path(__file__).resolve().parents[1] / "examples/agent/main.pl"
+    entry = Path(__file__).resolve().parents[1] / "languages/prolog/examples/agent/main.pl"
     config = workspace / ".lam/agent/models.json"
     config.parent.mkdir(parents=True)
     presets = entry.with_name("models.example.json").read_text(encoding="utf-8")

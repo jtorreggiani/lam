@@ -1,4 +1,4 @@
-% Run with cargo run --features network -- examples/network/server.pl --execute
+% Run with cargo run --features network -- languages/prolog/examples/network/server.pl --execute
 route(get, '/hello', greeting).
 route(post, '/echo', echo).
 

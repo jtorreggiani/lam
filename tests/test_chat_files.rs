@@ -416,7 +416,7 @@ fn chat_includes_project_context_and_describes_git_only_when_available() {
             "LAM Agent",
             "Logic Abstract Machine",
             "LAM repository root",
-            "examples/agent/README.md",
+            "languages/prolog/examples/agent/README.md",
             "active tool definitions",
             "crates/lam-core/",
             "languages/prolog/",

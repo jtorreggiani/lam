@@ -1,4 +1,4 @@
-% cargo run --features agent -- examples/agent/main.pl --execute
+% cargo run --features agent -- languages/prolog/examples/agent/main.pl --execute
 % Use --features network instead to compile without Bash.
 
 :- ensure_loaded('agent.pl').

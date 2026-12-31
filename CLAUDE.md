@@ -28,10 +28,10 @@ candidate="$(./bin/build-profiled)"  # optional native build with independent tr
 Running programs:
 
 ```bash
-./bin/examples                                 # run all examples/*.pl (./bin/examples factorial for one)
+./bin/examples                                 # run all languages/prolog/examples/*.pl (./bin/examples factorial for one)
 cargo run -- examples/hello_world.lam          # parse and execute LAM instructions
-cargo run -- examples/hello_world.pl --execute # compile Prolog and execute in-process
-cargo run -- examples/hello_world.pl           # compile only -> writes examples/hello_world.lam
+cargo run -- languages/prolog/examples/hello_world.pl --execute # compile Prolog and execute in-process
+cargo run -- languages/prolog/examples/hello_world.pl           # compile only -> writes hello_world.lam next to the source
 RUST_LOG=debug cargo run -- <file>             # env_logger tracing (debug! calls in core/unification)
 ```
 

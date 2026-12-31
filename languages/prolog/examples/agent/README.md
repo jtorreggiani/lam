@@ -16,7 +16,7 @@ tool set. The recipe uses the repository root as the workspace. Without
 `just`, run the equivalent Cargo command.
 
 ```sh
-cargo run --features agent -- examples/agent/main.pl --execute
+cargo run --features agent -- languages/prolog/examples/agent/main.pl --execute
 ```
 
 Use `--features network` in place of `--features agent` to leave Bash out of
@@ -29,7 +29,7 @@ other projects.
 cargo build --features agent
 LAM_ROOT="$PWD"
 cd /path/to/your/project
-"$LAM_ROOT/target/debug/lamc" "$LAM_ROOT/examples/agent/main.pl" --execute
+"$LAM_ROOT/target/debug/lamc" "$LAM_ROOT/languages/prolog/examples/agent/main.pl" --execute
 ```
 
 ## Model providers

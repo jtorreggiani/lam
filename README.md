@@ -104,19 +104,19 @@ local HTTP server, TCP streams, UDP datagrams and JSON. For JSON alone
 use `cargo build --features json`. Both capabilities are off by default.
 
 See the [networking guide](docs/NETWORK.md) for a runnable
-[Prolog server](examples/network/server.pl) and
-[client](examples/network/client.pl), predicate reference and limits.
+[Prolog server](languages/prolog/examples/network/server.pl) and
+[client](languages/prolog/examples/network/client.pl), predicate reference and limits.
 
 ### LAM Agent
 
-The [Prolog coding assistant](examples/agent/README.md) defaults to local Qwen
-and supports [Fireworks AI and RunPod](examples/agent/README.md#model-providers).
+The [Prolog coding assistant](languages/prolog/examples/agent/README.md) defaults to local Qwen
+and supports [Fireworks AI and RunPod](languages/prolog/examples/agent/README.md#model-providers).
 It can search project files, read line ranges, preview grouped edits and
 run tests.
 Start it with `just agent` or run the Cargo command directly.
 
 ```sh
-cargo run --features agent -- examples/agent/main.pl --execute
+cargo run --features agent -- languages/prolog/examples/agent/main.pl --execute
 ```
 
 File reads are automatic. Type `yes` to save a previewed change or `run`
@@ -223,7 +223,7 @@ IEEE-754 binary64 floats. Integers range from `-1152921504606846976` to
 
 Direct `.pl` and compiled `.lam` execution share these term-arithmetic rules.
 Arbitrary-size integers, rationals, and a complete scientific function set
-are not implemented. A runnable example is [iso_numeric.pl](examples/iso_numeric.pl).
+are not implemented. A runnable example is [iso_numeric.pl](languages/prolog/examples/iso_numeric.pl).
 
 ### Dynamic Clause Management
 
@@ -264,15 +264,15 @@ cargo build --release
 To run the bundled example Prolog programs:
 
 ```bash
-./bin/examples            # run every example in examples/
+./bin/examples            # run every example in languages/prolog/examples/
 ./bin/examples factorial  # run a single example by name
 ```
 
 To compile and execute a Prolog file directly:
 
 ```bash
-cargo run -- examples/factorial.pl --execute
-cargo run -- examples/factorial.pl --check
+cargo run -- languages/prolog/examples/factorial.pl --execute
+cargo run -- languages/prolog/examples/factorial.pl --check
 ```
 
 Use `--check` to compile without executing or writing a sibling `.lam` file.

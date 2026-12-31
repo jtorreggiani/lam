@@ -6,7 +6,7 @@ The executable that runs a serialized program needs the same capabilities as
 the one that compiled it. Network-enabled programs can open sockets and
 make outbound requests. Only run trusted programs with this feature.
 
-The [LAM Agent guide](../examples/agent/README.md) covers the local Qwen CLI,
+The [LAM Agent guide](../languages/prolog/examples/agent/README.md) covers the local Qwen CLI,
 its tools and approval settings.
 
 ## Local demo
@@ -15,15 +15,15 @@ Run these commands in two terminals in the repository root. Wait for
 `listening(8080).` before starting the second command.
 
 ```sh
-cargo run --features network -- examples/network/server.pl --execute
+cargo run --features network -- languages/prolog/examples/network/server.pl --execute
 ```
 
 ```sh
-cargo run --features network -- examples/network/client.pl --execute
+cargo run --features network -- languages/prolog/examples/network/client.pl --execute
 ```
 
-The [server](../examples/network/server.pl) takes two connections and exits.
-The [client](../examples/network/client.pl) checks the status and unifies the
+The [server](../languages/prolog/examples/network/server.pl) takes two connections and exits.
+The [client](../languages/prolog/examples/network/client.pl) checks the status and unifies the
 echoed JSON with the original value. It prints
 
 ```text
