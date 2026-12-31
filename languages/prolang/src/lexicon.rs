@@ -10,13 +10,11 @@ pub const ROOT_KIND: &str = "thing";
 /// Reserved identifier prefix for generated predicates (answer plumbing).
 const RESERVED_PREFIX: &str = "prolang_";
 
-/// Function words and statement keywords of the surface grammar. No
-/// declared word may collide with one (compared lowercased, since the
-/// parser matches function words case-insensitively).
-const RESERVED_WORDS: &[&str] = &[
-    "define", "fact", "rule", "question", "a", "an", "the", "as", "of", "from", "to", "if",
-    "then", "is", "does", "what", "kind", "relation", "name",
-];
+/// Function words of the surface grammar. No declared word may collide
+/// with one (compared lowercased, since the parser matches function
+/// words case-insensitively).
+const RESERVED_WORDS: &[&str] =
+    &["a", "an", "the", "is", "can", "kind", "of", "if", "then", "does", "what"];
 
 #[derive(Debug)]
 pub struct Relation {

@@ -1,19 +1,23 @@
 //! Hand-rolled tokenizer and recursive-descent parser for the English
-//! surface, in the style of the Prolog frontend's parser. Statements:
+//! surface, in the style of the Prolog frontend's parser. There are no
+//! statement labels: the opening tokens of a sentence decide what it is,
+//! so the grammar stays deterministic while reading as plain English.
 //!
-//!   Define <kind> as a kind of <kind>.
-//!   Define <verb3s> as a relation from <kind> to <kind>.
-//!   Define [the] <Name> as a name of <kind>.
-//!   Fact: [the] <Name> <verb3s> [the] <Name>.
-//!   Rule: if a <kind> <verb3s> a <kind>, then the <kind> is a <kind>.
-//!   Rule: if a <kind> <verb3s> a <kind>, then the <kind> <verb3s> the <kind>.
-//!   Question: does [the] <Name> <verbinf> [the] <Name>?
-//!   Question: is [the] <Name> a <kind>?
-//!   Question: what <verb3s> [the] <Name>?
+//!   A <kind> is a kind of <kind>.                      (kind declaration)
+//!   A <kind> can <verbinf> a <kind>.                   (relation declaration)
+//!   [The] <Name> is a <kind>.                          (name declaration)
+//!   [The] <Name> <verb3s> [the] <Name>.                (fact)
+//!   If a <kind> <verb3s> a <kind>, then the <kind> is a <kind>.
+//!   If a <kind> <verb3s> a <kind>, then the <kind> <verb3s> the <kind>.
+//!   Does [the] <Name> <verbinf> [the] <Name>?
+//!   Is [the] <Name> a <kind>?
+//!   What <verb3s> [the] <Name>?
 //!
-//! `#` starts a comment running to end of line. Every fact, rule, and
-//! question is type-checked against the lexicon as it is parsed, so a
-//! program that parses is well-typed.
+//! Sentences starting with `a`/`an` declare, `if` states a rule,
+//! `is`/`does`/`what` ask, and a name states a fact — except `is a`
+//! after the name, which declares the name's kind. `#` starts a comment
+//! running to end of line. Every sentence is type-checked against the
+//! lexicon as it is parsed, so a program that parses is well-typed.
 
 use crate::ast::{Arg, Atom, Item, Pred, Program, Question, Rule};
 use crate::lexicon::Lexicon;
@@ -75,32 +79,20 @@ struct Parser {
 impl Parser {
     fn run(&mut self) -> Result<(), String> {
         while self.pos < self.tokens.len() {
-            let keyword = self.next("a statement")?;
-            match keyword.as_str() {
-                "Define" => self.parse_define()?,
-                "Fact" => {
-                    self.expect(":")?;
-                    let item = self.parse_fact()?;
-                    self.expect(".")?;
-                    self.program.items.push(item);
-                }
-                "Rule" => {
-                    self.expect(":")?;
+            let first = self.tokens[self.pos].text.to_lowercase();
+            match first.as_str() {
+                "a" | "an" => self.parse_declaration()?,
+                "if" => {
                     let item = self.parse_rule()?;
                     self.expect(".")?;
                     self.program.items.push(item);
                 }
-                "Question" => {
-                    self.expect(":")?;
+                "is" | "does" | "what" => {
                     let item = self.parse_question()?;
                     self.expect("?")?;
                     self.program.items.push(item);
                 }
-                other => {
-                    return Err(self.err_prev(&format!(
-                        "expected 'Define', 'Fact:', 'Rule:' or 'Question:', got '{other}'"
-                    )))
-                }
+                _ => self.parse_subject_sentence()?,
             }
         }
         Ok(())
@@ -219,46 +211,64 @@ impl Parser {
     // Statements
     // ------------------------------------------------------------------
 
-    fn parse_define(&mut self) -> Result<(), String> {
-        let article = self.eat_word("the");
-        let word = self.next("a word to define")?;
-        self.expect_word("as")?;
+    /// `A <kind> is a kind of <kind>.` declares a kind;
+    /// `A <kind> can <verbinf> a <kind>.` declares a relation, keyed in
+    /// the lexicon by its third-person form (infinitive + "s").
+    fn parse_declaration(&mut self) -> Result<(), String> {
         self.expect_article()?;
-        let class = self.next("'kind', 'relation' or 'name'")?;
-        let result = match class.as_str() {
-            "kind" => {
-                self.expect_word("of")?;
-                let parent = self.word("a kind")?;
-                if article {
-                    return Err(self.err_prev("a kind is defined without 'the'"));
-                }
-                self.lexicon.define_kind(&word, &parent)
+        let word = self.word("a word to declare")?;
+        if self.eat_word("is") {
+            self.expect_article()?;
+            self.expect_word("kind")?;
+            self.expect_word("of")?;
+            let parent = self.word("a kind")?;
+            self.lexicon.define_kind(&word, &parent).map_err(|e| self.err_prev(&e))?;
+        } else if self.eat_word("can") {
+            if !self.lexicon.is_kind(&word) {
+                return Err(self.err_prev(&format!("unknown kind '{word}'")));
             }
-            "relation" => {
-                self.expect_word("from")?;
-                let from = self.word("a kind")?;
-                self.expect_word("to")?;
-                let to = self.word("a kind")?;
-                if article {
-                    return Err(self.err_prev("a relation is defined without 'the'"));
-                }
-                self.lexicon.define_relation(&word, &from, &to)
+            let infinitive = self.word("a verb")?;
+            self.expect_article()?;
+            let to = self.word("a kind")?;
+            let verb3s = format!("{infinitive}s");
+            self.lexicon.define_relation(&verb3s, &word, &to).map_err(|e| self.err_prev(&e))?;
+        } else {
+            let got = self.tokens.get(self.pos).map_or("end of input", |t| t.text.as_str());
+            return Err(self.err_here(&format!(
+                "expected 'is a kind of' or 'can <verb>', got '{got}'"
+            )));
+        }
+        self.expect(".")
+    }
+
+    /// A sentence opening with a name: `[The] <Name> is a <kind>.`
+    /// declares the name; `[The] <Name> <verb3s> [the] <Name>.` states a
+    /// fact. Kind membership beyond the declaration is derived by rules,
+    /// never asserted.
+    fn parse_subject_sentence(&mut self) -> Result<(), String> {
+        let article = self.eat_word("the");
+        let token = self.next("a sentence")?;
+        if !token.chars().next().is_some_and(|c| c.is_ascii_uppercase()) {
+            return Err(self.err_prev(&format!(
+                "a sentence starts with 'A', 'An', 'The', 'If', 'Is', 'Does', 'What' \
+                 or a capitalized name, got '{token}'"
+            )));
+        }
+        if self.eat_word("is") {
+            self.expect_article()?;
+            let kind = self.word("a kind")?;
+            if !self.lexicon.is_kind(&kind) {
+                return Err(self.err_prev(&format!("unknown kind '{kind}'")));
             }
-            "name" => {
-                self.expect_word("of")?;
-                let kind = self.word("a kind")?;
-                if !word.chars().next().is_some_and(|c| c.is_ascii_uppercase()) {
-                    return Err(self.err_prev(&format!("a name must be capitalized: '{word}'")));
-                }
-                self.lexicon.define_name(&word, &kind, article)
+            self.lexicon.define_name(&token, &kind, article).map_err(|e| self.err_prev(&e))?;
+        } else {
+            let constant = token.to_lowercase();
+            if self.lexicon.name(&constant).is_none() {
+                return Err(self.err_prev(&format!("unknown name '{token}'")));
             }
-            other => {
-                return Err(self.err_prev(&format!(
-                    "expected 'kind', 'relation' or 'name', got '{other}'"
-                )))
-            }
-        };
-        result.map_err(|e| self.err_prev(&e))?;
+            let item = self.parse_fact(constant)?;
+            self.program.items.push(item);
+        }
         self.expect(".")
     }
 
@@ -278,8 +288,7 @@ impl Parser {
         }
     }
 
-    fn parse_fact(&mut self) -> Result<Item, String> {
-        let subject = self.name_ref()?;
+    fn parse_fact(&mut self, subject: String) -> Result<Item, String> {
         let verb = self.relation_3s()?;
         let object = self.name_ref()?;
         let relation = self.lexicon.relation(&verb).expect("checked by relation_3s");

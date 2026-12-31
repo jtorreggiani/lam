@@ -1,23 +1,24 @@
-# Prolang v0: a controlled-English knowledge program.
-# Declarations build the typed lexicon; facts and rules build the
-# knowledge base; questions are answered in English, in source order.
+# Prolang v0: a controlled-English knowledge program. There are no
+# statement labels: sentence shape decides. 'A ...' declares, a name
+# states a fact (or, with 'is a', declares the name), 'If ...' states a
+# rule, and questions are answered in English, in source order.
 
-Define body as a kind of thing.
-Define planet as a kind of body.
-Define star as a kind of body.
-Define satellite as a kind of body.
-Define orbits as a relation from body to body.
+A body is a kind of thing.
+A planet is a kind of body.
+A star is a kind of body.
+A satellite is a kind of body.
+A body can orbit a body.
 
-Define the Earth as a name of planet.
-Define the Moon as a name of body.
-Define the Sun as a name of star.
+The Earth is a planet.
+The Moon is a body.
+The Sun is a star.
 
-Fact: the Earth orbits the Sun.
-Fact: the Moon orbits the Earth.
+The Earth orbits the Sun.
+The Moon orbits the Earth.
 
-Rule: if a body orbits a planet, then the body is a satellite.
+If a body orbits a planet, then the body is a satellite.
 
-Question: does the Earth orbit the Sun?
-Question: what orbits the Earth?
-Question: is the Moon a satellite?
-Question: is the Sun a satellite?
+Does the Earth orbit the Sun?
+What orbits the Earth?
+Is the Moon a satellite?
+Is the Sun a satellite?

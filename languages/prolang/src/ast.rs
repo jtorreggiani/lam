@@ -6,7 +6,7 @@
 //! binary relation atoms, single-body-atom rules, and three question
 //! shapes. Variables are rule-scoped indices typed by kind.
 
-/// A parsed program: runtime items only. `Define` declarations are
+/// A parsed program: runtime items only. Declaration sentences are
 /// consumed into the [`crate::lexicon::Lexicon`] during parsing.
 #[derive(Debug, Default)]
 pub struct Program {

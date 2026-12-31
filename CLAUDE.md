@@ -51,11 +51,14 @@ to pure ground sets. Follow the architecture rules in AGENTS.md and run
 
 ### `languages/prolang/` — controlled-English frontend (v0)
 
-Prolang programs are controlled-English sentences: `Define` declarations
-build a typed lexicon (kinds under a `thing` root, binary relations with
-signatures, capitalized names), `Fact:`/`Rule:` build the knowledge base,
-and `Question:` forms compile to queries whose answers print as English
-sentences. Non-entailment answers "I do not have that information." —
+Prolang programs are controlled-English sentences with no statement
+labels — the opening tokens decide the statement type. `A pump is a kind
+of machine.` and `A body can orbit a body.` build a typed lexicon (kinds
+under a `thing` root, binary relations with signatures); `The Earth is a
+planet.` declares a capitalized name with its one defining kind; a name
+followed by a verb states a fact; `If …, then …` states a rule (derived
+kind membership comes only from rules, never asserted); `Does/Is/What …?`
+questions compile to queries whose answers print as English sentences. Non-entailment answers "I do not have that information." —
 never "No" (non-entailment is not falsity). The crate splits along the
 multilingual seam: `ast.rs`/`lexicon.rs` are language-neutral, `surface.rs`
 is the verbalization contract, `en/` implements parse + verbalize for

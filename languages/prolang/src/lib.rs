@@ -52,24 +52,24 @@ mod tests {
     use super::*;
 
     const SOLAR: &str = r#"
-Define body as a kind of thing.
-Define planet as a kind of body.
-Define star as a kind of body.
-Define satellite as a kind of body.
-Define orbits as a relation from body to body.
+A body is a kind of thing.
+A planet is a kind of body.
+A star is a kind of body.
+A satellite is a kind of body.
+A body can orbit a body.
 
-Define the Earth as a name of planet.
-Define the Moon as a name of body.
-Define the Sun as a name of star.
+The Earth is a planet.
+The Moon is a body.
+The Sun is a star.
 
-Fact: the Earth orbits the Sun.
-Fact: the Moon orbits the Earth.
-Rule: if a body orbits a planet, then the body is a satellite.
+The Earth orbits the Sun.
+The Moon orbits the Earth.
+If a body orbits a planet, then the body is a satellite.
 
-Question: does the Earth orbit the Sun?
-Question: what orbits the Earth?
-Question: is the Moon a satellite?
-Question: is the Sun a satellite?
+Does the Earth orbit the Sun?
+What orbits the Earth?
+Is the Moon a satellite?
+Is the Sun a satellite?
 "#;
 
     #[test]
@@ -83,39 +83,48 @@ Question: is the Sun a satellite?
 
     #[test]
     fn unknown_kind_is_rejected() {
-        let err = en::parse("Define pump as a kind of machine.").unwrap_err();
+        let err = en::parse("A pump is a kind of machine.").unwrap_err();
         assert!(err.contains("unknown kind 'machine'"), "{err}");
     }
 
     #[test]
     fn homographs_are_rejected() {
-        let err = en::parse(
-            "Define star as a kind of thing.\nDefine Star as a name of star.",
-        )
-        .unwrap_err();
+        let err = en::parse("A star is a kind of thing.\nStar is a star.").unwrap_err();
         assert!(err.contains("already defined"), "{err}");
     }
 
     #[test]
     fn facts_are_type_checked() {
         let err = en::parse(
-            "Define body as a kind of thing.\n\
-             Define idea as a kind of thing.\n\
-             Define orbits as a relation from body to body.\n\
-             Define the Earth as a name of body.\n\
-             Define Truth as a name of idea.\n\
-             Fact: the Earth orbits Truth.",
+            "A body is a kind of thing.\n\
+             An idea is a kind of thing.\n\
+             A body can orbit a body.\n\
+             The Earth is a body.\n\
+             Truth is an idea.\n\
+             The Earth orbits Truth.",
         )
         .unwrap_err();
         assert!(err.contains("type error"), "{err}");
     }
 
     #[test]
+    fn names_are_declared_once() {
+        let err = en::parse(
+            "A body is a kind of thing.\n\
+             A satellite is a kind of body.\n\
+             The Moon is a body.\n\
+             The Moon is a satellite.",
+        )
+        .unwrap_err();
+        assert!(err.contains("already defined as a name"), "{err}");
+    }
+
+    #[test]
     fn ambiguous_rule_reference_is_rejected() {
         let err = en::parse(
-            "Define body as a kind of thing.\n\
-             Define orbits as a relation from body to body.\n\
-             Rule: if a body orbits a body, then the body is a body.",
+            "A body is a kind of thing.\n\
+             A body can orbit a body.\n\
+             If a body orbits a body, then the body is a body.",
         )
         .unwrap_err();
         assert!(err.contains("ambiguous reference"), "{err}");
@@ -124,11 +133,11 @@ Question: is the Sun a satellite?
     #[test]
     fn questions_use_the_infinitive() {
         let err = en::parse(
-            "Define body as a kind of thing.\n\
-             Define orbits as a relation from body to body.\n\
-             Define the Earth as a name of body.\n\
-             Define the Sun as a name of body.\n\
-             Question: does the Earth orbits the Sun?",
+            "A body is a kind of thing.\n\
+             A body can orbit a body.\n\
+             The Earth is a body.\n\
+             The Sun is a body.\n\
+             Does the Earth orbits the Sun?",
         )
         .unwrap_err();
         assert!(err.contains("infinitive"), "{err}");
