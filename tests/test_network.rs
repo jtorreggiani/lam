@@ -271,7 +271,8 @@ fn chat_starts_with_one_line_and_shows_help_locally() {
     let (banner, help) = output.split_once("You> ").expect("first prompt");
     assert_eq!(banner, "LAM · Qwen4-35B-A3B-Q4_K_M · /help\n");
     assert!(help.contains("/paste") && help.contains("/readonly") && help.contains("/tools"));
-    assert!(help.contains("Automatic tools") && help.contains("Preview and approve"));
+    assert!(help.contains("Automatic tools: ls, find, grep, read"));
+    assert!(help.contains("Preview and approve: write, edit, move"));
 }
 
 #[test]

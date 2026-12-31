@@ -1,5 +1,8 @@
 % Terminal output, change previews and explicit user consent.
 
+:- ensure_loaded('capabilities.pl').
+:- ensure_loaded('protocol.pl').
+
 read_message(Input) :-
     terminal_readline('You> ', Answer),
     ( Answer == line('/paste') ->
@@ -39,12 +42,19 @@ show_help(Mode) :-
     nl, show_tools(Mode).
 
 show_tools(Mode) :-
-    writeln('Automatic tools: ls, find, grep, read'),
+    inspection_tools(Automatic, []),
+    write('Automatic tools: '), show_names(Automatic),
     ( Mode == readonly -> writeln('Read-only mode. Use /code to enable changes.')
-    ; writeln('Preview and approve: write, edit, move'),
+    ; file_tools(Files, []),
+      write('Preview and approve: '), show_names(Files),
       ( shell_enabled -> writeln('Bash (including Git) requires run. Commands have your full user permissions.')
       ; writeln('Bash disabled. Build with --features agent to enable it.') )
     ).
+
+show_names([json(Tool)|Rest]) :-
+    field(function, Tool, json(Function)), field(name, Function, Name),
+    write(Name),
+    ( Rest == [] -> nl ; write(', '), show_names(Rest) ).
 
 % Display server-provided reasoning once, before tools or the final reply.
 % Keep this separate from assistant content, approvals and tool receipts.
@@ -101,4 +111,5 @@ markdown_delta(Pending, Text, Rest) :-
     format('~a', [Display]), flush_output.
 
 finish_display(none) :- !.
+finish_display(markdown(Pending)) :- !, markdown_delta(Pending, '', _), nl.
 finish_display(_) :- nl.

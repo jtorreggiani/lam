@@ -106,8 +106,12 @@ use `cargo build --features json`. Both capabilities are off by default.
 See the [networking guide](docs/NETWORK.md) for a runnable
 [Prolog server](examples/network/server.pl) and
 [client](examples/network/client.pl), predicate reference and limits.
-The [local Qwen chat](docs/NETWORK.md#chat-with-local-qwen) can search
-project files, read line ranges, preview grouped edits and run tests.
+
+### LAM Agent
+
+The [Prolog coding assistant](examples/agent/README.md) uses local Qwen.
+It can search project files, read line ranges, preview grouped edits and
+run tests.
 Start it with `just agent` or run the Cargo command directly.
 
 ```sh

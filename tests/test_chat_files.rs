@@ -282,13 +282,25 @@ fn chat_includes_project_context_and_describes_git_only_when_available() {
             "LAM Agent",
             "Logic Abstract Machine",
             "LAM repository root",
-            "examples/agent/",
+            "examples/agent/README.md",
+            "active tool definitions",
             "crates/lam-core/",
             "languages/prolog/",
             "languages/datalog/",
             "SPECIFICATION.md",
         ] {
             assert!(prompt.contains(context), "missing {context} in {prompt}");
+        }
+        assert!(!prompt.contains("NETWORK.md"));
+        assert_eq!(prompt.contains("Read-only mode"), mode == "readonly");
+        for inspection in ["ls", "find", "grep", "read"] {
+            assert!(tools.contains(&format!(r#""name":"{inspection}""#)));
+        }
+        for change in ["write", "edit", "move"] {
+            assert_eq!(
+                tools.contains(&format!(r#""name":"{change}""#)),
+                mode == "code"
+            );
         }
         let enabled = mode == "code" && cfg!(feature = "agent");
         assert_eq!(tools.contains(r#""name":"bash""#), enabled);

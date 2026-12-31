@@ -1,6 +1,6 @@
 % Manage the prompt sent to the model and the history retained between turns.
 
-:- ensure_loaded('capabilities.pl').
+:- ensure_loaded('prompt.pl').
 :- ensure_loaded('model.pl').
 :- ensure_loaded('protocol.pl').
 :- ensure_loaded('memory.pl').

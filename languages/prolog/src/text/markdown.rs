@@ -33,49 +33,100 @@ pub(super) fn for_stdout(source: &str) -> Option<String> {
     Some(render(source, stdout_width()?))
 }
 
-// Append only the new source bytes. Markdown offsets provide styling hints,
-// never cursor movement. The terminal handles wrapping, including on resize.
+// Never repaint earlier terminal rows. Stream plain prose immediately, but
+// wait for complete Markdown before committing styles to the terminal.
 pub(super) fn chunk(previous: &str, delta: &str) -> Option<(String, String)> {
-    stdout_width()?;
-    Some(render_chunk(previous, delta))
+    Some(render_chunk(previous, delta, stdout_width()?))
 }
 
-fn render_chunk(previous: &str, delta: &str) -> (String, String) {
-    if delta.is_empty() {
-        return (String::new(), String::new());
-    }
-    let source = format!("{previous}{delta}");
-    let mut cursor = previous.len();
+// A leading '+' marks a continuation of prose already printed. A leading
+// ':' holds an unprinted line or block. The empty state starts a new line.
+fn render_chunk(previous: &str, delta: &str, width: usize) -> (String, String) {
+    let mut prose = previous.starts_with('+');
+    let pending = previous.strip_prefix(['+', ':']).unwrap_or(previous);
+    let source = format!("{pending}{delta}");
+    let mut rest = source.as_str();
     let mut out = String::new();
-    for (event, range) in Parser::new(&source).into_offset_iter() {
-        let style = match event {
-            Event::Start(Tag::Heading { .. }) => ACCENT,
-            Event::Start(Tag::CodeBlock(_)) | Event::Code(_) => CODE,
-            Event::Start(Tag::Strong) => "\x1b[1m",
-            Event::Start(Tag::Emphasis) => "\x1b[3m",
-            _ => continue,
-        };
-        // Nested spans already covered by a parent must not be emitted twice.
-        if range.end <= cursor {
-            continue;
+    let flush = delta.is_empty();
+    while !rest.is_empty() {
+        if !prose && rest.starts_with(char::is_alphabetic) {
+            prose = true;
         }
-        let start = range.start.max(cursor);
-        out.push_str(&terminal_text(&source[cursor..start]));
-        out.push_str(style);
-        out.push_str(&terminal_text(&source[start..range.end]));
-        out.push_str(RESET);
-        cursor = range.end;
+        if prose {
+            let end = rest
+                .find(['*', '_', '`', '[', '!', '~', '<', '&', '\\', '\n'])
+                .unwrap_or(rest.len());
+            out.push_str(&terminal_text(&rest[..end]));
+            rest = &rest[end..];
+            if rest.is_empty() {
+                break;
+            }
+        }
+        let Some(len) = block_length(rest, prose, flush) else {
+            break;
+        };
+        let (block, tail) = rest.split_at(len);
+        let body = block.strip_suffix('\n').unwrap_or(block);
+        if prose {
+            // Keep inline markup from becoming a list, heading or code block.
+            let inline = render(&format!("x {body}"), usize::MAX);
+            out.push_str(inline.strip_prefix("x ").unwrap_or(""));
+        } else {
+            let trimmed = body.trim_start_matches(' ');
+            let indent = &body[..body.len() - trimmed.len()];
+            out.push_str(indent);
+            let formatted = render(trimmed, width.saturating_sub(indent.len()));
+            out.push_str(&formatted.replace('\n', &format!("\n{indent}")));
+        }
+        if block.ends_with('\n') {
+            out.push('\n');
+        }
+        prose = false;
+        rest = tail;
     }
-    out.push_str(&terminal_text(&source[cursor..]));
-    // Bound parser context without ever truncating the displayed answer.
-    let context = if source.len() <= 4096 {
-        source.as_str()
+    let state = if flush || (!prose && rest.is_empty()) {
+        String::new()
+    } else if prose {
+        format!("+{rest}")
     } else {
-        source[source.ceil_char_boundary(source.len() - 4096)..]
-            .split_once('\n')
-            .map_or("", |(_, tail)| tail)
+        format!(":{rest}")
     };
-    (context.to_owned(), out)
+    (state, out)
+}
+
+// Pipe tables need all rows to measure columns. Fenced code must remain
+// literal even when a line inside it looks like a list or another fence.
+fn block_length(source: &str, prose: bool, flush: bool) -> Option<usize> {
+    let mut lines = source.split_inclusive('\n');
+    let first = lines.next()?;
+    let mut len = first.len();
+    let start = first.trim_start();
+    if !prose && start.starts_with('|') {
+        for line in lines {
+            if !line.trim_start().starts_with('|') {
+                if line.ends_with('\n') || !line.trim().is_empty() {
+                    return Some(len);
+                }
+                break;
+            }
+            len += line.len();
+        }
+        return flush.then_some(source.len());
+    }
+    if !prose && (start.starts_with("```") || start.starts_with("~~~")) {
+        let marker = start.as_bytes()[0] as char;
+        let fence = start.len() - start.trim_start_matches(marker).len();
+        for line in lines {
+            len += line.len();
+            let close = line.trim();
+            if close.len() >= fence && close.trim_matches(marker).is_empty() && line.ends_with('\n')
+            {
+                return Some(len);
+            }
+        }
+        return flush.then_some(source.len());
+    }
+    (flush || first.ends_with('\n')).then_some(len)
 }
 
 #[derive(Default)]
@@ -356,33 +407,63 @@ fn render(source: &str, width: usize) -> String {
 mod tests {
     use super::*;
 
-    #[test]
-    fn streaming_appends_each_fragment_once_with_line_breaks_and_indentation() {
-        let mut context = String::new();
-        for delta in [
-            "## He",
-            "llo λ\n\n",
-            "A **bold",
-            " word** and \x60code\x60.\n",
-            "~~~rust\nfn f() {\n\n",
-            "    do_it();\n}\n~~~\n",
-            "last\x1b",
-            "",
-        ] {
-            let (next, display) = render_chunk(&context, delta);
-            assert_eq!(visible(&display), terminal_text(delta));
-            context = next;
+    fn streamed<'a>(chunks: impl Iterator<Item = &'a str>, width: usize) -> String {
+        let mut state = String::new();
+        let mut out = String::new();
+        for chunk in chunks.chain([""]) {
+            let (next, display) = render_chunk(&state, chunk, width);
+            state = next;
+            out.push_str(&display);
         }
-        assert!(context.is_empty());
+        assert!(state.is_empty());
+        out
+    }
+
+    #[test]
+    fn streaming_styles_are_independent_of_fragment_boundaries() {
+        let source = "## Hello λ\n\nLAM is **bold**.\n- **Core**\n  - `prolog`\n- `README.md`\n\n| Tool | Description |\n|---|---|\n| `ls` | List files |\n\n~~~rust\n    - **literal**\n~~~\nlast\x1b **word**";
+        for width in [16, 80] {
+            let whole = streamed([source].into_iter(), width);
+            let chars = source
+                .char_indices()
+                .map(|(i, c)| &source[i..i + c.len_utf8()]);
+            assert_eq!(streamed(chars, width), whole);
+            assert_eq!(whole.matches(&format!("{ACCENT}• ")).count(), 3);
+            assert!(whole.contains(&format!("{CODE}prolog{RESET}")));
+            assert!(whole.contains("\x1b[1mbold\x1b[0m"));
+            assert!(whole.contains(&render(
+                "| Tool | Description |\n|---|---|\n| `ls` | List files |",
+                width
+            )));
+            let text = visible(&whole);
+            assert!(text.contains("• Core\n  • prolog\n• README.md"));
+            assert!(text.contains("│     - **literal**"));
+            assert!(text.ends_with(r"last\u{1b} word"));
+        }
+    }
+
+    #[test]
+    fn streaming_flushes_the_last_block_once_without_a_trailing_newline() {
+        for source in [
+            "- **Core**",
+            "| Tool | Action |\n|---|---|\n| ls | List files |",
+            "~~~~rust\n~~~\n    let x = 1;\n~~~~",
+        ] {
+            let (state, display) = render_chunk("", source, 80);
+            assert!(display.is_empty());
+            let (state, display) = render_chunk(&state, "", 80);
+            assert_eq!(display, render(source, 80));
+            assert!(state.is_empty());
+        }
     }
 
     #[test]
     fn streaming_never_clips_long_or_wide_lines() {
         let line = "界".repeat(2000);
-        let (context, display) = render_chunk("prefix", &line);
+        let (context, display) = render_chunk("", &line, 20);
         assert_eq!(visible(&display), line);
         assert!(context.len() <= 4096);
-        let (_, display) = render_chunk(&context, "\nnext");
+        let (_, display) = render_chunk(&context, "\nnext", 20);
         assert_eq!(visible(&display), "\nnext");
     }
 
