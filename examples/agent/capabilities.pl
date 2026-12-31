@@ -1,5 +1,8 @@
 % Describe the current permissions and tool schemas to the model.
 
+:- ensure_loaded('extensions.pl').
+:- ensure_loaded('protocol.pl').
+
 capabilities(readonly, 'Read-only mode. You can inspect files with ls, find, grep and read. For edits or shell commands the user must switch to /code.').
 capabilities(code, Access) :-
     shell_access(Shell),
@@ -12,7 +15,7 @@ shell_access(Access) :-
 
 tools(Mode, Tools) :-
     inspection_tools(Tools, More),
-    change_tools(Mode, More).
+    change_tools(Mode, Changes), extension_tools(Mode, Extra), join(Changes, Extra, More).
 
 inspection_tools([List, Find, Grep, Read|More], More) :-
     tool(ls, 'List a directory. Default path is . and limit is 500.', [path,limit], [], List),
@@ -46,6 +49,7 @@ tool(Name, Description, Keys, Required, json([type=function, function=Function])
 schema(Keys, Required, json([type=object, properties=json(Props), required=Required, additionalProperties= @(false)])) :-
     properties(Keys, Props).
 properties([], []).
+properties([K=Spec|Ks], [K=Spec|Ps]) :- !, properties(Ks, Ps).
 properties([K|Ks], [K=Prop|Ps]) :- property_schema(K, Prop), properties(Ks, Ps).
 
 property_schema(edits, json([type=array,items=Item,minItems=1,maxItems=64])) :- !,

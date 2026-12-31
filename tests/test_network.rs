@@ -130,12 +130,13 @@ fn scripted_chat(
     input: &[u8],
     mut respond: impl FnMut(usize, &str) -> Option<(u16, String)>,
 ) -> (usize, String) {
-    chat_server(dir, input, |n, req, _, _| respond(n, req))
+    chat_server(dir, input, "", |n, req, _, _| respond(n, req))
 }
 
 fn chat_server(
     dir: &std::path::Path,
     input: &[u8],
+    brave_key: &str,
     mut respond: impl FnMut(
         usize,
         &str,
@@ -150,10 +151,11 @@ fn chat_server(
     let program = dir.join("test_agent.pl");
     agent::write_program(
         &program,
-        &format!("endpoint('{endpoint}/v1/chat/completions').\nrequest_limits(1, 2048)."),
+        &format!("endpoint('{endpoint}/v1/chat/completions').\nbrave_endpoint('{endpoint}/search').\nrequest_limits(1, 2048)."),
     );
     let mut chat = Server(
         Command::new(env!("CARGO_BIN_EXE_lamc"))
+            .env("LAM_HTTP_BRAVE", brave_key)
             .current_dir(dir)
             .arg(&program)
             .arg("--execute")
@@ -209,16 +211,36 @@ fn chat_server(
         let mut first = String::new();
         reader.read_line(&mut first).unwrap();
         let mut size = None;
+        let mut token = None;
         loop {
             let mut line = String::new();
             assert!(reader.read_line(&mut line).unwrap() > 0);
             if line == "\r\n" {
                 break;
             }
+            if line
+                .to_ascii_lowercase()
+                .starts_with("x-subscription-token:")
+            {
+                token = Some(line.split_once(':').unwrap().1.trim().to_owned());
+            }
             if let Some(n) = line.to_ascii_lowercase().strip_prefix("content-length:") {
                 size = Some(n.trim().parse::<usize>().unwrap());
             }
         }
+        if first.starts_with("POST /search ") {
+            assert_eq!(token.as_deref(), Some("mock-secret"));
+            let mut body = vec![0; size.unwrap()];
+            reader.read_exact(&mut body).unwrap();
+            assert_eq!(
+                body,
+                r#"{"q":"LAM λ","count":1,"text_decorations":false}"#.as_bytes()
+            );
+            let reply = r#"{"web":{"results":[{"title":"Paper","url":"https://example.org","description":"Evidence","other":"hidden"},{"title":"ignored"}]}}"#;
+            write!(stream,"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}",reply.len()).unwrap();
+            continue;
+        }
+        assert!(token.is_none());
         if first.starts_with("GET /props?model=Qwen4-35B-A3B-Q4_K_M ") {
             props += 1;
             let reply = r#"{"default_generation_settings":{"n_ctx":16384}}"#;
@@ -262,15 +284,56 @@ fn chat_server(
     (requests, output)
 }
 
+#[cfg(unix)]
+#[test]
+fn brave_search_is_opt_in_approved_and_bounded() {
+    let dir = tempfile::tempdir().unwrap();
+    let (count, output) = chat_server(
+        dir.path(),
+        b"/extensions\n/readonly\nblocked\n/code\ndecline\nno\nsearch\nyes\n/history\n/quit\n",
+        "mock-secret",
+        |n, req, _, _| {
+            assert!(!req.contains("mock-secret"));
+            assert_eq!(req.contains(r#""name":"web_search","description""#), n > 2);
+            assert_eq!(req.contains("call web_search before answering"), n > 2);
+            let reply = match n {
+                1 | 3 => tool_response(n, "tool_calls", "web_search", r#"{"query":"private"}"#),
+                4 => tool_response(
+                    n,
+                    "tool_calls",
+                    "web_search",
+                    r#"{"query":"LAM λ","count":1}"#,
+                ),
+                2 | 5 => {
+                    if n == 2 {
+                        assert!(req.contains("read_only_mode"));
+                    } else {
+                        assert!(req.contains("Evidence") && req.contains("https://example.org"));
+                        assert!(!req.contains("hidden") && !req.contains("ignored"));
+                    }
+                    r#"{"choices":[{"message":{"content":"ok"}}]}"#.into()
+                }
+                _ => panic!("unexpected request {n}"),
+            };
+            Some((200, reply))
+        },
+    );
+    assert_eq!(count, 5, "{output}");
+    assert!(output.contains("brave_search · web_search · ready"));
+    assert_eq!(output.matches("Send to brave_search?").count(), 2);
+    assert!(output.contains("[declined]") && !output.contains("mock-secret"));
+}
+
 #[test]
 fn chat_starts_with_one_line_and_shows_help_locally() {
     let dir = tempfile::tempdir().unwrap();
-    let (_, output) = scripted_chat(dir.path(), b"/help\n/quit\n", |_, _| {
+    let (_, output) = scripted_chat(dir.path(), b"/help\n/extensions\n/quit\n", |_, _| {
         panic!("local commands should not request a completion")
     });
     let (banner, help) = output.split_once("You> ").expect("first prompt");
     assert_eq!(banner, "LAM · Qwen4-35B-A3B-Q4_K_M · /help\n");
     assert!(help.contains("/paste") && help.contains("/readonly") && help.contains("/tools"));
+    assert!(help.contains("set LAM_HTTP_BRAVE") && !help.contains("External tools"));
     assert!(help.contains("Automatic tools: ls, find, grep, read"));
     assert!(help.contains("Preview and approve: write, edit, move"));
 }
@@ -713,6 +776,7 @@ fn stream_flushes_thinking_and_answer_before_done_and_keeps_only_answer() {
     let (count, output) = chat_server(
         dir.path(),
         b"/thinking on\nhello\n/stream off\nagain\n/quit\n",
+        "",
         |n, request, socket, output| {
             if n == 2 {
                 assert!(request.contains(r#""stream":false"#));

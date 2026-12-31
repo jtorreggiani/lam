@@ -91,6 +91,14 @@ first_line(URL, Line) :-
 | `status_code(Code)` | Unify with the HTTP status. Without this option a non-2xx response raises `error(http_status(Code), _)`. |
 | `request_header(Name=Value)` | Add an atom-valued header. The transport reserves framing and connection headers. |
 
+Use `http_credential('NAME')` to test for a nonempty `LAM_HTTP_NAME`
+environment variable. Names accept ASCII letters, digits and underscores.
+`request_header('X-Token'=credential('NAME'))` sends its value without
+binding it to a Prolog variable. A missing credential fails before I/O.
+Only run trusted programs with credentials set. Code can send them to
+any endpoint. `shell_capture/4` excludes `LAM_HTTP_*` from the child
+environment.
+
 POST bodies and server replies use the same encoding. An atom or
 `text(Atom)` sends text. Objects and nonempty lists send JSON.
 `json_value(Value)` explicitly sends any JSON value including the empty

@@ -23,6 +23,8 @@ fn run(root: &Path, body: &str, input: &str, compiled: bool) -> String {
         cmd.arg(source).arg("--execute");
     }
     let mut child = cmd
+        .env_remove("LAM_HTTP_BRAVE")
+        .env("LAM_HTTP_TEST", "test-secret")
         .current_dir(root)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -263,6 +265,30 @@ fn grouped_edits_validate_the_original_and_prompt_once() {
 }
 
 #[test]
+fn extensions_check_names_arguments_and_credentials_before_approval() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("workspace");
+    fs::create_dir(&root).unwrap();
+    for compiled in [false, true] {
+        let output = run(
+            &root,
+            r#"check_extensions, extension_tools(code, []),
+               catch(unique_extensions([x,x], []), duplicate_tool(x), write(duplicate)),
+               extension_request(web_search,[query=lam],lam,brave_search(lam,5)),
+               \+ extension_request(web_search,[query=lam,count=11],_,_),
+               \+ invoke(code,[name=web_search,arguments=json([query=lam])],_),
+               writeln(ok)"#,
+            "",
+            compiled,
+        );
+        assert!(
+            output.contains("duplicateok") && !output.contains("approve"),
+            "{output}"
+        );
+    }
+}
+
+#[test]
 fn chat_includes_project_context_and_describes_git_only_when_available() {
     let d = tempfile::tempdir().unwrap();
     let root = d.path().join("workspace");
@@ -271,8 +297,8 @@ fn chat_includes_project_context_and_describes_git_only_when_available() {
         let output = run(
             &root,
             &format!(
-                "system_message({mode},json(Fields)),text_field(content,Fields,Prompt),
-                 writeln(Prompt),tools({mode},Tools),json_encode(Tools,Json),writeln(Json)"
+                "system_message({mode},Tools,json(Fields)),text_field(content,Fields,Prompt),
+                 writeln(Prompt),json_encode(Tools,Json),writeln(Json)"
             ),
             "",
             false,
@@ -292,6 +318,7 @@ fn chat_includes_project_context_and_describes_git_only_when_available() {
             assert!(prompt.contains(context), "missing {context} in {prompt}");
         }
         assert!(!prompt.contains("NETWORK.md"));
+        assert!(!prompt.contains("web_search"));
         assert_eq!(prompt.contains("Read-only mode"), mode == "readonly");
         for inspection in ["ls", "find", "grep", "read"] {
             assert!(tools.contains(&format!(r#""name":"{inspection}""#)));
@@ -369,6 +396,7 @@ fn bash_requires_separate_consent_and_reports_status_tail_and_timeout() {
         invoke(code,[name=bash,arguments=json([command='touch declined'])],_),
         invoke(code,[name=bash,arguments=json([command='echo out; echo err >&2; exit 7'])],R),writeln(R),
         invoke(code,[name=bash,arguments=json([command='sleep 4; touch late',timeout=1])],T),writeln(T),
+        http_credential('TEST'), shell_capture('test -z "$LAM_HTTP_TEST"',10,0,_),
         shell_capture('yes data | head -n 30000; echo tail',10,0,Text),
         atom_length(Text,N),N < 52000,writeln(Text)
     "#,

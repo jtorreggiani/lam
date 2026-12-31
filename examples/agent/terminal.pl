@@ -37,6 +37,7 @@ show_help(Mode) :-
     writeln('/history   Show local tool receipts, including compacted turns'),
     writeln('/reset     Clear memory and preferences, keeping the access mode'),
     writeln('/clear     Clear history and return to code mode'),
+    writeln('/extensions Show installed extensions and configuration status'),
     writeln('/tools     Show tools and permissions'),
     writeln('/quit      Exit'),
     nl, show_tools(Mode).
@@ -45,7 +46,9 @@ show_tools(Mode) :-
     inspection_tools(Automatic, []),
     write('Automatic tools: '), show_names(Automatic),
     ( Mode == readonly -> writeln('Read-only mode. Use /code to enable changes.')
-    ; file_tools(Files, []),
+    ; extension_tools(Mode, Extra),
+      ( Extra == [] -> true ; write('External tools (approval required): '), show_names(Extra) ),
+      file_tools(Files, []),
       write('Preview and approve: '), show_names(Files),
       ( shell_enabled -> writeln('Bash (including Git) requires run. Commands have your full user permissions.')
       ; writeln('Bash disabled. Build with --features agent to enable it.') )

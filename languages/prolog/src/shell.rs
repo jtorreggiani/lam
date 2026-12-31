@@ -23,7 +23,13 @@ const MAX_BYTES: usize = 50 * 1024;
 fn capture(command: &str, timeout: Duration) -> io::Result<(Term, String)> {
     let (mut reader, writer) = io::pipe()?;
     fcntl_setfl(&reader, OFlags::NONBLOCK)?;
-    let mut child = Command::new("/bin/bash")
+    let mut bash = Command::new("/bin/bash");
+    for (name, _) in std::env::vars_os() {
+        if name.as_encoded_bytes().starts_with(b"LAM_HTTP_") {
+            bash.env_remove(name);
+        }
+    }
+    let mut child = bash
         .args(["--noprofile", "--norc", "-c", "--", command])
         .env_remove("BASH_ENV")
         .env_remove("ENV")

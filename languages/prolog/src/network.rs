@@ -16,6 +16,7 @@ pub(crate) fn supported(name: &str, n: usize) -> bool {
     matches!(
         (name, n),
         ("http_get", 3)
+            | ("http_credential", 1)
             | ("http_post", 4)
             | ("http_server", 1)
             | ("tcp_connect", 3 | 4)
@@ -78,6 +79,18 @@ fn body(m: &Machine, t: &Term) -> Result<(&'static str, String)> {
     }
 }
 
+// Opt in by naming the secret LAM_HTTP_<name>. Never bind it to a Prolog variable.
+fn credential(m: &Machine, key: &Term) -> Result<String> {
+    let name = atom(m, key)?;
+    if name.is_empty() || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') {
+        return Err(domain_error("http_credential", key));
+    }
+    std::env::var(format!("LAM_HTTP_{name}"))
+        .ok()
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| MachineError::UnificationFailed(String::new()))
+}
+
 fn client(m: &mut Machine, args: &[Term]) -> Result<()> {
     let url = atom(m, &args[0])?;
     if !url.starts_with("http://") && !url.starts_with("https://") {
@@ -102,7 +115,15 @@ fn client(m: &mut Machine, args: &[Term]) -> Result<()> {
             }
             "request_header" => match m.uf.resolve_ref(&value) {
                 Term::Compound(eq, pair) if eq.as_ref() == "=" && pair.len() == 2 => {
-                    headers.push((atom(m, &pair[0])?, atom(m, &pair[1])?))
+                    let header = match m.uf.resolve_ref(&pair[1]) {
+                        Term::Compound(f, args)
+                            if f.as_ref() == "credential" && args.len() == 1 =>
+                        {
+                            credential(m, &args[0])?
+                        }
+                        _ => atom(m, &pair[1])?,
+                    };
+                    headers.push((atom(m, &pair[0])?, header))
                 }
                 _ => return Err(domain_error("http_option", &opt)),
             },
@@ -244,6 +265,7 @@ fn server(m: &mut Machine, options: &Term) -> Result<()> {
 
 pub(crate) fn execute(m: &mut Machine, name: &str, args: &[Term]) -> Result<()> {
     match name {
+        "http_credential" => credential(m, &args[0]).map(drop),
         "http_server" => server(m, &args[0]),
         "http_get" | "http_post" => client(m, args),
         _ => crate::streams::sockets::execute(m, name, args),

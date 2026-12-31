@@ -41,6 +41,7 @@ invoke(Mode, Fn, Result, Effect) :-
     arguments(Fn, Name, Args),
     ( read_tool(Name) -> true ; Mode == code -> true ; throw(read_only_mode) ),
     ( Name == bash -> shell_enabled, run_shell(Args, Result, Effect)
+    ; extension(Provider, Name, ready, _) -> run_extension(Provider, Name, Args, Result, Effect)
     ; ( field(path, Args, _) -> text_field(path, Args, Path) ; Path = '.' ),
       dispatch(Name, Path, Args, Result, Effect)
     ).

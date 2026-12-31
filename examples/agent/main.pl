@@ -6,6 +6,7 @@
 :- ensure_loaded('terminal.pl').
 
 main :-
+    check_extensions,
     model(Model),
     format('LAM · ~a · /help~n', [Model]),
     context_window(Window),
@@ -39,6 +40,7 @@ command(Line, Mode, session(W, Prefs, Memory)) :-
     writeln('Updated. Use /context to review.'),
     chat(Mode, session(W, Next, Memory)).
 command('/clear', _, _) :- !, writeln('Context cleared.'), context_window(Window), new_session(Window, Empty), chat(code, Empty).
+command('/extensions', Mode, H) :- !, show_extensions, chat(Mode, H).
 command('/tools', Mode, H) :- !, show_tools(Mode), chat(Mode, H).
 command('/readonly', _, H) :- !, show_tools(readonly), chat(readonly, H).
 command('/code', _, H) :- !, show_tools(code), chat(code, H).

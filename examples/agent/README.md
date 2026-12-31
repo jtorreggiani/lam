@@ -32,12 +32,37 @@ cd /path/to/your/project
 "$LAM_ROOT/target/debug/lamc" "$LAM_ROOT/examples/agent/main.pl" --execute
 ```
 
+## Extensions and Brave Search
+
+Set `BRAVE_API_KEY` in your environment before running `just agent`. For
+direct Cargo or binary launches, use `LAM_HTTP_BRAVE` instead. Keep keys
+outside the workspace and chat. The recipe maps the key to the HTTP
+credential and removes the original variable before launch.
+
+Enter `/extensions` to check configuration. In `/code`, a configured key
+enables `web_search` even in builds without Bash. Try “Search the web for
+recent Prolog releases and cite the sources.” Review the query and type
+`yes` to send it to Brave. Each search can incur API charges. The tool
+returns titles, URLs and snippets for five results by default (maximum ten).
+It never opens result URLs. Use `/readonly` to disable external tools.
+
+To add a trusted provider, follow [Brave](extensions/brave_search.pl) and
+add an `ensure_loaded/1` directive to [extensions.pl](extensions.pl).
+Declare provider predicates `multifile`. `extension/4` supplies the provider,
+tool name, status (`ready` or a setup hint) and schema. `extension_request/4`
+validates arguments and returns the preview and a fixed handler with its
+arguments. The registry calls the handler with one extra result argument
+after approval. An optional `extension_guidance(Name, Hint)` adds instructions
+to the system prompt only while the named tool is available. Brave uses
+this to suggest searches for prices, news and other changing facts.
+Extensions run as trusted Prolog code. Review them before loading.
+
 ## Tools and approvals
 
 Enter `/tools` to see what is available now. [capabilities.pl](capabilities.pl)
 builds the tool definitions sent with each request from the current mode and
 build features. [tools.pl](tools.pl) checks permissions before dispatch.
-The table lists the full set available in `/code` with `--features agent`.
+The table lists the built-in tools available in `/code` with `--features agent`.
 
 The chat uses the [Pi coding and discovery tool names](https://github.com/badlogic/pi-mono/blob/main/packages/coding-agent/src/core/tools/index.ts).
 Directory arguments default to `.`, and paths
