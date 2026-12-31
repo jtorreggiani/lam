@@ -26,9 +26,9 @@ command('/reset', Mode, session(Window, _, _)) :- !,
 command('/history', Mode, Session) :- !,
     Session = session(_, _, memory(_, Log)), show_history(Log), chat(Mode, Session).
 command('/context', Mode, Session) :- !,
-    Session = session(Window, prefs(Goal, Focus, Thinking, Style), memory(History, _)),
+    Session = session(Window, prefs(Goal, Focus, output(Thinking, Stream), Style), memory(History, _)),
     estimate(History, Used), terminal_text(Goal, Safe), terminal_text(Focus, Path),
-    format('History ~d estimated tokens, window ~d, thinking ~a, reports ~a~nGoal: ~a~nFocus: ~a~n', [Used, Window, Thinking, Style, Safe, Path]),
+    format('History ~d estimated tokens, window ~d, thinking ~a, streaming ~a, reports ~a~nGoal: ~a~nFocus: ~a~n', [Used, Window, Thinking, Stream, Style, Safe, Path]),
     chat(Mode, Session).
 command(Line, Mode, session(W, prefs(G,F,T,Old), Memory)) :-
     report_mode(Line, Old, New), !,
@@ -54,8 +54,10 @@ send_message(Line, Mode, Session) :-
 
 preference('/goal', prefs(_, F, T, S), prefs('', F, T, S)).
 preference('/focus', prefs(G, _, T, S), prefs(G, '', T, S)).
-preference('/thinking on', prefs(G, F, _, S), prefs(G, F, on, S)).
-preference('/thinking off', prefs(G, F, _, S), prefs(G, F, off, S)).
+preference('/thinking on', prefs(G,F,output(_,A),S), prefs(G,F,output(on,A),S)).
+preference('/thinking off', prefs(G,F,output(_,A),S), prefs(G,F,output(off,A),S)).
+preference('/stream on', prefs(G,F,output(T,_),S), prefs(G,F,output(T,on),S)).
+preference('/stream off', prefs(G,F,output(T,_),S), prefs(G,F,output(T,off),S)).
 preference(Line, prefs(_, F, T, S), prefs(Goal, F, T, S)) :- atom_concat('/goal ', Goal, Line).
 preference(Line, prefs(G, _, T, S), prefs(G, Path, T, S)) :- atom_concat('/focus ', Path, Line).
 

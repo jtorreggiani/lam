@@ -13,7 +13,7 @@ const CODE: &str = "\x1b[33m";
 const DIM: &str = "\x1b[2m";
 const RESET: &str = "\x1b[0m";
 
-pub(super) fn for_stdout(source: &str) -> Option<String> {
+fn stdout_width() -> Option<usize> {
     if !io::stdout().is_terminal()
         || env::var_os("NO_COLOR").is_some_and(|v| !v.is_empty())
         || env::var("TERM").as_deref() == Ok("dumb")
@@ -26,7 +26,56 @@ pub(super) fn for_stdout(source: &str) -> Option<String> {
         .unwrap_or(0);
     #[cfg(not(unix))]
     let width = 0;
-    Some(render(source, if width == 0 { 80 } else { width }))
+    Some(if width == 0 { 80 } else { width })
+}
+
+pub(super) fn for_stdout(source: &str) -> Option<String> {
+    Some(render(source, stdout_width()?))
+}
+
+// Append only the new source bytes. Markdown offsets provide styling hints,
+// never cursor movement. The terminal handles wrapping, including on resize.
+pub(super) fn chunk(previous: &str, delta: &str) -> Option<(String, String)> {
+    stdout_width()?;
+    Some(render_chunk(previous, delta))
+}
+
+fn render_chunk(previous: &str, delta: &str) -> (String, String) {
+    if delta.is_empty() {
+        return (String::new(), String::new());
+    }
+    let source = format!("{previous}{delta}");
+    let mut cursor = previous.len();
+    let mut out = String::new();
+    for (event, range) in Parser::new(&source).into_offset_iter() {
+        let style = match event {
+            Event::Start(Tag::Heading { .. }) => ACCENT,
+            Event::Start(Tag::CodeBlock(_)) | Event::Code(_) => CODE,
+            Event::Start(Tag::Strong) => "\x1b[1m",
+            Event::Start(Tag::Emphasis) => "\x1b[3m",
+            _ => continue,
+        };
+        // Nested spans already covered by a parent must not be emitted twice.
+        if range.end <= cursor {
+            continue;
+        }
+        let start = range.start.max(cursor);
+        out.push_str(&terminal_text(&source[cursor..start]));
+        out.push_str(style);
+        out.push_str(&terminal_text(&source[start..range.end]));
+        out.push_str(RESET);
+        cursor = range.end;
+    }
+    out.push_str(&terminal_text(&source[cursor..]));
+    // Bound parser context without ever truncating the displayed answer.
+    let context = if source.len() <= 4096 {
+        source.as_str()
+    } else {
+        source[source.ceil_char_boundary(source.len() - 4096)..]
+            .split_once('\n')
+            .map_or("", |(_, tail)| tail)
+    };
+    (context.to_owned(), out)
 }
 
 #[derive(Default)]
@@ -306,6 +355,36 @@ fn render(source: &str, width: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn streaming_appends_each_fragment_once_with_line_breaks_and_indentation() {
+        let mut context = String::new();
+        for delta in [
+            "## He",
+            "llo λ\n\n",
+            "A **bold",
+            " word** and \x60code\x60.\n",
+            "~~~rust\nfn f() {\n\n",
+            "    do_it();\n}\n~~~\n",
+            "last\x1b",
+            "",
+        ] {
+            let (next, display) = render_chunk(&context, delta);
+            assert_eq!(visible(&display), terminal_text(delta));
+            context = next;
+        }
+        assert!(context.is_empty());
+    }
+
+    #[test]
+    fn streaming_never_clips_long_or_wide_lines() {
+        let line = "界".repeat(2000);
+        let (context, display) = render_chunk("prefix", &line);
+        assert_eq!(visible(&display), line);
+        assert!(context.len() <= 4096);
+        let (_, display) = render_chunk(&context, "\nnext");
+        assert_eq!(visible(&display), "\nnext");
+    }
 
     fn visible(rendered: &str) -> String {
         let mut s = rendered.to_owned();

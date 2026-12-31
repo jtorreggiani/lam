@@ -48,10 +48,10 @@ pub fn split(s: TcpStream) -> io::Result<(TcpStream, TcpStream)> {
 }
 
 #[derive(Debug)]
-pub struct Reply {
+pub struct Reply<B = Vec<u8>> {
     pub status: u16,
     pub content_type: String,
-    pub body: Vec<u8>,
+    pub body: B,
 }
 impl Reply {
     pub fn text(status: u16, body: impl Into<Vec<u8>>) -> Self {
@@ -69,6 +69,42 @@ pub fn request(
     headers: &[(String, String)],
     timeout: Duration,
 ) -> io::Result<Reply> {
+    request_stream(url, post, headers, timeout)?.buffer()
+}
+
+/// The owned reader keeps its connection and request deadline until dropped.
+pub struct ResponseBody(Box<ureq::BodyReader<'static>>);
+
+impl Reply<ResponseBody> {
+    pub fn buffer(mut self) -> io::Result<Reply> {
+        let mut body = Vec::new();
+        io::Read::read_to_end(&mut self.body, &mut body)?;
+        Ok(Reply {
+            status: self.status,
+            content_type: self.content_type,
+            body,
+        })
+    }
+}
+
+impl std::fmt::Debug for ResponseBody {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("ResponseBody")
+    }
+}
+
+impl io::Read for ResponseBody {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        self.0.read(buf)
+    }
+}
+
+pub fn request_stream(
+    url: &str,
+    post: Option<(&str, &[u8])>,
+    headers: &[(String, String)],
+    timeout: Duration,
+) -> io::Result<Reply<ResponseBody>> {
     if std::time::Instant::now().checked_add(timeout).is_none() {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -103,7 +139,7 @@ pub fn request(
         }
         req = req.header(k, v);
     }
-    let mut res = if let Some((kind, data)) = post {
+    let res = if let Some((kind, data)) = post {
         if !headers
             .iter()
             .any(|(k, _)| k.eq_ignore_ascii_case("content-type"))
@@ -123,12 +159,12 @@ pub fn request(
         .and_then(|v| v.to_str().ok())
         .unwrap_or("")
         .to_owned();
-    let body = res
-        .body_mut()
-        .with_config()
-        .limit(MAX_BODY as u64)
-        .read_to_vec()
-        .map_err(io::Error::other)?;
+    let body = ResponseBody(Box::new(
+        res.into_body()
+            .into_with_config()
+            .limit(MAX_BODY as u64)
+            .reader(),
+    ));
     Ok(Reply {
         status,
         content_type,

@@ -263,7 +263,7 @@ fn grouped_edits_validate_the_original_and_prompt_once() {
 }
 
 #[test]
-fn chat_describes_git_only_when_bash_is_available() {
+fn chat_includes_project_context_and_describes_git_only_when_available() {
     let d = tempfile::tempdir().unwrap();
     let root = d.path().join("workspace");
     fs::create_dir(&root).unwrap();
@@ -278,6 +278,18 @@ fn chat_describes_git_only_when_bash_is_available() {
             false,
         );
         let (prompt, tools) = output.split_once('\n').unwrap();
+        for context in [
+            "LAM Agent",
+            "Logic Abstract Machine",
+            "LAM repository root",
+            "examples/agent/",
+            "crates/lam-core/",
+            "languages/prolog/",
+            "languages/datalog/",
+            "SPECIFICATION.md",
+        ] {
+            assert!(prompt.contains(context), "missing {context} in {prompt}");
+        }
         let enabled = mode == "code" && cfg!(feature = "agent");
         assert_eq!(tools.contains(r#""name":"bash""#), enabled);
         for command in ["git add", "git commit"] {

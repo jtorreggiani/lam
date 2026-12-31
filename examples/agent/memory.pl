@@ -2,7 +2,7 @@
 % The local journal survives compaction and never stores file bodies or output.
 :- ensure_loaded('reports.pl').
 
-new_session(Window, session(Window, prefs('', '', off, compact), memory([], []))).
+new_session(Window, session(Window, prefs('', '', output(off, on), compact), memory([], []))).
 
 remember([], Memory, Memory).
 remember([record(Call, Event)|Rest], Memory, memory(History, [receipt(Id, Fact)|Log])) :-

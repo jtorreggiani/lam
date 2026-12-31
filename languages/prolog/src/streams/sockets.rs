@@ -71,6 +71,22 @@ fn bind(m: &mut Machine, udp: bool, args: &[Term]) -> Result<()> {
     Ok(())
 }
 
+pub(crate) fn attach_http(
+    m: &mut Machine,
+    body: lam_net::ResponseBody,
+    output: &Term,
+) -> Result<()> {
+    let id = m.host.streams.borrow().next_id;
+    m.unify(output, &stream_term(id))?;
+    let mut streams = m.host.streams.borrow_mut();
+    streams.next_id += 1;
+    streams.streams.insert(
+        id,
+        Stream::new(Device::Http(BufReader::new(body)), Mode::Read),
+    );
+    Ok(())
+}
+
 fn attach(m: &mut Machine, s: TcpStream, args: &[Term]) -> Result<()> {
     let (reader, writer) = lam_net::split(s).map_err(net_error)?;
     let id = m.host.streams.borrow().next_id;

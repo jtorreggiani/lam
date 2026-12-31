@@ -7,6 +7,8 @@ pub(crate) fn supported(name: &str, arity: usize) -> bool {
         "format" => matches!(arity, 2 | 3),
         #[cfg(feature = "readline")]
         "terminal_readline" => arity == 2,
+        #[cfg(feature = "readline")]
+        "terminal_input_pending" => arity == 0,
         "read_line_to_codes" | "read_line_to_string" => arity == 2,
         "read_file_to_codes" => arity == 3,
         _ => false,
@@ -18,6 +20,20 @@ pub(crate) fn execute(m: &mut Machine, name: &str, args: &[Term]) -> Result<()> 
         "format" => crate::format::execute(m, args),
         #[cfg(feature = "readline")]
         "terminal_readline" => terminal_readline(m, args),
+        #[cfg(feature = "readline")]
+        "terminal_input_pending" => {
+            // Never consume typeahead or treat piped scripts as interrupts.
+            #[cfg(unix)]
+            {
+                use std::io::{self, IsTerminal};
+                if io::stdin().is_terminal()
+                    && rustix::io::ioctl_fionread(io::stdin()).unwrap_or(0) > 0
+                {
+                    return Ok(());
+                }
+            }
+            Err(crate::machine::error_handling::MachineError::UnificationFailed(String::new()))
+        }
         "read_file_to_codes" => file_codes(m, args),
         _ => {
             let stream = m.stream_argument(&args[0]);

@@ -130,6 +130,19 @@ fn scripted_chat(
     input: &[u8],
     mut respond: impl FnMut(usize, &str) -> Option<(u16, String)>,
 ) -> (usize, String) {
+    chat_server(dir, input, |n, req, _, _| respond(n, req))
+}
+
+fn chat_server(
+    dir: &std::path::Path,
+    input: &[u8],
+    mut respond: impl FnMut(
+        usize,
+        &str,
+        &mut std::net::TcpStream,
+        &mpsc::Receiver<Vec<u8>>,
+    ) -> Option<(u16, String)>,
+) -> (usize, String) {
     use std::io::{Read, Write};
     use std::net::TcpListener;
     let server = TcpListener::bind(("127.0.0.1", 0)).unwrap();
@@ -152,10 +165,19 @@ fn scripted_chat(
     );
     // A long reply can fill the pipe before the next request reaches the server.
     let mut stdout = chat.0.stdout.take().unwrap();
+    let (send, output_chunks) = mpsc::channel();
     let reader_thread = std::thread::spawn(move || {
-        let mut output = String::new();
-        stdout.read_to_string(&mut output).unwrap();
-        output
+        let mut output = Vec::new();
+        let mut buf = [0; 4096];
+        loop {
+            let n = stdout.read(&mut buf).unwrap();
+            if n == 0 {
+                break;
+            }
+            output.extend_from_slice(&buf[..n]);
+            let _ = send.send(buf[..n].to_vec());
+        }
+        String::from_utf8(output).unwrap()
     });
     chat.0.stdin.take().unwrap().write_all(input).unwrap();
 
@@ -212,11 +234,16 @@ fn scripted_chat(
         assert!(!request.contains(r#""name":"answer""#));
         assert!(!request.contains(r#""name":"finish""#));
         requests += 1;
-        let Some((status, reply)) = respond(requests, &request) else {
+        let Some((status, reply)) = respond(requests, &request, &mut stream, &output_chunks) else {
             silent = Some(stream);
             continue;
         };
-        write!(stream,"HTTP/1.1 {status} Response\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}",reply.len()).unwrap();
+        let mime = if reply.starts_with("data:") {
+            "text/event-stream"
+        } else {
+            "application/json"
+        };
+        write!(stream,"HTTP/1.1 {status} Response\r\nContent-Type: {mime}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}",reply.len()).unwrap();
     }
     drop(silent);
     let output = reader_thread.join().unwrap();
@@ -627,7 +654,10 @@ fn thinking_is_display_only_and_precedes_tools_and_answers() {
         dir.path(),
         b"/thinking on\ninspect\n/thinking off\nnext\n/quit\n",
         |n, request| {
-            assert!(!request.contains("reasoning"));
+            assert!(!request.contains(r#""reasoning_content":"#));
+            assert!(!request.contains(r#""reasoning":"#));
+            assert!(!request.contains("inspection reasoning"));
+            assert!(!request.contains("answer reasoning"));
             let response = match n {
                 1 => tool_response(n, "tool_calls", "ls", r#"{"path":"."}"#).replace(
                     r#""tool_calls":["#,
@@ -673,4 +703,206 @@ fn report_mode_is_local_and_quiet_for_plain_answers() {
     assert!(output.contains("LAM> ls ."), "{output}");
     assert!(output.contains("LAM> 1 tool · 1 inspection"), "{output}");
     assert!(output.contains("call2 inspected") && output.contains("call4 inspected"));
+}
+
+#[test]
+fn stream_flushes_thinking_and_answer_before_done_and_keeps_only_answer() {
+    use std::io::Write;
+    let dir = tempfile::tempdir().unwrap();
+    let (count, output) = chat_server(
+        dir.path(),
+        b"/thinking on\nhello\n/stream off\nagain\n/quit\n",
+        |n, request, socket, output| {
+            if n == 2 {
+                assert!(request.contains(r#""stream":false"#));
+                assert!(!request.contains("include_usage"));
+                assert!(request.contains("hello λ!"));
+                assert!(!request.contains("consider"));
+                return Some((200, answer("buffered")));
+            }
+            assert_eq!(n, 1);
+            assert!(request.contains(r#""stream":true"#));
+            assert!(request.contains(r#""include_usage":true"#));
+            write!(socket, "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream; charset=UTF-8\r\nConnection: close\r\n\r\n: ping\r\n\r\n").unwrap();
+            let mut seen = Vec::new();
+            let mut wait_for = |needle: &str| {
+                while !String::from_utf8_lossy(&seen).contains(needle) {
+                    seen.extend(
+                        output
+                            .recv_timeout(Duration::from_secs(2))
+                            .expect("output should be flushed before the next event"),
+                    );
+                }
+            };
+            socket
+                .write_all(
+                    br#"data: {"choices":[{"delta":{"reasoning_content":"consider\u001b"}}]}
+
+"#,
+                )
+                .unwrap();
+            wait_for("Qwen thinking> consider");
+            let event =
+                "data:{\"choices\":[\r\ndata: {\"delta\":{\"content\":\"hello λ\"}}]}\r\n\r\n";
+            let split = event.find('λ').unwrap() + 1;
+            socket.write_all(&event.as_bytes()[..split]).unwrap();
+            socket.write_all(&event.as_bytes()[split..]).unwrap();
+            wait_for("Qwen> hello λ");
+            socket
+                .write_all(
+                    br#"data: {"choices":[{"delta":{"content":"!"},"finish_reason":"stop"}]}
+
+data: {"choices":[],"usage":{"prompt_tokens":98}}
+
+data: [DONE]
+
+"#,
+                )
+                .unwrap();
+            None
+        },
+    );
+    assert_eq!(count, 2, "{output}");
+    assert_eq!(output.matches("Qwen> hello λ!").count(), 1, "{output}");
+    assert!(!output.contains('\x1b'));
+    assert!(output.contains("Qwen> buffered"));
+}
+
+#[test]
+fn streamed_calls_are_assembled_by_index_before_dispatch_and_usage_drives_compaction() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("note"), "evidence").unwrap();
+    let (count, output) = scripted_chat(dir.path(), b"start\n/quit\n", |n, req| {
+        let response = match n {
+            1 => tool_response(n, "tool_calls", "ls", r#"{"path":"."}"#),
+            2 => r#"data: {"choices":[{"delta":{"tool_calls":[{"index":1,"id":"second","function":{"name":"ls","arguments":"{"}},{"index":0,"id":"first","function":{"name":"re","arguments":"{\"pa"}}]}}]}
+
+data: {"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"name":"ad","arguments":"th\":\"note\"}"}},{"index":1,"function":{"arguments":"}"}}]},"finish_reason":"tool_calls"}]}
+
+data: {"choices":[],"usage":{"prompt_tokens":13000}}
+
+data: [DONE]
+
+"#.into(),
+            3 => {
+                assert!(req.contains(r#""stream":false"#));
+                assert!(!req.contains(r#""tools":"#));
+                answer("prior observations")
+            }
+            4 => {
+                assert!(req.contains("prior observations"));
+                assert!(req.contains("evidence"));
+                assert!(req.find(r#""tool_call_id":"first""#).unwrap() < req.find(r#""tool_call_id":"second""#).unwrap());
+                answer("complete")
+            }
+            _ => panic!("unexpected request {n}"),
+        };
+        Some((200, response))
+    });
+    assert_eq!(count, 4, "{output}");
+    assert!(output.contains("LAM> 3 tools · 3 inspections"), "{output}");
+}
+
+#[test]
+fn truncated_or_malformed_streams_never_dispatch_partial_calls() {
+    let dir = tempfile::tempdir().unwrap();
+    let (count, output) = scripted_chat(
+        dir.path(),
+        b"one\ntwo\nthree\nfour\nfive\n/quit\n",
+        |n, req| {
+            assert!(!req.contains("partial"));
+            let call = r#"data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"partial","function":{"name":"write","arguments":"{\"path\":\"bad\",\"content\":\"x\"}"}}]}}]}
+
+"#;
+            let tail = match n {
+                1 => "",
+                2 => "data: [DONE]\n\n",
+                3 => "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"length\"}]}\n\ndata: [DONE]\n\n",
+                4 => "data: broken\n\n",
+                5 => r#"data: {"choices":[{"delta":{"tool_calls":[{"index":1,"id":"second","function":{"name":"ls","arguments":"{"}}]},"finish_reason":"tool_calls"}]}
+
+data: [DONE]
+
+"#,
+                _ => panic!("unexpected request {n}"),
+            };
+            Some((200, format!("{call}{tail}")))
+        },
+    );
+    assert_eq!(count, 5, "{output}");
+    assert!(!output.contains("Type yes"), "{output}");
+    assert!(output.contains("response limit"), "{output}");
+    assert!(!dir.path().join("bad").exists());
+}
+
+#[test]
+fn http_streams_are_read_only_utf8_cursors_in_source_and_serialized_programs() {
+    use std::io::Write;
+    let server = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let address = server.local_addr().unwrap();
+    let handle = std::thread::spawn(move || {
+        for _ in 0..2 {
+            let (mut socket, _) = server.accept().unwrap();
+            let mut request = BufReader::new(&socket);
+            let mut line = String::new();
+            while request.read_line(&mut line).unwrap() != 0 && !line.ends_with("\r\n\r\n") {}
+            write!(socket, "HTTP/1.1 200 OK\r\nContent-Type: Text/Plain; charset=utf-8\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n").unwrap();
+            // Divide a scalar and a CRLF pair across HTTP chunks.
+            socket
+                .write_all(b"1\r\n\xce\r\n2\r\n\xbb\r\r\n2\r\n\nz\r\n0\r\n\r\n")
+                .unwrap();
+            socket.flush().unwrap();
+        }
+    });
+    check(
+        &format!(
+            r#"
+        main :- setup_call_cleanup(
+            http_get('http://{address}/', S, [as(stream), media_type('text/plain'), status_code(200)]),
+            (stream_property(S,mode(read)),peek_code(S,955),read_line_to_string(S,A),writeln(A),
+             get_code(S,122),at_end_of_stream(S)),
+            close(S)).
+    "#
+        ),
+        "λ\n",
+        true,
+    );
+    handle.join().unwrap();
+}
+
+#[test]
+fn interrupted_text_is_discarded_and_completed_effects_are_remembered() {
+    let dir = tempfile::tempdir().unwrap();
+    let (count, output) = scripted_chat(
+        dir.path(),
+        b"/stream off\n/stream on\nsave\nyes\nfollow up\n/quit\n",
+        |n, request| {
+            assert!(request.contains(r#""stream":true"#));
+            let response = match n {
+                1 => tool_response(n, "tool_calls", "write", r#"{"path":"note","content":"once"}"#),
+                2 => "data: {\"choices\":[{\"delta\":{\"reasoning\":\"hidden\",\"content\":\"unfinished\"}}]}\n\n".into(),
+                3 => {
+                    assert!(!request.contains("unfinished"));
+                    assert!(!request.contains("hidden"));
+                    assert!(request.contains(r#""tool_call_id":"call1","content":"Saved note""#));
+                    answer("recovered")
+                }
+                _ => panic!("unexpected request {n}"),
+            };
+            Some((200, response))
+        },
+    );
+    assert_eq!(count, 3, "{output}");
+    assert!(output.contains("Qwen> unfinished"), "{output}");
+    assert!(!output.contains("hidden"));
+    assert!(
+        output.contains("Stream ended before completion."),
+        "{output}"
+    );
+    assert!(output.contains("Qwen> recovered"), "{output}");
+    assert_eq!(output.matches("Type yes").count(), 1);
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join("note")).unwrap(),
+        "once"
+    );
 }

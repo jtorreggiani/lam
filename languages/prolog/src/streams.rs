@@ -61,6 +61,8 @@ enum Device {
     File(BufReader<File>),
     #[cfg(feature = "network")]
     Tcp(BufReader<std::net::TcpStream>),
+    #[cfg(feature = "network")]
+    Http(BufReader<lam_net::ResponseBody>),
     Input,
     Output,
     Error,
@@ -165,6 +167,8 @@ impl Stream {
                 Device::File(file) => file.read(&mut byte),
                 #[cfg(feature = "network")]
                 Device::Tcp(socket) => socket.read(&mut byte),
+                #[cfg(feature = "network")]
+                Device::Http(body) => body.read(&mut byte),
                 Device::Input => io::stdin().read(&mut byte),
                 _ => unreachable!("direction validated"),
             };
@@ -257,6 +261,8 @@ impl Stream {
             Device::Tcp(socket) => socket.get_mut().flush(),
             Device::Output => io::stdout().flush(),
             Device::Error => io::stderr().flush(),
+            #[cfg(feature = "network")]
+            Device::Http(_) => Ok(()),
             Device::Input => Ok(()),
         }
         .map_err(system_error)
@@ -562,7 +568,11 @@ impl StreamsExt for Machine {
             #[cfg(feature = "network")]
             if let Device::Tcp(socket) = &io.streams[&id].device {
                 use std::net::Shutdown;
-                let half = if io.streams[&id].mode == Mode::Read { Shutdown::Read } else { Shutdown::Write };
+                let half = if io.streams[&id].mode == Mode::Read {
+                    Shutdown::Read
+                } else {
+                    Shutdown::Write
+                };
                 let _ = socket.get_ref().shutdown(half);
             }
             io.streams.remove(&id);

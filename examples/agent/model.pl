@@ -1,6 +1,7 @@
 % Local llama.cpp settings, HTTP requests and response decoding.
 
 :- ensure_loaded('protocol.pl').
+:- ensure_loaded('streaming.pl').
 
 model('Qwen4-35B-A3B-Q4_K_M').
 endpoint('http://127.0.0.1:9931/v1/chat/completions').
@@ -17,19 +18,27 @@ server_window(Window) :-
     field(default_generation_settings, Fields, json(Settings)),
     field(n_ctx, Settings, Window), integer(Window), Window > 0.
 
-infer(System, Tools, Thinking, Pins, History, Response) :-
+infer(System, Tools, Output, Pins, History, Response) :-
     chronological(History, [], Messages),
     request_limits(Seconds, _),
     format('[waiting for Qwen, ~ds timeout]~n', [Seconds]), flush_output,
     join(Pins, Messages, Prompt),
-    post_chat([System|Prompt], [tools=Tools, tool_choice=auto], Thinking, Response).
+    post_chat([System|Prompt], [tools=Tools, tool_choice=auto], Output, Response).
 
-post_chat(Messages, Options, Thinking, Response) :-
+post_chat(Messages, Options, output(Thinking, Stream), Response) :-
     ( Thinking == on -> Enabled = @(true) ; Enabled = @(false) ),
     model(Model), endpoint(URL), request_limits(Seconds, Tokens),
+    ( Stream == on ->
+        Extra = [stream= @(true), stream_options=json([include_usage= @(true)])|Options]
+    ; Extra = [stream= @(false)|Options] ),
     Body = json([model=Model, messages=Messages, temperature=0.2, max_tokens=Tokens,
-                 stream= @(false), chat_template_kwargs=json([enable_thinking=Enabled])|Options]),
-    http_post(URL, Body, Raw, [timeout(Seconds), status_code(Status)]),
+                 chat_template_kwargs=json([enable_thinking=Enabled])|Extra]),
+    ( Stream == on ->
+        setup_call_cleanup(
+            http_post(URL, Body, Input, [timeout(Seconds), status_code(Status), media_type(Type), as(stream)]),
+            once(read_completion(Input, Status, Type, Thinking, Raw)),
+            close(Input))
+    ; http_post(URL, Body, Raw, [timeout(Seconds), status_code(Status)]) ),
     ( Status =:= 200 -> Response = Raw
     ; context_error(Raw, Limit) -> Response = overflow(Limit)
     ; throw(http_error(Status)) ).
@@ -39,11 +48,14 @@ context_error(json(Fields), Limit) :-
     ( field(type, Error, exceed_context_size_error) ; field(code, Error, context_length_exceeded) ),
     option(n_ctx, Error, 0, N), ( integer(N) -> Limit = N ; Limit = 0 ).
 
+message(streamed(Fields,_), [displayed|Fields]) :- !.
 message(json(Fields), Message) :-
     field(choices, Fields, [json(Choice)|_]),
     ( field(finish_reason, Choice, length) -> throw(response_token_limit) ; true ),
     field(message, Choice, json(Message)).
 
+prompt_usage(streamed(_,Usage), Estimate, Tokens) :- !,
+    prompt_usage(json([usage=Usage]), Estimate, Tokens).
 prompt_usage(json(Fields), Estimate, Tokens) :-
     ( field(usage, Fields, json(Usage)), field(prompt_tokens, Usage, N), integer(N), N > 0 ->
         Tokens = N

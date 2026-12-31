@@ -42,6 +42,8 @@ report_action(ran(Command, Status), Line) :-
 report_action(declined, 'Action declined. Stopped this turn.').
 report_action(failed(Reason), Line) :- report_action(failed(_, Reason), Line).
 report_action(failed(_, Reason), Line) :- format(atom(Line), 'Tool failed. ~a', [Reason]).
+report_action(request_error(stream_cancelled), 'Stream cancelled. Discarded the unfinished response.') :- !.
+report_action(request_error(incomplete_stream), 'Stream ended before completion. Discarded the unfinished response.') :- !.
 report_action(request_error(context_window_exceeded), 'The request and tool results could not fit in the model context. Try a smaller message or narrower read.') :- !.
 report_action(request_error(response_token_limit), 'Qwen reached the response limit. Discarded the incomplete reply without executing any partial calls.') :- !.
 report_action(request_error(Reason), Line) :- format(atom(Line), 'Qwen request stopped. ~a', [Reason]).

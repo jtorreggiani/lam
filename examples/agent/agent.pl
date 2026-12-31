@@ -8,9 +8,10 @@
 turn(Mode, Line, session(Window, Prefs, Memory), Reply, session(Size, Prefs, Next)) :-
     User = json([role=user, content=string(Line)]),
     start_context(Mode, Window, Prefs, User, Memory, Context),
-    complete(Mode, Context, batch([], []), [], result(Text, Events, Size, Candidate)),
+    complete(Mode, Context, batch([], []), [], result(Answer, Events, Size, Candidate)),
+    ( Answer = displayed(Text) -> Visible = '' ; Text = Answer, Visible = Text ),
     Prefs = prefs(_, _, _, Style),
-    finish_turn(Style, Events, Text, Reply),
+    finish_turn(Style, Events, Visible, Reply),
     Candidate = memory(History, Log),
     Memory = memory(_, Previous),
     ( Text \== '' -> Next = memory([json([role=assistant, content=string(Text)])|History], Log)
@@ -33,9 +34,10 @@ handle_response(Fields, Mode, Context, Events, Reply) :-
     ( valid_batch(Calls) -> dispatch_batch(Mode, Context, Calls, Events, Reply)
     ; Context = ctx(Size,_,_,_,Memory),
       end_turn([invalid_batch|Events], Memory, Size, Reply) ).
-handle_response(Fields, _, ctx(Size,_,_,_,Memory), Events, result(Text, Events, Size, Memory)) :-
+handle_response(Fields, _, ctx(Size,_,_,_,Memory), Events, result(Answer, Events, Size, Memory)) :-
     option(tool_calls, Fields, [], Calls), ( Calls == [] ; Calls == @(null) ),
-    text_field(content, Fields, Text), Text \== '', !.
+    text_field(content, Fields, Text), Text \== '', !,
+    ( Fields = [displayed|_] -> Answer = displayed(Text) ; Answer = Text ).
 handle_response(_, _, ctx(Size,_,_,_,Memory), Events, Reply) :-
     end_turn([invalid_response|Events], Memory, Size, Reply).
 

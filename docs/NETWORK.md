@@ -54,6 +54,28 @@ cd /path/to/your/project
 "$LAM_ROOT/target/debug/lamc" "$LAM_ROOT/examples/agent/main.pl" --execute
 ```
 
+### Streaming
+
+The CLI requests Server-Sent Events (SSE) by default. Use `/stream off`
+for buffered replies and `/stream on` to resume streaming. The setting
+is independent of `/thinking on` and appears in `/context`. A server that
+returns ordinary JSON instead of SSE still works on the same request.
+If the endpoint rejects streaming options, switch to `/stream off`.
+Internal summaries always use buffered requests.
+
+In an interactive Unix terminal, press **Enter** to cancel at the next
+event boundary. The agent checks for pending terminal input between
+events. Piped scripts continue normally. A silent server can still leave
+you waiting until the request timeout. Cancellation closes the response
+stream and returns to the prompt. It does not undo previously completed
+tools.
+
+The agent assembles tool calls by index and checks the whole batch after
+the model finishes and sends `[DONE]`. Partial text can appear on screen
+before a disconnect or a token limit. The agent discards incomplete
+answers and tool calls, and keeps receipts for tools that already ran.
+When provided, the last usage event supplies the prompt token count.
+
 ### Multiline input
 
 Paste directly at `You>`. In a terminal with bracketed paste, the whole
@@ -114,7 +136,7 @@ mode, and `/quit` or Ctrl-D to exit.
 - `/thinking on` asks llama.cpp to enable model thinking. Support depends on
   the model template. When the server returns `reasoning_content` or
   `reasoning` as text, the chat prints it under `Qwen thinking>` before
-  tool calls or the answer. Each response arrives in full. The chat keeps
+  tool calls or the answer. The chat keeps
   these fields out of history. The same reply budget and timeout apply. Use
   `/thinking off` for the default. Summaries always disable thinking.
 - `/context` shows preferences, window size and estimated history tokens.
@@ -126,7 +148,11 @@ mode, and `/quit` or Ctrl-D to exit.
 
 ### Markdown replies
 
-In an interactive terminal, the chat formats Qwen’s headings, emphasis,
+Streaming appends each fragment once, preserving line breaks, indentation
+and Markdown punctuation. The terminal wraps long lines naturally. The
+agent highlights headings, emphasis and code as it recognizes them.
+Use `/stream off` for full-document Markdown rendering. In this mode,
+the chat formats Qwen’s headings, emphasis,
 lists, quotes, links, tables and code blocks. Wide tables switch to
 stacked fields on narrow screens. Link destinations remain visible.
 The renderer never opens links or loads images. The conversation retains
@@ -147,6 +173,7 @@ names across files. The launch directory remains the workspace.
 | --- | --- |
 | [agent.pl](../examples/agent/agent.pl) | Run a turn, dispatch tool batches and detect repeated results. |
 | [model.pl](../examples/agent/model.pl) | Configure llama.cpp, discover the context window and exchange HTTP messages. |
+| [streaming.pl](../examples/agent/streaming.pl) | Read SSE events, assemble tool arguments and collect the completed answer. |
 | [context.pl](../examples/agent/context.pl) | Build prompts, compact history and retry after context overflow. |
 | [memory.pl](../examples/agent/memory.pl) | Record tool receipts and select prior evidence for a focused path. |
 | [capabilities.pl](../examples/agent/capabilities.pl) | Define the system prompt and tool schemas for each mode. |
@@ -292,7 +319,9 @@ such as `open/4` retain their usual access.
 | `atom_replace_once(Text, Old, New, Result)` | Replace one unique, nonempty substring. |
 | `atom_replace_many(Text, Edits, Result)` | Apply a list of `replace(Old, New)` terms against the original text. |
 | `terminal_text(Text, Safe)` | Escape terminal control and directional formatting characters while keeping newlines and tabs. |
+| `terminal_input_pending` | Succeeds if a Unix terminal has unread input. Leaves that input in place and fails on pipes. Requires `readline`. |
 | `terminal_readline(Prompt, Result)` | Prompt for an editable line with bracketed paste on interactive Unix terminals. Returns `line(Text)`, `interrupted` or `end_of_file`. Uses ordinary line input for pipes. Requires the frontend `readline` feature, included with networking. |
+| `terminal_markdown_chunk(Pending, Delta, Rest, Display)` | Return styled output for the new fragment and bounded formatting context for the next call. Start with an empty atom. An empty delta clears the context. Has the same display requirements as `terminal_markdown/2`. |
 | `terminal_markdown(Text, Rendered)` | Render Markdown with ANSI styles for interactive stdout. Fails for redirected output, a nonempty `NO_COLOR` or `TERM=dumb`. Requires the frontend `markdown` feature, included with networking. |
 | `shell_enabled/0` | Succeed when the executable supports Bash. |
 | `shell_capture(Command, Seconds, Status, Output)` | Run Bash with no confirmation at the predicate level. Status is an exit code, `signal(Number)` or `timeout`. Requires the frontend shell feature, included with `agent`. |
@@ -332,7 +361,18 @@ publish(URL, Reply) :-
 
 Both predicates accept HTTP and HTTPS URLs. The client uses ureq with
 rustls and WebPKI roots. Redirects are returned to the caller. Environment
-proxy settings are disabled. Responses are buffered up to 1 MiB.
+proxy settings are disabled. Both buffered and streaming reads have a
+1 MiB body limit. With `as(stream)`, the caller owns a read-only UTF-8
+stream and can start reading as soon as the headers arrive. Use
+`setup_call_cleanup/3` to release it, including on exceptions or early exit.
+
+```prolog
+first_line(URL, Line) :-
+    setup_call_cleanup(
+        http_get(URL, Input, [as(stream), timeout(10)]),
+        read_line_to_string(Input, Line),
+        close(Input)).
+```
 
 | Option | Behavior |
 | --- | --- |
@@ -340,6 +380,8 @@ proxy settings are disabled. Responses are buffered up to 1 MiB.
 | `as(json)` | Require a JSON value. |
 | `as(atom)` | Return UTF-8 text. |
 | `as(codes)` | Return raw response bytes. |
+| `as(stream)` | Return a non-seekable text input stream. The timeout covers the request and body reads. |
+| `media_type(Type)` | Unify with the lowercase response media type without parameters, or the empty atom when absent. |
 | `timeout(Seconds)` | Positive integer. Defaults to 10 seconds. |
 | `status_code(Code)` | Unify with the HTTP status. Without this option a non-2xx response raises `error(http_status(Code), _)`. |
 | `request_header(Name=Value)` | Add an atom-valued header. The transport reserves framing and connection headers. |

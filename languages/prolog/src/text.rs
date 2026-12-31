@@ -14,6 +14,8 @@ pub(crate) fn supported(name: &str, arity: usize) -> bool {
         | "char_code" | "terminal_text" => arity == 2,
         #[cfg(feature = "markdown")]
         "terminal_markdown" => arity == 2,
+        #[cfg(feature = "markdown")]
+        "terminal_markdown_chunk" => arity == 4,
         "atom_concat" | "atom_replace_many" => arity == 3,
         "sub_atom" => arity == 5,
         "atom_replace_once" => arity == 4,
@@ -264,6 +266,15 @@ impl TextExt for Machine {
             "terminal_text" => {
                 let output = terminal_text(atom(&values[0])?);
                 self.unify(&args[1], &Term::str(output))
+            }
+            #[cfg(feature = "markdown")]
+            "terminal_markdown_chunk" => {
+                let Some((rest, display)) = markdown::chunk(atom(&values[0])?, atom(&values[1])?)
+                else {
+                    return Err(MachineError::UnificationFailed(String::new()));
+                };
+                self.unify(&args[2], &Term::str(rest))?;
+                self.unify(&args[3], &Term::str(display))
             }
             #[cfg(feature = "markdown")]
             "terminal_markdown" => {

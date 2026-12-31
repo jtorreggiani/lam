@@ -26,6 +26,8 @@ show_help(Mode) :-
     writeln('/code      Enable approved changes'),
     writeln('/goal TEXT Pin a goal for future requests. Use /goal alone to remove it.'),
     writeln('/focus PATH Include prior file evidence. Use /focus alone to remove it.'),
+    writeln('Press Enter while streaming to cancel at the next event.'),
+    writeln('/stream on or /stream off  Stream text as it arrives (default on)'),
     writeln('/thinking on or /thinking off  Enable and show model thinking (default off)'),
     writeln('/context   Show the goal, thinking mode and history estimate'),
     writeln('/verbose   Toggle full tool reports or set /verbose on or /verbose off'),
@@ -76,3 +78,27 @@ approve(Prompt, Required) :-
     ; atom_codes(Word, Required), Answer == line(Word) ).
 
 declined('User declined. Do not retry this action.') :- writeln('[declined]').
+
+% Append every fragment once. Only interactive terminals add Markdown styles.
+stream_thought(Previous, Text) :-
+    ( Previous == thinking -> true ; finish_display(Previous), write('Qwen thinking> ') ),
+    plain_delta(Text).
+
+stream_answer(markdown(Pending), Text, markdown(Rest)) :- !,
+    markdown_delta(Pending, Text, Rest).
+stream_answer(plain, Text, plain) :- !, plain_delta(Text).
+stream_answer(Previous, Text, Phase) :-
+    finish_display(Previous),
+    ( terminal_markdown_chunk('', Text, Rest, Display) ->
+        Phase = markdown(Rest), format('Qwen>~n~a', [Display]), flush_output
+    ; Phase = plain, write('Qwen> '), plain_delta(Text) ).
+
+plain_delta(Text) :-
+    terminal_text(Text, Safe), format('~a', [Safe]), flush_output.
+
+markdown_delta(Pending, Text, Rest) :-
+    terminal_markdown_chunk(Pending, Text, Rest, Display),
+    format('~a', [Display]), flush_output.
+
+finish_display(none) :- !.
+finish_display(_) :- nl.

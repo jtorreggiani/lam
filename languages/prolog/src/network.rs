@@ -54,13 +54,15 @@ fn option(m: &Machine, t: &Term) -> Result<(String, Term)> {
         t => Err(domain_error("http_option", t)),
     }
 }
-fn json_type(ct: &str) -> bool {
-    let mime = ct
-        .split(';')
+fn media_type(ct: &str) -> String {
+    ct.split(';')
         .next()
         .unwrap_or("")
         .trim()
-        .to_ascii_lowercase();
+        .to_ascii_lowercase()
+}
+fn json_type(ct: &str) -> bool {
+    let mime = media_type(ct);
     mime == "application/json" || mime.ends_with("+json")
 }
 fn body(m: &Machine, t: &Term) -> Result<(&'static str, String)> {
@@ -83,16 +85,18 @@ fn client(m: &mut Machine, args: &[Term]) -> Result<()> {
     }
     let mut timeout = lam_net::TIMEOUT;
     let mut status = None;
+    let mut mime = None;
     let mut mode = "auto".to_string();
     let mut headers = Vec::new();
     for opt in m.prolog_list(args.last().unwrap())? {
         let (key, value) = option(m, &opt)?;
         match key.as_str() {
             "status_code" => status = Some(value),
+            "media_type" => mime = Some(value),
             "timeout" => timeout = Duration::from_secs(number(m, &value)? as u64),
             "as" => {
                 mode = atom(m, &value)?;
-                if !matches!(mode.as_str(), "auto" | "atom" | "json" | "codes") {
+                if !matches!(mode.as_str(), "auto" | "atom" | "json" | "codes" | "stream") {
                     return Err(domain_error("http_option", &opt));
                 }
             }
@@ -110,7 +114,7 @@ fn client(m: &mut Machine, args: &[Term]) -> Result<()> {
     } else {
         None
     };
-    let reply = lam_net::request(
+    let reply = lam_net::request_stream(
         &url,
         post.as_ref().map(|(k, s)| (*k, s.as_bytes())),
         &headers,
@@ -125,6 +129,13 @@ fn client(m: &mut Machine, args: &[Term]) -> Result<()> {
             vec![Term::Const(reply.status.into())],
         )));
     }
+    if let Some(target) = mime {
+        m.unify(&target, &Term::str(media_type(&reply.content_type)))?;
+    }
+    if mode == "stream" {
+        return crate::streams::sockets::attach_http(m, reply.body, &args[args.len() - 2]);
+    }
+    let reply = reply.buffer().map_err(net_error)?;
     let result = match mode.as_str() {
         "codes" => make_list(
             m,
