@@ -83,7 +83,8 @@ fn glob(pattern: &str) -> io::Result<GlobMatcher> {
         .map_err(io::Error::other)
 }
 
-struct Search {
+struct Search<'a> {
+    machine: &'a Machine,
     filter: GlobMatcher,
     grep: Option<(Regex, usize)>,
     remaining: usize,
@@ -95,12 +96,13 @@ struct Search {
     skipped: usize,
 }
 
-impl Search {
+impl Search<'_> {
     fn full(&mut self) -> bool {
         self.stopped |= self.out.len() >= OUTPUT_BYTES
             || self.visited >= MAX_ENTRIES
             || self.bytes >= 64 * 1024 * 1024
-            || Instant::now() >= self.deadline;
+            || Instant::now() >= self.deadline
+            || (self.visited % 32 == 0 && crate::streams::interrupted(self.machine));
         self.stopped
     }
 
@@ -156,7 +158,10 @@ impl Search {
                 }
                 before.push_back((n, display));
             }
-            if self.out.len() >= OUTPUT_BYTES || (i % 1024 == 0 && Instant::now() >= self.deadline)
+            if self.out.len() >= OUTPUT_BYTES
+                || (i % 1024 == 0
+                    && (Instant::now() >= self.deadline
+                        || crate::streams::interrupted(self.machine)))
             {
                 self.stopped = true;
                 break;
@@ -183,7 +188,7 @@ impl Search {
             }
         }
         rules.push(builder.build().map_err(io::Error::other)?);
-        for name in entries(&dir, MAX_ENTRIES)? {
+        for name in entries(self.machine, &dir, MAX_ENTRIES)? {
             if self.full() {
                 break;
             }
@@ -267,7 +272,7 @@ pub(super) fn execute(
         Term::Str(s) if s.as_ref() == "ls" => {
             return Ok((|| {
                 let (dir, _) = resolve(path, true)?;
-                let names = entries(&dir, MAX_ENTRIES)?;
+                let names = entries(m, &dir, MAX_ENTRIES)?;
                 let mut out = String::new();
                 for (i, name) in names.iter().enumerate() {
                     if i == limit || out.len() + name.len() > OUTPUT_BYTES {
@@ -304,6 +309,7 @@ pub(super) fn execute(
     };
     Ok(glob(pattern).and_then(|filter| {
         Search {
+            machine: m,
             filter,
             grep,
             remaining: limit,

@@ -17,7 +17,9 @@ fn article_for(word: &str) -> &'static str {
 
 /// Mid-sentence form of a name ("the Moon", "Copper").
 fn mid_form(lexicon: &Lexicon, constant: &str) -> String {
-    let entry = lexicon.name(constant).expect("verbalized names are declared");
+    let entry = lexicon
+        .name(constant)
+        .expect("verbalized names are declared");
     if entry.article {
         format!("the {}", entry.surface)
     } else {
@@ -51,7 +53,9 @@ impl Surface for English {
     }
 
     fn subject_form(&self, lexicon: &Lexicon, constant: &str) -> String {
-        let entry = lexicon.name(constant).expect("verbalized names are declared");
+        let entry = lexicon
+            .name(constant)
+            .expect("verbalized names are declared");
         if entry.article {
             format!("The {}", entry.surface)
         } else {
@@ -59,11 +63,21 @@ impl Surface for English {
         }
     }
 
-    fn which_suffix(&self, lexicon: &Lexicon, atom: &Atom) -> String {
-        let Pred::Relation(verb) = &atom.pred else {
-            panic!("which-questions range over relations");
-        };
-        let object = mid_form(lexicon, constant(&atom.args[1]));
-        format!(" {verb} {object}.")
+    fn object_form(&self, lexicon: &Lexicon, constant: &str) -> String {
+        mid_form(lexicon, constant)
+    }
+
+    fn which_frame(&self, lexicon: &Lexicon, atom: &Atom) -> (String, String) {
+        match &atom.pred {
+            Pred::Kind(kind) => (String::new(), format!(" is {} {kind}.", article_for(kind))),
+            Pred::Relation(verb) if matches!(atom.args[0], Arg::Var(_)) => {
+                let object = mid_form(lexicon, constant(&atom.args[1]));
+                (String::new(), format!(" {verb} {object}."))
+            }
+            Pred::Relation(verb) => {
+                let subject = self.subject_form(lexicon, constant(&atom.args[0]));
+                (format!("{subject} {verb} "), ".".to_string())
+            }
+        }
     }
 }

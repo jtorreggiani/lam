@@ -25,14 +25,22 @@ read_block(Previous, Input) :-
     ; Input = Answer ).
 
 show_help(Mode) :-
+    writeln('/ask       Run a separate read-only task with /ask plan QUESTION or /ask review QUESTION'),
+    writeln('/agent     Select code, readonly, build, plan or review'),
+    writeln('/steps     Set a tool batch limit with N, default or unlimited'),
+    writeln('/usage     Show last turn usage'),
+    writeln('/instructions  Preview and opt in to AGENTS.md, or disable with off'),
     writeln('/providers List model providers and configuration'),
     writeln('/model     Search presets or switch with /model ALIAS'),
     writeln('/paste     Write multiple lines. Send with /end or discard with /cancel.'),
     writeln('/readonly  Allow file inspection only'),
     writeln('/code      Enable approved changes'),
+    writeln('/remember TEXT  Store a persistent fact or rule. TOPIC scopes loading: /remember fact TOPIC: TEXT or /remember rule [TOPIC]: TEXT'),
+    writeln('/memories  List stored memories with ids'),
+    writeln('/forget ID Delete a stored memory'),
     writeln('/goal TEXT Pin a goal for future requests. Use /goal alone to remove it.'),
     writeln('/focus PATH Include prior file evidence. Use /focus alone to remove it.'),
-    writeln('Press Enter while streaming to cancel at the next event.'),
+    writeln('Press Esc to interrupt the current turn.'),
     writeln('/stream on or /stream off  Stream text as it arrives (default on)'),
     writeln('/thinking on or /thinking off  Enable and show model thinking (default off)'),
     writeln('/tokens    Show reply limit, set /tokens N or restore /tokens auto'),
@@ -57,12 +65,12 @@ show_help(Mode) :-
     nl, show_tools(Mode).
 
 show_tools(Mode) :-
-    inspection_tools(Automatic, []),
+    tool_group(Mode, read, Automatic),
     write('Automatic tools: '), show_names(Automatic),
-    ( Mode == readonly -> writeln('Read-only mode. Use /code to enable changes.')
+    ( policy(Mode, write, deny) -> writeln('Read-only mode. Use /code to enable changes.')
     ; extension_tools(Mode, Extra),
       ( Extra == [] -> true ; write('External tools (approval required): '), show_names(Extra) ),
-      file_tools(Files, []),
+      tool_group(Mode, write, Files),
       write('Preview and approve: '), show_names(Files),
       ( shell_enabled -> writeln('Bash (including Git) requires run. Commands have your full user permissions.')
       ; writeln('Bash disabled. Build with --features agent to enable it.') )
@@ -100,8 +108,10 @@ preview(Action, Path, Old, New) :-
     quoted(Old, Minus), quoted(New, Plus),
     format('~a ~a~n- ~a~n+ ~a~n', [Action, Path, Minus, Plus]).
 
+check_interrupt :- ( terminal_interrupted -> throw(turn_cancelled) ; true ).
+
 approve(Prompt, Required) :-
-    terminal_readline(Prompt, Answer),
+    check_interrupt, terminal_readline(Prompt, Answer), check_interrupt,
     ( Answer == end_of_file -> nl, halt
     ; atom_codes(Word, Required), Answer == line(Word) ).
 

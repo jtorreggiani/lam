@@ -381,7 +381,7 @@ fn extensions_check_names_arguments_and_credentials_before_approval() {
         let output = run(
             &root,
             r#"check_extensions, extension_tools(code, []),
-               catch(unique_extensions([x,x], []), duplicate_tool(x), write(duplicate)),
+               catch(unique_extensions([x,x]), duplicate_tool(x), write(duplicate)),
                extension_request(web_search,[query=lam],lam,brave_search(lam,5)),
                \+ extension_request(web_search,[query=lam,count=11],_,_),
                \+ invoke(code,[name=web_search,arguments=json([query=lam])],_),
@@ -543,6 +543,137 @@ fn file_focus_uses_latest_relevant_receipt_and_invalidates_after_shell() {
             compiled,
         );
     }
+}
+
+#[test]
+fn memories_persist_pin_deterministically_and_require_consent() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().join("workspace");
+    fs::create_dir(&root).unwrap();
+    let out = run(
+        &root,
+        r#"
+        load_memories,
+        memory_command('/remember prefers answers in French | What language should replies use?'),
+        memory_command('/remember rule deploy: run the smoke suite first'),
+        memory_pins('time to DEPLOY now',[],P1),json_encode(P1,S1),writeln(S1),
+        memory_pins('hello',[],P2),json_encode(P2,S2),writeln(S2)
+        "#,
+        "",
+        false,
+    );
+    assert!(out.contains("Remembered [1] as fact."), "{out}");
+    assert!(out.contains("Remembered [2] as rule scoped to deploy."), "{out}");
+    let mut encoded = out.lines().filter(|l| l.starts_with("[{"));
+    let (deploy, plain) = (encoded.next().unwrap(), encoded.next().unwrap());
+    // The index is content-free: an unscoped fact shows only its hint, and
+    // the scoped rule loads in full exactly when the request mentions its
+    // topic, otherwise appearing as a body-free pointer.
+    for pins in [deploy, plain] {
+        assert!(pins.contains("[1] fact: What language should replies use?"), "{pins}");
+        assert!(!pins.contains("French"), "{pins}");
+        assert!(pins.contains("recall tool"), "{pins}");
+        assert!(pins.contains("user-approved"), "{pins}");
+    }
+    assert!(deploy.contains("[2] run the smoke suite first"), "{deploy}");
+    assert!(plain.contains("[2] rule(deploy)"), "{plain}");
+    assert!(!plain.contains("smoke suite"), "{plain}");
+    // A fresh process reloads the store; the remember tool needs typed consent
+    // and readonly mode cannot reach it at all.
+    let out = run(
+        &root,
+        r#"
+        load_memories,
+        D=json([id=d,function=json([name=remember,arguments=json([kind=fact,text=rejected])])]),
+        run_calls(code,[D],[],[json(T1)],[],_),text_field(content,T1,'User declined. Do not retry this action.'),
+        R=json([id=r,function=json([name=remember,arguments=json([kind=fact,text='works at Acme'])])]),
+        run_calls(code,[R],[],[json(T2)],[],[record(_,remembered(3))]),
+        text_field(content,T2,'Saved memory [3]. It is pinned on applicable turns.'),
+        B=json([id=b,function=json([name=remember,arguments=json([kind=rule,text=blocked])])]),
+        run_calls(readonly,[B],[],[json(T3)],[],_),text_field(content,T3,'Error: read_only_mode'),
+        memory_command('/forget 1'),
+        invoke(readonly,[name=recall,arguments=json([])],Out),writeln(Out),
+        invoke(readonly,[name=recall,arguments=json([id=2])],One),writeln(One),
+        invoke(readonly,[name=recall,arguments=json([topic='Acme'])],Acme),writeln(Acme),
+        invoke(readonly,[name=recall,arguments=json([id=9])],'No stored memories match. Use recall without arguments to list all.')
+        "#,
+        "no\nyes\n",
+        false,
+    );
+    assert!(out.contains("Forgot memory [1]."), "{out}");
+    assert!(out.contains("[3] fact: works at Acme"), "{out}");
+    assert!(out.contains("[recall] all (2 found)"), "{out}");
+    assert!(out.contains("[recall] id 2 (1 found)"), "{out}");
+    assert!(out.contains("[recall] search Acme (1 found)"), "{out}");
+    assert!(out.contains("[2] rule scoped to deploy: run the smoke suite first"), "{out}");
+    assert!(out.contains("[declined]"), "{out}");
+    // Startup loading is silent; /memories is the only listing.
+    let out = run(&root, "load_memories,memory_command('/memories')", "", false);
+    assert!(!out.contains("Loaded"), "{out}");
+    assert!(out.contains("[2] rule scoped to deploy — run the smoke suite first"), "{out}");
+    assert!(out.contains("[3] fact — works at Acme"), "{out}");
+    assert!(!out.contains("French") && !out.contains("rejected"), "{out}");
+    // Provenance stamps persist, in-place updates keep the creation stamp,
+    // a forgotten top id is never reused, and a mistyped update id stores
+    // nothing instead of a junk fact.
+    assert!(out.contains("[3] fact — works at Acme (added 2") && out.contains("session unsaved"), "{out}");
+    let out = run(
+        &root,
+        r#"
+        load_memories,
+        memory_command('/remember 3: works at Initech now'),
+        memory_command('/remember 9: typo'),
+        memory_command('/forget 3'),
+        memory_command('/remember replacement'),
+        memory_command('/memories')
+        "#,
+        "",
+        false,
+    );
+    assert!(out.contains("Updated memory [3]."), "{out}");
+    assert!(out.contains("No memory [9] to update."), "{out}");
+    assert!(out.contains("Remembered [4] as fact."), "{out}");
+    assert!(out.contains("[4] fact — replacement (added 2"), "{out}");
+    assert!(!out.contains("typo") || out.contains("No memory [9]"), "{out}");
+    let out = run(&root, "load_memories,memory_command('/memories')", "", false);
+    assert!(out.contains("[4] fact — replacement"), "{out}");
+    assert!(!out.contains("Initech"), "{out}");
+    // The model deletes through the forget tool with the same consent gate:
+    // declined leaves the entry, approval erases it permanently.
+    let out = run(
+        &root,
+        r#"
+        load_memories,
+        F=json([id=f,function=json([name=forget,arguments=json([id=4])])]),
+        run_calls(code,[F],[],[json(T1)],[],_),
+        text_field(content,T1,'User declined. Do not retry this action.'),
+        G=json([id=g,function=json([name=forget,arguments=json([id=4])])]),
+        run_calls(code,[G],[],[json(T2)],[],[record(_,forgotten(4))]),
+        text_field(content,T2,'Deleted memory [4]. Its id will not be reused.'),
+        invoke(code,[name=forget,arguments=json([id=4])],'Error: no stored memory has that id. Use recall to list ids.')
+        "#,
+        "no\nyes\n",
+        false,
+    );
+    assert!(out.contains("Forget fact [4]: replacement"), "{out}");
+    let out = run(&root, "load_memories,memory_command('/memories')", "", false);
+    assert!(!out.contains("replacement"), "{out}");
+    // remember with an id is an in-place update proposal: same id, kind and
+    // topic, new text, still behind the consent gate.
+    let out = run(
+        &root,
+        r#"
+        load_memories,
+        U=json([id=u,function=json([name=remember,arguments='{"id":2,"text":"run the full suite first"}'])]),
+        run_calls(code,[U],[],[json(T)],[],[record(_,memory_updated(2))]),
+        text_field(content,T,'Updated memory [2].'),
+        memory_command('/memories')
+        "#,
+        "yes\n",
+        false,
+    );
+    assert!(out.contains("Update rule scoped to deploy [2]: text run the smoke suite first -> run the full suite first"), "{out}");
+    assert!(out.contains("[2] rule scoped to deploy — run the full suite first"), "{out}");
 }
 
 #[test]
@@ -745,4 +876,73 @@ fn resuming_requires_consent_for_workspace_and_hosted_model_changes() {
     );
     assert_eq!(output.matches("Send saved context").count(), 2, "{output}");
     assert!(output.contains("Different workspace"), "{output}");
+}
+
+#[test]
+fn profiles_and_registered_arguments_are_checked_in_source_and_bytecode() {
+    for compiled in [false, true] {
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path().join("workspace");
+        fs::create_dir(&root).unwrap();
+        fs::write(root.join("note"), "already").unwrap();
+        let output = run(
+            &root,
+            r#"
+            findall(P,agent_profile(P,_,_,_),[code,readonly,build,plan,review]),
+            findall(P,available_tool(P,write,_,_,_),[code,build]),
+            findall(P,available_tool(P,read,_,_,_),[code,readonly,build,plan,review]),
+            \+ available_tool(unknown,_,_,_,_),
+            \+ invoke(code,[name=write,arguments=json([content=x])],_),
+            \+ invoke(code,[name=write,arguments=json([path=x,path=y,content=x])],_),
+            \+ invoke(code,[name=ls,arguments=json([unexpected=x])],_),
+            \+ invoke(code,[name=ls,arguments=json([limit=2001])],_),
+            \+ invoke(code,[name=edit,arguments=json([path=note,edits=[json([oldText=already,newText=x,bad=y])]])],_),
+            catch(invoke(plan,[name=write_file,arguments=json([path=x,content=x])],_),read_only_mode,A=blocked),A==blocked,
+            catch(invoke(review,[name=bash,arguments=json([command=bad])],_),read_only_mode,B=blocked),B==blocked,
+            E=json([id=e,function=json([name=edit,arguments=json([path=note,edits=[json([oldText=old,newText=already])]])])]),
+            run_calls(build,[E],[],_,[],[record(_,failed(_,_))]),
+            writeln(checked)"#,
+            "yes\n",
+            compiled,
+        );
+        assert!(
+            output.contains("newText already occurs once") && output.contains("checked"),
+            "{output}"
+        );
+        assert!(!output.contains("approve") && !root.join("x").exists());
+        assert_eq!(fs::read_to_string(root.join("note")).unwrap(), "already");
+    }
+}
+
+#[test]
+fn observers_see_one_redacted_event_per_completed_tool() {
+    for compiled in [false, true] {
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path().join("workspace");
+        fs::create_dir(&root).unwrap();
+        let output = run(
+            &root,
+            r#"W=json([id=w,function=json([name=write,arguments=json([path=note,content=private])])]),
+               run_calls(code,[W],[],_,[],[record(_,saved(note))]),
+               tool_event(s,ran(secret,7)),tool_event(f,failed(secret,private)),
+               turn_usage(0,0,3).
+               :- multifile agent_observer/1.
+               agent_observer(audit).
+               audit(Event) :- write(event),writeln(Event)"#,
+            "yes\n",
+            compiled,
+        );
+        assert_eq!(output.matches("[saved]").count(), 1, "{output}");
+        let normalized = output.replace(' ', "");
+        let events: Vec<_> = normalized
+            .lines()
+            .filter(|line| line.contains("eventtool_"))
+            .collect();
+        assert_eq!(events.len(), 4, "{output}");
+        assert!(events[0].contains("requested(w,write)"), "{output}");
+        assert!(events[1].contains("saved(note)"));
+        assert!(events[2].contains("ran(redacted,7)"));
+        assert!(events[3].contains("failed(redacted)"));
+        assert!(!events.join("").contains("private"));
+    }
 }

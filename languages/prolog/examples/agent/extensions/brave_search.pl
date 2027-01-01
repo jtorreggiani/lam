@@ -1,3 +1,4 @@
+% The provider controls the destination. Validate the query before preview and clip untrusted results.
 :- multifile extension/4.
 :- multifile extension_request/4.
 :- multifile extension_guidance/2.

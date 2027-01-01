@@ -11,7 +11,11 @@ pub(crate) fn supported(name: &str, arity: usize) -> bool {
         "terminal_select" => arity == 3,
         "home_directory" => arity == 1,
         #[cfg(feature = "readline")]
-        "terminal_input_pending" | "terminal_clear" => arity == 0,
+        "terminal_input_pending"
+        | "terminal_clear"
+        | "terminal_begin_turn"
+        | "terminal_end_turn"
+        | "terminal_interrupted" => arity == 0,
         "read_line_to_codes" | "read_line_to_string" => arity == 2,
         "read_file_to_codes" => arity == 3,
         _ => false,
@@ -30,6 +34,36 @@ pub(crate) fn execute(m: &mut Machine, name: &str, args: &[Term]) -> Result<()> 
                 .and_then(|p| p.into_os_string().into_string().ok())
                 .ok_or_else(|| super::MachineError::UnificationFailed(String::new()))?;
             m.unify(&args[0], &Term::str(path))
+        }
+        #[cfg(feature = "readline")]
+        "terminal_begin_turn" => {
+            #[cfg(unix)]
+            if interactive_terminal() {
+                let mut streams = m.host.streams.borrow_mut();
+                if streams.turn.is_some() {
+                    return Err(super::system_error(std::io::Error::other(
+                        "terminal turn already active",
+                    )));
+                }
+                streams.turn = Some(super::interrupt::Turn::begin().map_err(super::system_error)?);
+            }
+            Ok(())
+        }
+        #[cfg(feature = "readline")]
+        "terminal_end_turn" => {
+            #[cfg(unix)]
+            {
+                m.host.streams.borrow_mut().turn = None;
+            }
+            Ok(())
+        }
+        #[cfg(feature = "readline")]
+        "terminal_interrupted" => {
+            if super::interrupted(m) {
+                Ok(())
+            } else {
+                Err(super::MachineError::UnificationFailed(String::new()))
+            }
         }
         #[cfg(feature = "readline")]
         "terminal_clear" => {
@@ -146,10 +180,37 @@ fn terminal_readline(m: &mut Machine, args: &[Term]) -> Result<()> {
         if ready && interactive_terminal() {
             // Rustyline enables bracketed paste while editing and restores
             // the terminal on return. Keep no editor history between prompts.
-            let result = match DefaultEditor::new().and_then(|mut editor| editor.readline(&prompt))
-            {
+            let interrupt = m
+                .host
+                .streams
+                .borrow()
+                .turn
+                .as_ref()
+                .map(|t| t.interrupt.clone());
+            let read = || {
+                let mut editor = if interrupt.is_some() {
+                    let config = rustyline::Config::builder()
+                        .keyseq_timeout(Some(40))
+                        .build();
+                    let mut editor = DefaultEditor::with_config(config)?;
+                    editor.bind_sequence(
+                        rustyline::KeyEvent::from('\x1b'),
+                        rustyline::Cmd::Interrupt,
+                    );
+                    editor
+                } else {
+                    DefaultEditor::new()?
+                };
+                editor.readline(&prompt)
+            };
+            let result = match read() {
                 Ok(text) => Term::compound("line", vec![Term::str(text)]),
-                Err(ReadlineError::Interrupted) => Term::str("interrupted"),
+                Err(ReadlineError::Interrupted) => {
+                    if let Some(signal) = interrupt {
+                        signal.cancel();
+                    }
+                    Term::str("interrupted")
+                }
                 Err(ReadlineError::Eof) => Term::str("end_of_file"),
                 Err(e) => return Err(super::system_error(io::Error::other(e.to_string()))),
             };

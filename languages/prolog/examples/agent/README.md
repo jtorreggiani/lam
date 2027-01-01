@@ -21,9 +21,8 @@ cargo run --features agent -- languages/prolog/examples/agent/main.pl --execute
 
 Use `--features network` in place of `--features agent` to leave Bash out of
 the executable. To work on a different project, build in the LAM repository
-and change directories before launching the chat. The default
-[project background](prompt.pl) assumes the LAM root, so update it for
-other projects.
+and change directories before launching the chat. The launch directory
+sets the workspace. Use `/instructions` to preview that project's guidance.
 
 ```sh
 cargo build --features agent
@@ -31,6 +30,109 @@ LAM_ROOT="$PWD"
 cd /path/to/your/project
 "$LAM_ROOT/target/debug/lamc" "$LAM_ROOT/languages/prolog/examples/agent/main.pl" --execute
 ```
+
+## Profiles and task limits
+
+Enter `/agent` to check the current profile and budget. Switching profiles
+keeps history and model selection and restores the selected profile's default.
+A saved conversation cannot change the active profile.
+
+| Command | Access | Tool batches per turn |
+| --- | --- | --- |
+| `/agent code` or `/code` | Approved changes, shell and extensions when available | Unlimited |
+| `/agent readonly` or `/readonly` | Inspect files | Unlimited |
+| `/agent build` | Same permissions as code, with implementation and verification guidance | 40 |
+| `/agent plan` | Inspect files and propose a plan | 15 |
+| `/agent review` | Inspect files and report findings | 20 |
+
+Use `/steps 5`, `/steps unlimited` or `/steps default`. A step limit counts
+batches. One batch can contain multiple calls, each subject to its own
+checks. After the last batch the runner asks for a final answer with tools
+disabled. It rejects any further calls even if the provider ignores that
+restriction. Declines and repeated results can stop the turn earlier.
+Timeouts still apply per request.
+
+`/usage` shows completed model responses, total prompt tokens and tool
+attempts in the latest turn or separate task. Counts exclude internal
+summaries and failed requests. Missing token measurements are estimated.
+
+### Project guidance
+
+`/instructions` previews the root `AGENTS.md` (up to 16 KiB). Type `yes`
+to include that snapshot as user guidance in future interactive turns
+with the selected model. File changes require a new preview. Guidance
+cannot grant permissions. A model switch, `/clear` or `/instructions off`
+disables it. Other session commands keep it active. Disabling guidance
+cannot remove information already sent or quoted in conversation history.
+
+### Persistent memory
+
+The agent keeps user-approved memories as Prolog facts in
+`~/.lam/agent/memories/`, shared by every workspace and session. A memory
+is either a `fact` about you or a standing `rule`; either may carry a
+topic that scopes it and a hint — a short content-free pointer, such as
+the question the memory answers. Selection is deterministic and tiered so
+the prompt holds pointers rather than the whole store. Unscoped rules pin
+in full on every turn, because an instruction the model cannot see is one
+it cannot follow. Scoped entries pin in full exactly when the request
+mentions their topic (ASCII case-insensitive), so the same request always
+loads the same memories. Everything else costs one index line — id, kind,
+topic and hint, never the text (`[4] fact(employer): Where does the user
+work?`) — and the model reads a body on demand with `recall`. Pins are
+rebuilt each turn, cannot grant permissions or approve actions, and the
+current request always takes precedence.
+
+| Command | Effect |
+| --- | --- |
+| `/remember TEXT` | Store a fact about the user, shown in the memory index. |
+| `/remember fact TOPIC: TEXT` | Store a fact loaded when the request mentions TOPIC. |
+| `/remember rule: TEXT` | Store a rule applied to every request. |
+| `/remember rule TOPIC: TEXT` | Store a rule applied when the request mentions TOPIC. |
+| `/remember ID: TEXT` | Replace the text of memory ID, keeping its id, kind, topic and creation stamp. |
+| `/memories` | List stored memories with ids, hints and provenance. |
+| `/forget ID` | Delete one memory from the store. |
+
+Append `" | HINT"` to any `/remember` form to set the index pointer, e.g.
+`/remember prefers answers in French | What language should replies use?`.
+The remember tool takes the same `hint` argument, and the model is
+instructed to always supply one, so stored content stays out of the prompt
+while remaining discoverable.
+
+Every memory records provenance: when it was created, when it last
+changed, and the saved-session id each happened in (`unsaved` for private
+chats). `/memories` and `recall` show the stamps; per-turn pins omit them.
+Ids are monotonic for the lifetime of the store and are never reused after
+`/forget`, so an id quoted earlier in a conversation can never silently
+point at a different memory. To store a fact whose text begins with a
+number and colon, use the explicit form `/remember fact: TEXT`.
+
+The model has matching tools: `recall` reads memories in any profile — one
+entry by `id`, entries mentioning a `topic`, or everything — while
+`remember` proposes a new memory (or, given an id, updates that entry in
+place: any of text, topic and hint may be supplied and only those change,
+keeping the id, kind and history — an empty topic unscopes the entry) and
+`forget` proposes deleting one by id, so asking the agent to "remember
+that I prefer squash merges", "update memory 2 to say X", "set the topic
+for 19 to task" or "forget memory 4" works in conversation. A proposal takes effect only after you
+type `yes`, so model output can never store or erase a standing
+instruction on its own, and read-only profiles cannot change memories at
+all. `/reset` and `/clear` leave memories intact.
+
+### Separate read-only tasks
+
+Use `/ask review Check the parser for missing error cases` or
+`/ask plan Outline the parser change` for a synchronous task. It uses
+the selected model, workspace and child profile's default batch limit.
+It starts with empty history and no standing goal, focus or instruction
+snapshot. Only its final answer and report are displayed. The parent
+conversation and journal receive no child messages or receipts.
+The child can still read workspace files and send them to the model.
+
+A trusted Prolog program can load [agent.pl](agent.pl) and call
+`agent_query(review, Question, Window, Result)` between turns. Supply
+an atom and the model's context window in tokens. The buffered JSON
+result contains `answer`, `report`, `steps`, `prompt_tokens` and `attempts`.
+The API also accepts `plan`. It uses the same runner as the CLI.
 
 ## Model providers
 
@@ -66,6 +168,11 @@ preset while the placeholder is present.
 | `/model glm` | RunPod GLM-5.3 |
 | `/model fw-glm` | Fireworks GLM-5.3 |
 | `/model flash` | Fireworks GLM-5.3 Flash |
+| `/model kimi` | Fireworks Kimi K3 (built-in) |
+
+The `kimi` alias is built into the agent and appears in the picker even
+without a presets file. Defining a personal preset with the same alias or
+the same provider and model replaces it.
 
 Add a private deployment by inserting another entry in `models`. For
 example, a file with two presets could look like this.
@@ -168,9 +275,14 @@ Extensions run as trusted Prolog code. Review them before loading.
 
 ## Tools and approvals
 
-Enter `/tools` to see what is available now. [capabilities.pl](capabilities.pl)
+Enter `/tools` to see what is available now. [registry.pl](registry.pl)
 builds the tool definitions sent with each request from the current mode and
 build features. [tools.pl](tools.pl) checks permissions before dispatch.
+Legacy aliases inherit the canonical tool's permissions. The dispatcher
+checks required keys, types, bounds and nested edits before each handler
+and rejects unknown keys. Ambiguous edits remain errors even when the
+replacement already occurs in the file.
+
 The table lists the built-in tools available in `/code` with `--features agent`.
 
 The chat uses the [Pi coding and discovery tool names](https://github.com/badlogic/pi-mono/blob/main/packages/coding-agent/src/core/tools/index.ts).
@@ -224,12 +336,26 @@ returns ordinary JSON instead of SSE still works on the same request.
 If the endpoint rejects streaming options, switch to `/stream off`.
 Internal summaries always use buffered requests.
 
-In an interactive Unix terminal, press **Enter** to cancel at the next
-event boundary. The agent checks for pending terminal input between
-events. Piped scripts continue normally. A silent server can still leave
-you waiting until the request timeout. Cancellation closes the response
-stream and returns to the prompt. It does not undo previously completed
-tools.
+### Interrupting a turn
+
+Press **Esc** once in an interactive Unix terminal to return to `You>`.
+This works while waiting for the first response, during streaming or
+buffered requests, at tool approvals, during Bash and in `/ask` tasks.
+Enter also cancels while waiting for streaming data.
+No further calls in the batch start after the agent detects cancellation.
+The agent closes the HTTP connection. A remote provider may continue
+processing a request it already received.
+
+An interrupted approval grants no permission. For a running Bash command
+the agent attempts to kill the process group and records `cancelled`.
+Detached processes can survive. Workspace searches check periodically.
+A single filesystem operation, including an in-progress save, can finish
+before the agent returns to the prompt. Completed changes and receipts
+remain in place. Use `/history` to review them.
+
+The agent polls for interrupts only while a turn is active. Wait for a
+prompt before typing the next command. Piped input and dumb terminals do
+not use interactive cancellation.
 
 The agent assembles tool calls by index and checks the whole batch after
 the model finishes and sends `[DONE]`. Partial text can appear on screen
@@ -390,7 +516,14 @@ names across files. The launch directory remains the workspace.
 
 | File | Responsibility |
 | --- | --- |
-| [agent.pl](agent.pl) | Run a turn, dispatch tool batches and detect repeated results. |
+| [agent.pl](agent.pl) | Assemble a turn and commit its history and receipts. |
+| [runner.pl](runner.pl) | Dispatch batches, enforce budgets and detect repeated results. |
+| [task.pl](task.pl) | Run a separate read-only query with fresh memory. |
+| [profiles.pl](profiles.pl) | Declare permissions, profile guidance and step limits. |
+| [registry.pl](registry.pl) | Resolve tool handlers, derive schemas and validate arguments. |
+| [instructions.pl](instructions.pl) | Preview and pin approved workspace guidance. |
+| [events.pl](events.pl) | Notify trusted observers, count usage and record tool outcomes. |
+| [extensions.pl](extensions.pl) | Register trusted providers and check for name conflicts. |
 | [presets.pl](presets.pl) | Load and validate saved models and display the picker. |
 | [providers.pl](providers.pl) | Define endpoints, model selection, credentials and limits. |
 | [model.pl](model.pl) | Discover the local context window and exchange HTTP messages. |
@@ -399,13 +532,46 @@ names across files. The launch directory remains the workspace.
 | [sessions.pl](sessions.pl) | Browse, resume, display, export and manage saved conversations. |
 | [session_store.pl](session_store.pl) | Record events, validate checkpoints and apply history settings. |
 | [memory.pl](memory.pl) | Record tool receipts and select prior evidence for a focused path. |
+| [memories.pl](memories.pl) | Store user-approved facts and rules and pin the applicable ones each turn. |
 | [prompt.pl](prompt.pl) | Set the agent identity, project background and instructions. |
-| [capabilities.pl](capabilities.pl) | Describe mode permissions and build the active tool schemas. |
+| [capabilities.pl](capabilities.pl) | Describe profile permissions and guidance. |
 | [tools.pl](tools.pl) | Enforce permissions, dispatch calls and run approved Bash commands. |
 | [workspace.pl](workspace.pl) | Search, read, edit, write and move files. |
 | [terminal.pl](terminal.pl) | Read multiline messages, display replies, preview changes and collect approvals. |
 | [reports.pl](reports.pl) | Build the action report from executed calls. |
 | [protocol.pl](protocol.pl) | Read JSON fields and order messages and events. |
+
+### Observer hooks
+
+Trusted code may declare `:- multifile agent_observer/1.` and register
+a predicate with `agent_observer(my_observer).` The runner invokes
+`my_observer(Event)` once per notification. Events include
+`turn_started(Profile)`, `step_completed(Step, Tokens)`, `compacting`,
+`tool_requested(Id, Name)`, `tool_interrupted(Id)`, `tool_completed(Id, Fact)` and
+`turn_completed(Profile)`. A request may fail validation. Completion
+facts omit raw arguments, shell commands and outputs. Treat IDs, names
+and paths as untrusted. A failing or throwing callback generates a warning.
+Observers are trusted code in the same process and should only observe.
+
+### Verification
+
+Run `languages/prolog/examples/agent/verification/check` from the repository
+root with Lean 4 and Cargo installed. [Agent.lean](verification/Agent.lean)
+proves that protected effects in the model require both write access and
+consent, finite traces execute at most the initial batch limit, and a
+final state executes zero batches. It also proves that a cancellation
+preserves the prefix of calls already started and prevents later starts
+in the model, assuming the interrupt stays set and is checked before
+each call. The script compares all profile and
+effect decisions plus limits 1 through 64 and unlimited against the actual
+Prolog predicates, from source and serialized instructions.
+
+The proof assumes that handlers respect consent and that retries leave
+the budget unchanged. It does not verify the interpreter, filesystem,
+provider, or all Prolog control flow. Exercise these boundaries with
+`cargo test --features agent --test test_chat_files --test test_network`.
+Repeat with `--features network` to check the build without shell support.
+Network tests use local mock endpoints.
 
 ## File and search limits
 
@@ -432,8 +598,7 @@ Brave extension asks the model to use the current month and year unless
 you specify another period.
 
 Local requests go to `http://127.0.0.1:9931/v1/chat/completions`. Edit
-`model/1` and `endpoint/1` in [providers.pl](providers.pl) to change local settings. There is no
-tool-call limit per turn. The chat displays the timeout before each request.
+`model/1` and `endpoint/1` in [providers.pl](providers.pl) to change local settings. See [profiles and task limits](#profiles-and-task-limits) for batch limits.
 Local requests default to a 240-second timeout and up to 8,192 generated
 tokens per reply. See [context budgets](#context-budgets) for hosted limits.
 Automatic limits
@@ -493,7 +658,9 @@ both use the same `target/debug/lamc` path.
 ```sh
 cargo test --features agent --test test_network --test test_chat_files
 cargo test --features network --test test_network --test test_chat_files
+cargo build --features agent
 python3 tests/agent_paste.py target/debug/lamc
+python3 tests/agent_interrupt.py target/debug/lamc
 cargo test -p lam-prolog --features markdown --lib text::markdown
 ```
 
@@ -516,6 +683,8 @@ such as `open/4` retain their usual access.
 | `atom_replace_many(Text, Edits, Result)` | Apply a list of `replace(Old, New)` terms against the original text. |
 | `terminal_text(Text, Safe)` | Escape terminal control and directional formatting characters while keeping newlines and tabs. |
 | `terminal_clear` | Clear the display and scrollback and move the cursor home. Fails on pipes and dumb terminals. Requires `readline`. |
+| `terminal_begin_turn`, `terminal_end_turn` | Scope nonblocking interrupt checks to a turn with `setup_call_cleanup/3`. Requires `readline`. |
+| `terminal_interrupted` | Check for an interrupt. Once detected, succeeds until the turn ends. Requires `readline`. |
 | `terminal_input_pending` | Succeeds if a Unix terminal has unread input. Leaves that input in place and fails on pipes. Requires `readline`. |
 | `current_timestamp(Time)` | Unify with the current local RFC 3339 timestamp to the second. Requires the Prolog `clock` feature, included with networking. |
 | `home_directory(Path)` | Unify with the home directory of the current user. |
@@ -524,4 +693,4 @@ such as `open/4` retain their usual access.
 | `terminal_markdown_chunk(Pending, Delta, Rest, Display)` | Start with an empty atom and pass each returned `Rest` as the next `Pending`. Print `Display` once per call, including a final call with an empty delta to flush pending text. Has the same display requirements as `terminal_markdown/2`. |
 | `terminal_markdown(Text, Rendered)` | Render Markdown with ANSI styles for interactive stdout. Fails for redirected output, a nonempty `NO_COLOR` or `TERM=dumb`. Requires the frontend `markdown` feature, included with networking. |
 | `shell_enabled/0` | Succeed when the executable supports Bash. |
-| `shell_capture(Command, Seconds, Status, Output)` | Run Bash with no confirmation at the predicate level. Status is an exit code, `signal(Number)` or `timeout`. Requires the frontend shell feature, included with `agent`. |
+| `shell_capture(Command, Seconds, Status, Output)` | Run Bash with no confirmation at the predicate level. Status is an exit code, `signal(Number)`, `timeout` or `cancelled`. Requires the frontend shell feature, included with `agent`. |

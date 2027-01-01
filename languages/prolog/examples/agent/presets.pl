@@ -41,6 +41,21 @@ preset_fields([Key=_|Rest]) :-
 
 preset(Alias, Choice, Window, Tokens) :-
     presets(Items), registry_member(preset(Alias, Choice, Window, Tokens), Items).
+% Built-in aliases, available even without ~/.lam/agent/models.json. A
+% personal preset with the same alias or the same target shadows the built-in.
+preset(Alias, Choice, Window, Tokens) :-
+    builtin_preset(Alias, Id, Model),
+    hosted(Id, _, _, fixed(URL), _, _),
+    Choice = remote(Id, URL, Model),
+    \+ builtin_shadowed(Alias, Choice),
+    default_limits(Choice, Window, Tokens).
+
+builtin_preset(kimi, fireworks, 'accounts/fireworks/models/kimi-k3').
+
+builtin_shadowed(Alias, _) :-
+    presets(Items), registry_member(preset(Alias, _, _, _), Items).
+builtin_shadowed(_, Choice) :-
+    presets(Items), registry_member(preset(_, Choice, _, _), Items).
 
 model_row(local, local, Label) :-
     model(Model), format(atom(Label), 'local · ~a', [Model]).

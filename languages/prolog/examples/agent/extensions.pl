@@ -1,10 +1,6 @@
 % Explicitly load trusted providers. Each contributes a schema and a handler.
 :- ensure_loaded('extensions/brave_search.pl').
 
-extension_tools(readonly, []).
-extension_tools(code, Tools) :-
-    findall(Tool, extension(_, _, ready, Tool), Tools).
-
 % Keep provider instructions in sync with the schemas sent on this turn.
 extension_prompt([], Prompt, Prompt).
 extension_prompt([json(T)|Rest], Base, Prompt) :-
@@ -21,16 +17,13 @@ show_extensions :-
 % Include disabled tools and legacy aliases when checking for collisions.
 check_extensions :-
     findall(Name, extension(_, Name, _, _), Names),
-    inspection_tools(Builtins, Files), file_tools(Files, []),
-    unique_extensions(Names, Builtins).
+    unique_extensions(Names).
 
-unique_extensions([], _).
-unique_extensions([Name|Rest], Builtins) :-
-    ( ( registry_member(Name, Rest)
-      ; registry_member(Name, [bash,list_directory,read_file,write_file,edit_file])
-      ; registry_member(json(T), Builtins), field(function, T, json(F)), field(name, F, Name) )
+unique_extensions([]).
+unique_extensions([Name|Rest]) :-
+    ( ( registry_member(Name, Rest) ; alias(Name, _) ; builtin(Name, _, _, _, _) )
     -> throw(duplicate_tool(Name))
-    ; unique_extensions(Rest, Builtins) ).
+    ; unique_extensions(Rest) ).
 
 % Only registered clauses can construct the goal. Never call model text.
 run_extension(Provider, Name, Args, Result, Effect) :-

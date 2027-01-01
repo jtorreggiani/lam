@@ -120,9 +120,12 @@ fn resolve_with(path: &str, directory: bool, create: bool) -> io::Result<(File, 
     Ok((dir, leaf))
 }
 
-fn entries(dir: &File, max: usize) -> io::Result<Vec<String>> {
+fn entries(m: &Machine, dir: &File, max: usize) -> io::Result<Vec<String>> {
     let mut names = Vec::new();
-    for entry in Dir::read_from(dir)? {
+    for (index, entry) in Dir::read_from(dir)?.enumerate() {
+        if index % 256 == 0 && crate::streams::interrupted(m) {
+            return Err(io::Error::other("cancelled"));
+        }
         let entry = entry?;
         let Ok(name) = entry.file_name().to_str() else {
             continue;
@@ -328,6 +331,9 @@ pub(crate) fn execute(m: &mut Machine, name: &str, args: &[Term]) -> Result<(), 
             vec![Term::str(e.to_string())],
         ))
     };
+    if crate::streams::interrupted(m) {
+        return Err(exception(io::Error::other("cancelled")));
+    }
     let value = match name {
         "workspace_move" => {
             return move_file(path, atom(m, &args[1])?, atom(m, &args[2])?).map_err(exception);
@@ -335,11 +341,14 @@ pub(crate) fn execute(m: &mut Machine, name: &str, args: &[Term]) -> Result<(), 
         #[cfg(feature = "search")]
         "workspace_read" | "workspace_search" => {
             let result = search::execute(m, name, path, args)?;
+            if crate::streams::interrupted(m) {
+                return Err(exception(io::Error::other("cancelled")));
+            }
             return m.unify(&args[3], &Term::str(result.map_err(exception)?));
         }
         "workspace_list" => {
             let (dir, _) = resolve(path, true).map_err(exception)?;
-            let names = entries(&dir, MAX_ENTRIES).map_err(exception)?;
+            let names = entries(m, &dir, MAX_ENTRIES).map_err(exception)?;
             make_list(m, names.into_iter().map(Term::str), Term::str("[]"))?
         }
         "workspace_file" => {

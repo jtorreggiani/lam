@@ -17,7 +17,7 @@ use crate::surface::Surface;
 use lam_prolog::ast::{Clause, Term};
 use std::collections::HashSet;
 
-fn atom_term(atom: &Atom, var_names: &[&str]) -> Term {
+fn atom_term(atom: &Atom) -> Term {
     let name = match &atom.pred {
         Pred::Kind(kind) => kind,
         Pred::Relation(verb) => verb,
@@ -27,7 +27,7 @@ fn atom_term(atom: &Atom, var_names: &[&str]) -> Term {
         .iter()
         .map(|arg| match arg {
             Arg::Constant(c) => Term::Atom(c.clone()),
-            Arg::Var(i) => Term::Var(var_names[*i].to_string()),
+            Arg::Var(i) => Term::Var(format!("V{i}")),
         })
         .collect();
     Term::Compound(name.clone(), args)
@@ -52,22 +52,27 @@ pub fn lower(program: &Program, lexicon: &Lexicon, surface: &dyn Surface) -> Vec
         defined.insert((parent.to_string(), 1));
         clauses.push(Clause::Rule {
             head: Term::Compound(parent.to_string(), vec![Term::Var("X".to_string())]),
-            body: vec![Term::Compound(kind.to_string(), vec![Term::Var("X".to_string())])],
+            body: vec![Term::Compound(
+                kind.to_string(),
+                vec![Term::Var("X".to_string())],
+            )],
         });
     }
 
-    let var_names = ["V0", "V1"];
     let mut answers = Vec::new();
     let mut needs_subjects = false;
+    let mut needs_objects = false;
 
     for item in &program.items {
         match item {
             Item::Fact(atom) => {
                 let Pred::Relation(verb) = &atom.pred else {
-                    unreachable!("v0 facts are relations");
+                    unreachable!("facts are relations");
                 };
                 defined.insert((verb.clone(), 2));
-                clauses.push(Clause::Fact { head: atom_term(atom, &[]) });
+                clauses.push(Clause::Fact {
+                    head: atom_term(atom),
+                });
             }
             Item::Rule(rule) => {
                 let (head_name, head_arity) = match &rule.head.pred {
@@ -75,48 +80,73 @@ pub fn lower(program: &Program, lexicon: &Lexicon, surface: &dyn Surface) -> Vec
                     Pred::Relation(verb) => (verb.clone(), 2),
                 };
                 defined.insert((head_name, head_arity));
-                let mut body = vec![atom_term(&rule.body, &var_names)];
-                // Guard variables typed narrower than the relation
-                // signature; equal kinds need no runtime check.
-                let Pred::Relation(verb) = &rule.body.pred else {
-                    unreachable!("v0 rule bodies are relations");
-                };
-                let relation = lexicon.relation(verb).expect("parser checked the relation");
-                for (index, var_kind) in rule.vars.iter().enumerate() {
-                    let position_kind = if index == 0 { &relation.from } else { &relation.to };
-                    if var_kind != position_kind {
-                        body.push(Term::Compound(
-                            var_kind.clone(),
-                            vec![Term::Var(var_names[index].to_string())],
-                        ));
+                let mut body = Vec::new();
+                // Check each variable once, at its first binding. A relation
+                // guarantees its signature, but may admit a broader kind.
+                let mut seen = vec![false; rule.vars.len()];
+                for atom in &rule.body {
+                    body.push(atom_term(atom));
+                    for (position, arg) in atom.args.iter().enumerate() {
+                        let Arg::Var(i) = arg else { continue };
+                        if seen[*i] {
+                            continue;
+                        }
+                        seen[*i] = true;
+                        let guaranteed = match &atom.pred {
+                            Pred::Kind(kind) => kind,
+                            Pred::Relation(verb) => {
+                                let relation = lexicon.relation(verb).expect("checked relation");
+                                if position == 0 {
+                                    &relation.from
+                                } else {
+                                    &relation.to
+                                }
+                            }
+                        };
+                        if !lexicon.is_subkind(guaranteed, &rule.vars[*i]) {
+                            body.push(Term::Compound(
+                                rule.vars[*i].clone(),
+                                vec![Term::Var(format!("V{i}"))],
+                            ));
+                        }
                     }
                 }
-                clauses.push(Clause::Rule { head: atom_term(&rule.head, &var_names), body });
+                clauses.push(Clause::Rule {
+                    head: atom_term(&rule.head),
+                    body,
+                });
             }
             Item::Question(question) => {
                 let name = format!("prolang_answer_{}", answers.len() + 1);
                 let head = || Term::Atom(name.clone());
-                let refusal = vec![
-                    write_text(surface.refusal()),
-                    Term::Atom("nl".to_string()),
-                ];
+                let refusal = vec![write_text(surface.refusal()), Term::Atom("nl".to_string())];
                 match question {
                     Question::YesNo(atom) => {
                         clauses.push(Clause::Rule {
                             head: head(),
                             body: vec![
-                                atom_term(atom, &[]),
+                                atom_term(atom),
                                 Term::Atom("!".to_string()),
                                 write_text(surface.affirmation(lexicon, atom)),
                                 Term::Atom("nl".to_string()),
                             ],
                         });
-                        clauses.push(Clause::Rule { head: head(), body: refusal });
+                        clauses.push(Clause::Rule {
+                            head: head(),
+                            body: refusal,
+                        });
                     }
                     Question::Which(atom) => {
-                        needs_subjects = true;
+                        let lookup = if matches!(atom.args[0], Arg::Var(_)) {
+                            needs_subjects = true;
+                            "prolang_subject"
+                        } else {
+                            needs_objects = true;
+                            "prolang_object"
+                        };
+                        let (prefix, suffix) = surface.which_frame(lexicon, atom);
                         let each = format!("{name}_each");
-                        let goal = || atom_term(atom, &["X"]);
+                        let goal = || atom_term(atom);
                         clauses.push(Clause::Rule {
                             head: head(),
                             body: vec![
@@ -125,25 +155,33 @@ pub fn lower(program: &Program, lexicon: &Lexicon, surface: &dyn Surface) -> Vec
                                 Term::Atom(each.clone()),
                             ],
                         });
-                        clauses.push(Clause::Rule { head: head(), body: refusal });
+                        clauses.push(Clause::Rule {
+                            head: head(),
+                            body: refusal,
+                        });
+                        let mut body = vec![
+                            goal(),
+                            Term::Compound(
+                                lookup.to_string(),
+                                vec![Term::Var("V0".to_string()), Term::Var("S".to_string())],
+                            ),
+                        ];
+                        if !prefix.is_empty() {
+                            body.push(write_text(prefix));
+                        }
+                        body.extend([
+                            Term::Compound("write".to_string(), vec![Term::Var("S".to_string())]),
+                            write_text(suffix),
+                            Term::Atom("nl".to_string()),
+                            Term::Atom("fail".to_string()),
+                        ]);
                         clauses.push(Clause::Rule {
                             head: Term::Atom(each.clone()),
-                            body: vec![
-                                goal(),
-                                Term::Compound(
-                                    "prolang_subject".to_string(),
-                                    vec![Term::Var("X".to_string()), Term::Var("S".to_string())],
-                                ),
-                                Term::Compound(
-                                    "write".to_string(),
-                                    vec![Term::Var("S".to_string())],
-                                ),
-                                write_text(surface.which_suffix(lexicon, atom)),
-                                Term::Atom("nl".to_string()),
-                                Term::Atom("fail".to_string()),
-                            ],
+                            body,
                         });
-                        clauses.push(Clause::Fact { head: Term::Atom(each) });
+                        clauses.push(Clause::Fact {
+                            head: Term::Atom(each),
+                        });
                     }
                 }
                 answers.push(name);
@@ -156,7 +194,11 @@ pub fn lower(program: &Program, lexicon: &Lexicon, surface: &dyn Surface) -> Vec
     let kinds = std::iter::once(ROOT_KIND).chain(lexicon.kinds_in_order().map(|(k, _)| k));
     let empties: Vec<(String, usize)> = kinds
         .map(|kind| (kind.to_string(), 1))
-        .chain(lexicon.relations_in_order().map(|(verb, _)| (verb.to_string(), 2)))
+        .chain(
+            lexicon
+                .relations_in_order()
+                .map(|(verb, _)| (verb.to_string(), 2)),
+        )
         .filter(|key| !defined.contains(key))
         .collect();
     for (name, arity) in empties {
@@ -167,14 +209,24 @@ pub fn lower(program: &Program, lexicon: &Lexicon, surface: &dyn Surface) -> Vec
         });
     }
 
-    if needs_subjects {
+    for (needed, predicate, subject) in [
+        (needs_subjects, "prolang_subject", true),
+        (needs_objects, "prolang_object", false),
+    ] {
+        if !needed {
+            continue;
+        }
         for (constant, _) in lexicon.names_in_order() {
             clauses.push(Clause::Fact {
                 head: Term::Compound(
-                    "prolang_subject".to_string(),
+                    predicate.to_string(),
                     vec![
                         Term::Atom(constant.to_string()),
-                        Term::Atom(surface.subject_form(lexicon, constant)),
+                        Term::Atom(if subject {
+                            surface.subject_form(lexicon, constant)
+                        } else {
+                            surface.object_form(lexicon, constant)
+                        }),
                     ],
                 ),
             });

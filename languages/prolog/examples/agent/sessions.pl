@@ -1,3 +1,4 @@
+% Only local commands can select a journal. Restore history as data and keep current permissions.
 :- ensure_loaded('session_store.pl').
 
 % Reserve command names even on invalid input. Never send them to a model.

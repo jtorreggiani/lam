@@ -10,6 +10,7 @@ request_limits(240, 8192).
 % Deployment-specific limits belong in personal presets.
 model_limits(fireworks, 'accounts/fireworks/models/glm-5p3', 1040000, 16384).
 model_limits(fireworks, 'accounts/fireworks/models/glm-5p3-flash', 1040000, 16384).
+model_limits(fireworks, 'accounts/fireworks/models/kimi-k3', 1040000, 16384).
 
 hosted_limits(Window, Reply) :-
     selected(Choice), Choice \== local,
@@ -75,7 +76,7 @@ switch_model(Args, Session, Next) :-
     ( ( preset(Args, Choice, _, _) ; model_choice(Args, Choice) ) ->
         ( selected(Choice) -> show_model, Next = Session
         ; confirm_model(Choice) ->
-            retract(selected(_)), assertz(selected(Choice)),
+            forget_project, retract(selected(_)), assertz(selected(Choice)),
             fresh_journal, context_window(Window), new_session(Window, Next), show_model
         ; writeln('Model unchanged.'), Next = Session )
     ; show_providers, Next = Session ).

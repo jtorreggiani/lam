@@ -8,10 +8,12 @@
 //!   [The] <Name> is a <kind>.                          (name declaration)
 //!   [The] <Name> <verb3s> [the] <Name>.                (fact)
 //!   If a <kind> <verb3s> a <kind>, then the <kind> is a <kind>.
-//!   If a <kind> <verb3s> a <kind>, then the <kind> <verb3s> the <kind>.
+//!   If a person called X knows a person called Y and Y likes X, then X trusts Y.
 //!   Does [the] <Name> <verbinf> [the] <Name>?
 //!   Is [the] <Name> a <kind>?
 //!   What <verb3s> [the] <Name>?
+//!   What does [the] <Name> <verbinf>?
+//!   What is a <kind>?
 //!
 //! Sentences starting with `a`/`an` declare, `if` states a rule,
 //! `is`/`does`/`what` ask, and a name states a fact — except `is a`
@@ -49,7 +51,10 @@ fn tokenize(source: &str) -> Result<Vec<Token>, String> {
                 tokens.push(Token { text: word, line });
             } else if matches!(c, '.' | ':' | '?' | ',') {
                 chars.next();
-                tokens.push(Token { text: c.to_string(), line });
+                tokens.push(Token {
+                    text: c.to_string(),
+                    line,
+                });
             } else {
                 return Err(format!("line {line}: unexpected character '{c}'"));
             }
@@ -67,6 +72,12 @@ pub fn parse(source: &str) -> Result<(Program, Lexicon), String> {
     };
     parser.run()?;
     Ok((parser.program, parser.lexicon))
+}
+
+#[derive(Default)]
+struct RuleScope {
+    kinds: Vec<String>,
+    labels: std::collections::HashMap<String, usize>,
 }
 
 struct Parser {
@@ -137,7 +148,10 @@ impl Parser {
         if self.eat_word(word) {
             Ok(())
         } else {
-            let got = self.tokens.get(self.pos).map_or("end of input", |t| t.text.as_str());
+            let got = self
+                .tokens
+                .get(self.pos)
+                .map_or("end of input", |t| t.text.as_str());
             Err(self.err_here(&format!("expected '{word}', got '{got}'")))
         }
     }
@@ -146,13 +160,18 @@ impl Parser {
         if self.eat_word("a") || self.eat_word("an") {
             Ok(())
         } else {
-            let got = self.tokens.get(self.pos).map_or("end of input", |t| t.text.as_str());
+            let got = self
+                .tokens
+                .get(self.pos)
+                .map_or("end of input", |t| t.text.as_str());
             Err(self.err_here(&format!("expected 'a' or 'an', got '{got}'")))
         }
     }
 
     fn line(&self, pos: usize) -> usize {
-        self.tokens.get(pos.min(self.tokens.len().saturating_sub(1))).map_or(0, |t| t.line)
+        self.tokens
+            .get(pos.min(self.tokens.len().saturating_sub(1)))
+            .map_or(0, |t| t.line)
     }
 
     fn err_prev(&self, message: &str) -> String {
@@ -177,6 +196,10 @@ impl Parser {
     /// name is declared.
     fn name_ref(&mut self) -> Result<String, String> {
         self.eat_word("the");
+        self.declared_name()
+    }
+
+    fn declared_name(&mut self) -> Result<String, String> {
         let token = self.next("a name")?;
         if !token.chars().next().is_some_and(|c| c.is_ascii_uppercase()) {
             return Err(self.err_prev(&format!("expected a capitalized name, got '{token}'")));
@@ -222,7 +245,9 @@ impl Parser {
             self.expect_word("kind")?;
             self.expect_word("of")?;
             let parent = self.word("a kind")?;
-            self.lexicon.define_kind(&word, &parent).map_err(|e| self.err_prev(&e))?;
+            self.lexicon
+                .define_kind(&word, &parent)
+                .map_err(|e| self.err_prev(&e))?;
         } else if self.eat_word("can") {
             if !self.lexicon.is_kind(&word) {
                 return Err(self.err_prev(&format!("unknown kind '{word}'")));
@@ -231,9 +256,14 @@ impl Parser {
             self.expect_article()?;
             let to = self.word("a kind")?;
             let verb3s = format!("{infinitive}s");
-            self.lexicon.define_relation(&verb3s, &word, &to).map_err(|e| self.err_prev(&e))?;
+            self.lexicon
+                .define_relation(&verb3s, &word, &to)
+                .map_err(|e| self.err_prev(&e))?;
         } else {
-            let got = self.tokens.get(self.pos).map_or("end of input", |t| t.text.as_str());
+            let got = self
+                .tokens
+                .get(self.pos)
+                .map_or("end of input", |t| t.text.as_str());
             return Err(self.err_here(&format!(
                 "expected 'is a kind of' or 'can <verb>', got '{got}'"
             )));
@@ -260,7 +290,9 @@ impl Parser {
             if !self.lexicon.is_kind(&kind) {
                 return Err(self.err_prev(&format!("unknown kind '{kind}'")));
             }
-            self.lexicon.define_name(&token, &kind, article).map_err(|e| self.err_prev(&e))?;
+            self.lexicon
+                .define_name(&token, &kind, article)
+                .map_err(|e| self.err_prev(&e))?;
         } else {
             let constant = token.to_lowercase();
             if self.lexicon.name(&constant).is_none() {
@@ -288,105 +320,153 @@ impl Parser {
         }
     }
 
+    fn relation_atom(
+        &self,
+        verb: String,
+        subject: Arg,
+        object: Arg,
+        vars: &[String],
+    ) -> Result<Atom, String> {
+        let relation = self.lexicon.relation(&verb).expect("resolved verb");
+        for (arg, position, expected) in [
+            (&subject, "subject", &relation.from),
+            (&object, "object", &relation.to),
+        ] {
+            let kind = match arg {
+                Arg::Constant(c) => &self.lexicon.name(c).expect("declared name").kind,
+                Arg::Var(i) => &vars[*i],
+            };
+            self.check_relation_arg(&verb, kind, position, expected)?;
+        }
+        Ok(Atom {
+            pred: Pred::Relation(verb),
+            args: vec![subject, object],
+        })
+    }
+
     fn parse_fact(&mut self, subject: String) -> Result<Item, String> {
         let verb = self.relation_3s()?;
         let object = self.name_ref()?;
-        let relation = self.lexicon.relation(&verb).expect("checked by relation_3s");
-        let (from, to) = (relation.from.clone(), relation.to.clone());
-        let subject_kind = self.lexicon.name(&subject).expect("checked by name_ref").kind.clone();
-        let object_kind = self.lexicon.name(&object).expect("checked by name_ref").kind.clone();
-        self.check_relation_arg(&verb, &subject_kind, "subject", &from)?;
-        self.check_relation_arg(&verb, &object_kind, "object", &to)?;
-        Ok(Item::Fact(Atom {
-            pred: Pred::Relation(verb),
-            args: vec![Arg::Constant(subject), Arg::Constant(object)],
-        }))
+        Ok(Item::Fact(self.relation_atom(
+            verb,
+            Arg::Constant(subject),
+            Arg::Constant(object),
+            &[],
+        )?))
+    }
+
+    // Indefinite phrases introduce variables only in conditions. A
+    // definite kind must identify one variable, even if labels exist.
+    fn rule_arg(&mut self, scope: &mut RuleScope, introduce: bool) -> Result<Arg, String> {
+        if self.eat_word("a") || self.eat_word("an") {
+            if !introduce {
+                return Err(self.err_prev("cannot introduce a variable in the then-part"));
+            }
+            let kind = self.kind()?;
+            let index = scope.kinds.len();
+            if self.eat_word("called") {
+                let label = self.next("a variable label")?;
+                if !label.starts_with(|c: char| c.is_ascii_uppercase()) {
+                    return Err(self.err_prev("expected a capitalized variable label"));
+                }
+                let key = label.to_lowercase();
+                if self.lexicon.name(&key).is_some() || matches!(key.as_str(), "a" | "an" | "the") {
+                    return Err(self.err_prev(&format!(
+                        "variable label '{label}' conflicts with a name or article"
+                    )));
+                }
+                if scope.labels.insert(label.clone(), index).is_some() {
+                    return Err(self.err_prev(&format!("duplicate variable label '{label}'")));
+                }
+            }
+            scope.kinds.push(kind);
+            return Ok(Arg::Var(index));
+        }
+        if self.eat_word("the") {
+            if self
+                .tokens
+                .get(self.pos)
+                .is_some_and(|t| t.text.starts_with(|c: char| c.is_ascii_lowercase()))
+            {
+                let kind = self.kind()?;
+                let mut matches = scope.kinds.iter().enumerate().filter(|(_, k)| **k == kind);
+                let Some((index, _)) = matches.next() else {
+                    return Err(self.err_prev(&format!(
+                        "'the {kind}' does not refer to anything in the if-part"
+                    )));
+                };
+                if matches.next().is_some() {
+                    return Err(self.err_prev(&format!(
+                        "ambiguous reference 'the {kind}', use a variable label"
+                    )));
+                }
+                return Ok(Arg::Var(index));
+            }
+        } else if let Some(index) = self
+            .tokens
+            .get(self.pos)
+            .and_then(|t| scope.labels.get(&t.text))
+        {
+            self.pos += 1;
+            return Ok(Arg::Var(*index));
+        }
+        self.declared_name().map(Arg::Constant)
+    }
+
+    fn rule_atom(&mut self, scope: &mut RuleScope, introduce: bool) -> Result<Atom, String> {
+        let subject = self.rule_arg(scope, introduce)?;
+        if self.eat_word("is") {
+            self.expect_article()?;
+            return Ok(Atom {
+                pred: Pred::Kind(self.kind()?),
+                args: vec![subject],
+            });
+        }
+        let verb = self.relation_3s()?;
+        let object = self.rule_arg(scope, introduce)?;
+        self.relation_atom(verb, subject, object, &scope.kinds)
     }
 
     fn parse_rule(&mut self) -> Result<Item, String> {
         self.expect_word("if")?;
-        self.expect_article()?;
-        let kind0 = self.kind()?;
-        let verb = self.relation_3s()?;
-        self.expect_article()?;
-        let kind1 = self.kind()?;
-        let relation = self.lexicon.relation(&verb).expect("checked by relation_3s");
-        let (from, to) = (relation.from.clone(), relation.to.clone());
-        self.check_relation_arg(&verb, &kind0, "subject", &from)?;
-        self.check_relation_arg(&verb, &kind1, "object", &to)?;
-        if kind0 == kind1 {
-            return Err(self.err_prev(&format!(
-                "ambiguous reference: both things in the rule are a {kind0}; \
-                 v0 cannot tell 'the {kind0}' apart"
-            )));
+        let mut scope = RuleScope::default();
+        let mut body = vec![self.rule_atom(&mut scope, true)?];
+        while self.eat_word("and") {
+            body.push(self.rule_atom(&mut scope, true)?);
         }
         self.expect(",")?;
         self.expect_word("then")?;
-
-        let resolve = |parser: &Parser, kind: &str| -> Result<usize, String> {
-            if kind == kind0 {
-                Ok(0)
-            } else if kind == kind1 {
-                Ok(1)
-            } else {
-                Err(parser.err_prev(&format!(
-                    "'the {kind}' does not refer to anything in the if-part"
-                )))
-            }
-        };
-
-        self.expect_word("the")?;
-        let ref0 = self.kind()?;
-        let subject = resolve(self, &ref0)?;
-        let head = if self.eat_word("is") {
-            self.expect_article()?;
-            let kind = self.kind()?;
-            Atom { pred: Pred::Kind(kind), args: vec![Arg::Var(subject)] }
-        } else {
-            let head_verb = self.relation_3s()?;
-            self.expect_word("the")?;
-            let ref1 = self.kind()?;
-            let object = resolve(self, &ref1)?;
-            let relation = self.lexicon.relation(&head_verb).expect("checked by relation_3s");
-            let (from, to) = (relation.from.clone(), relation.to.clone());
-            let kinds = [&kind0, &kind1];
-            self.check_relation_arg(&head_verb, kinds[subject], "subject", &from)?;
-            self.check_relation_arg(&head_verb, kinds[object], "object", &to)?;
-            Atom {
-                pred: Pred::Relation(head_verb),
-                args: vec![Arg::Var(subject), Arg::Var(object)],
-            }
-        };
+        let head = self.rule_atom(&mut scope, false)?;
         Ok(Item::Rule(Rule {
-            vars: vec![kind0, kind1],
-            body: Atom {
-                pred: Pred::Relation(verb),
-                args: vec![Arg::Var(0), Arg::Var(1)],
-            },
+            vars: scope.kinds,
+            body,
             head,
         }))
+    }
+
+    fn infinitive(&mut self) -> Result<String, String> {
+        let word = self.word("a relation verb")?;
+        self.lexicon
+            .infinitive(&word)
+            .map(str::to_string)
+            .ok_or_else(|| {
+                self.err_prev(&format!(
+                    "unknown relation '{word}' (questions use the infinitive: 'orbit')"
+                ))
+            })
     }
 
     fn parse_question(&mut self) -> Result<Item, String> {
         if self.eat_word("does") {
             let subject = self.name_ref()?;
-            let infinitive = self.word("a relation verb")?;
-            let Some(verb) = self.lexicon.infinitive(&infinitive).map(str::to_string) else {
-                return Err(self.err_prev(&format!(
-                    "unknown relation '{infinitive}' (questions use the infinitive: 'orbit')"
-                )));
-            };
+            let verb = self.infinitive()?;
             let object = self.name_ref()?;
-            let relation = self.lexicon.relation(&verb).expect("infinitive resolved");
-            let (from, to) = (relation.from.clone(), relation.to.clone());
-            let subject_kind = self.lexicon.name(&subject).expect("checked").kind.clone();
-            let object_kind = self.lexicon.name(&object).expect("checked").kind.clone();
-            self.check_relation_arg(&verb, &subject_kind, "subject", &from)?;
-            self.check_relation_arg(&verb, &object_kind, "object", &to)?;
-            Ok(Item::Question(Question::YesNo(Atom {
-                pred: Pred::Relation(verb),
-                args: vec![Arg::Constant(subject), Arg::Constant(object)],
-            })))
+            Ok(Item::Question(Question::YesNo(self.relation_atom(
+                verb,
+                Arg::Constant(subject),
+                Arg::Constant(object),
+                &[],
+            )?)))
         } else if self.eat_word("is") {
             let subject = self.name_ref()?;
             self.expect_article()?;
@@ -396,19 +476,68 @@ impl Parser {
                 args: vec![Arg::Constant(subject)],
             })))
         } else if self.eat_word("what") {
-            let verb = self.relation_3s()?;
-            let object = self.name_ref()?;
-            let relation = self.lexicon.relation(&verb).expect("checked by relation_3s");
-            let to = relation.to.clone();
-            let object_kind = self.lexicon.name(&object).expect("checked").kind.clone();
-            self.check_relation_arg(&verb, &object_kind, "object", &to)?;
-            Ok(Item::Question(Question::Which(Atom {
-                pred: Pred::Relation(verb),
-                args: vec![Arg::Var(0), Arg::Constant(object)],
-            })))
+            let atom = if self.eat_word("is") {
+                self.expect_article()?;
+                Atom {
+                    pred: Pred::Kind(self.kind()?),
+                    args: vec![Arg::Var(0)],
+                }
+            } else if self.eat_word("does") {
+                let subject = self.name_ref()?;
+                let verb = self.infinitive()?;
+                let relation = self.lexicon.relation(&verb).unwrap();
+                self.relation_atom(
+                    verb,
+                    Arg::Constant(subject),
+                    Arg::Var(0),
+                    std::slice::from_ref(&relation.to),
+                )?
+            } else {
+                let verb = self.relation_3s()?;
+                let object = self.name_ref()?;
+                let relation = self.lexicon.relation(&verb).unwrap();
+                self.relation_atom(
+                    verb,
+                    Arg::Var(0),
+                    Arg::Constant(object),
+                    std::slice::from_ref(&relation.from),
+                )?
+            };
+            Ok(Item::Question(Question::Which(atom)))
         } else {
-            let got = self.tokens.get(self.pos).map_or("end of input", |t| t.text.as_str());
+            let got = self
+                .tokens
+                .get(self.pos)
+                .map_or("end of input", |t| t.text.as_str());
             Err(self.err_here(&format!("expected 'does', 'is' or 'what', got '{got}'")))
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse;
+
+    #[test]
+    fn rule_scope_and_signatures_are_checked() {
+        let declarations = "A person is a kind of thing.
+A city is a kind of thing.
+A person can know a person.
+A person can visit a city.
+Ada is a person.
+";
+        for (sentence, expected) in [
+            ("If a person called X knows a person called X, then X knows X.", "duplicate variable"),
+            ("If a person called Ada knows Ada, then Ada knows Ada.", "conflicts"),
+            ("If a person called X knows Ada, then X knows a person.", "then-part"),
+            ("If a person called X knows Ada, then X knows Y.", "unknown name 'Y'"),
+            ("If a person called X knows Ada, then X visits X.", "type error"),
+            ("If a person called X knows Ada and X visits a person, then X knows X.", "type error"),
+            ("If a person called X knows Ada, then X knows Ada.\nIf Ada knows X, then Ada knows Ada.", "unknown name 'X'"),
+            ("What does Ada knows?", "infinitive"),
+        ] {
+            let err = parse(&format!("{declarations}{sentence}")).unwrap_err();
+            assert!(err.contains(expected), "{sentence}: {err}");
         }
     }
 }

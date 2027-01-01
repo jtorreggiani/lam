@@ -2,9 +2,8 @@
 //! (`en`, later `es`, ...) parse into these forms and verbalize answers
 //! out of them; nothing here contains surface text beyond lexicon keys.
 //!
-//! v0 models the knowledge tier only: unary kind-membership atoms,
-//! binary relation atoms, single-body-atom rules, and three question
-//! shapes. Variables are rule-scoped indices typed by kind.
+//! Rules join unary kind memberships and binary relations.
+//! Variables are rule-scoped indices typed by kind.
 
 /// A parsed program: runtime items only. Declaration sentences are
 /// consumed into the [`crate::lexicon::Lexicon`] during parsing.
@@ -46,11 +45,11 @@ pub enum Arg {
 }
 
 /// A conditional rule: `if <body>, then <head>`. `vars[i]` is the kind
-/// of variable `i`; the body is a single relation atom in v0.
+/// of variable `i`; body conditions run in source order.
 #[derive(Debug)]
 pub struct Rule {
     pub vars: Vec<String>,
-    pub body: Atom,
+    pub body: Vec<Atom>,
     pub head: Atom,
 }
 

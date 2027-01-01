@@ -1,6 +1,16 @@
 //! Stream state is shared by meta-evaluators and is deliberately not trailed:
 //! reading, writing, selecting, opening and closing survive backtracking.
 pub(crate) mod helpers;
+#[cfg(all(unix, feature = "readline"))]
+pub(crate) mod interrupt;
+
+pub(crate) fn interrupted(_machine: &Machine) -> bool {
+    #[cfg(all(unix, feature = "readline"))]
+    if let Some(turn) = &_machine.host.streams.borrow().turn {
+        return turn.interrupt.poll(false);
+    }
+    false
+}
 #[cfg(feature = "network")]
 pub(crate) mod sockets;
 use super::library::{domain_error, error, instantiation, type_error};
@@ -300,6 +310,8 @@ impl Stream {
 }
 #[derive(Debug)]
 pub(crate) struct Streams {
+    #[cfg(all(unix, feature = "readline"))]
+    pub(crate) turn: Option<interrupt::Turn>,
     streams: BTreeMap<usize, Stream>,
     aliases: BTreeMap<String, usize>,
     next_id: usize,
@@ -314,6 +326,8 @@ pub(crate) struct Streams {
 impl Default for Streams {
     fn default() -> Self {
         Self {
+            #[cfg(all(unix, feature = "readline"))]
+            turn: None,
             streams: [
                 (0, Stream::new(Device::Input, Mode::Read)),
                 (1, Stream::new(Device::Output, Mode::Write)),

@@ -1,0 +1,21 @@
+# The first rule covers direct service. The second follows one link
+# before asking the same question from the next station.
+A station is a kind of thing.
+A station can link a station.
+A station can serve a station.
+
+North is a station.
+South is a station.
+East is a station.
+West is a station.
+
+North links South.
+South links East.
+East links West.
+
+If a station called X links a station called Y, then X serves Y.
+If a station called X links a station called Y
+and Y serves a station called Z, then X serves Z.
+
+What does North serve?
+What serves West?

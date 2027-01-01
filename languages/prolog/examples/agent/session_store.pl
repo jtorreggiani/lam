@@ -122,6 +122,9 @@ fact_data(saved(Path), [saved,Path]) :- atom(Path).
 fact_data(moved(A,B), [moved,A,B]) :- atom(A), atom(B).
 fact_data(ran(redacted,signal(N)), [signal,N]) :- integer(N).
 fact_data(ran(redacted,Status), [ran,Status]) :- atom(Status) ; integer(Status).
+fact_data(remembered(Id), [remembered,Id]) :- integer(Id).
+fact_data(forgotten(Id), [forgotten,Id]) :- integer(Id).
+fact_data(memory_updated(Id), [memory_updated,Id]) :- integer(Id).
 fact_data(failed(redacted), [failed]).
 fact_data(declined, [declined]).
 

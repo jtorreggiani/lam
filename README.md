@@ -122,7 +122,10 @@ cargo run --features agent -- languages/prolog/examples/agent/main.pl --execute
 File reads are automatic. Type `yes` to save a previewed change or `run`
 to approve a Bash command with your full user permissions. Use
 `--features network` to omit Bash or enter `/readonly` in the chat to
-disable both commands and writes.
+disable both commands and writes. Use [agent profiles](languages/prolog/examples/agent/README.md#profiles-and-task-limits)
+to plan or review in read-only mode, limit tool batches or run a separate
+question with its own history. Press [Esc to interrupt a turn](languages/prolog/examples/agent/README.md#interrupting-a-turn)
+and return to the prompt. Completed changes stay in place.
 
 ### Prolog I/O helpers
 

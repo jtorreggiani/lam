@@ -138,13 +138,22 @@ fn client(m: &mut Machine, args: &[Term]) -> Result<()> {
     } else {
         None
     };
-    let reply = lam_net::request_stream(
-        &url,
-        post.as_ref().map(|(k, s)| (*k, s.as_bytes())),
-        &headers,
-        timeout,
-    )
-    .map_err(net_error)?;
+    let post = post.as_ref().map(|(k, s)| (*k, s.as_bytes()));
+    let ordinary = || lam_net::request_stream(&url, post, &headers, timeout);
+    #[cfg(unix)]
+    let reply = match &m.host.streams.borrow().turn {
+        Some(turn) => {
+            let signal = turn.interrupt.clone();
+            let streaming = mode == "stream";
+            lam_net::request_stream_interruptible(&url, post, &headers, timeout, move || {
+                signal.poll(streaming)
+            })
+        }
+        None => ordinary(),
+    };
+    #[cfg(not(unix))]
+    let reply = ordinary();
+    let reply = reply.map_err(net_error)?;
     if let Some(code) = status {
         m.unify(&code, &Term::Const(reply.status.into()))?;
     } else if !(200..300).contains(&reply.status) {

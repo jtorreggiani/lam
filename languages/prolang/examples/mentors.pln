@@ -1,0 +1,29 @@
+# A recommendation follows two mentoring links through the same person.
+A person is a kind of thing.
+An engineer is a kind of person.
+An advisor is a kind of person.
+A person can mentor a person.
+A person can recommend a person.
+
+Ada is a person.
+Lin is an engineer.
+Sam is a person.
+Jo is a person.
+The Intern is a person.
+
+Ada mentors Lin.
+Ada mentors Sam.
+Lin mentors Jo.
+Lin mentors the Intern.
+Sam mentors Ada.
+
+If a person called X mentors a person called Y
+and Y is an engineer
+and Y mentors a person called Z, then X recommends Z.
+
+If a person recommends the Intern, then the person is an advisor.
+
+What does Ada recommend?
+What recommends Jo?
+What is an advisor?
+Does Ada recommend Ada?

@@ -7,12 +7,13 @@
 :- ensure_loaded('terminal.pl').
 
 main :-
-    check_extensions, load_presets, load_history_settings,
+    check_extensions, load_presets, load_history_settings, load_memories,
     model(Model),
     format('LAM · ~a · /help~n', [Model]),
     context_window(Window),
     new_session(Window, Empty), chat(code, Empty).
 
+% Only a single input line can be a command. Pasted blocks are always model input.
 chat(Mode, Session) :-
     read_message(Input),
     ( Input == end_of_file -> nl
@@ -27,6 +28,22 @@ command(Line, Mode, H) :-
     ( catch(session_action(Action,Arg,H,New),_,fail) -> Next = New
     ; writeln('Session command failed. Check the ID, arguments and saved files.'), Next = H ),
     chat(Mode,Next).
+command(Line, Mode, H) :-
+    ( Line == '/ask' -> Args = '' ; atom_concat('/ask ', Args, Line) ), !,
+    ask_task(Args, H), chat(Mode, H).
+command('/usage', Mode, H) :- !, show_usage, chat(Mode, H).
+command('/agent', Mode, H) :- !, show_profile(Mode), chat(Mode, H).
+command(Line, Mode, H) :-
+    atom_concat('/agent ', Name, Line), !,
+    ( agent_profile(Name, _, _, _) -> Next = Name, set_steps(default)
+    ; writeln('Unknown agent. Use code, readonly, build, plan or review.'), Next = Mode ),
+    show_profile(Next), show_tools(Next), chat(Next, H).
+command(Line, Mode, H) :-
+    ( Line == '/steps' ; atom_concat('/steps ', _, Line) ), !,
+    steps_command(Line), show_profile(Mode), chat(Mode, H).
+command(Line, Mode, H) :-
+    ( Line == '/instructions' ; atom_concat('/instructions ', _, Line) ), !,
+    project_command(Line), chat(Mode, H).
 command('/providers', Mode, H) :- !, show_providers, chat(Mode, H).
 command('/model', Mode, H) :- !, pick_model(H, Next), chat(Mode, Next).
 command(Line, Mode, H) :-
@@ -39,7 +56,7 @@ command('/history', Mode, Session) :- !,
 command('/context', Mode, Session) :- !,
     Session = session(Window, Prefs, memory(History, Log)),
     Prefs = prefs(Goal, Focus, Output, Style), Output = output(Thinking, Stream, Limit),
-    prompt_parts(Mode, Prefs, Log, System, Tools, Pins),
+    prompt_parts(Mode, '', Prefs, Log, System, Tools, Pins),
     estimate_prompt(System, Tools, Pins, History, Used),
     prompt_budget(Window, Limit, Tokens, _, Threshold),
     ( Used < Threshold -> Free is Threshold - Used ; Free = 0 ),
@@ -68,13 +85,15 @@ command(Line, Mode, session(W, Prefs, Memory)) :-
     writeln('Updated. Use /context to review.'),
     changed_preferences(Mode, session(W, Next, Memory)).
 command('/clear', _, _) :- !,
-    fresh_journal, context_window(Window), new_session(Window, Empty),
+    forget_project, set_steps(default), fresh_journal, context_window(Window), new_session(Window, Empty),
     ( terminal_clear -> true ; writeln('Context cleared.') ),
     chat(code, Empty).
+command(Line, Mode, H) :-
+    memory_line(Line), !, memory_command(Line), chat(Mode, H).
 command('/extensions', Mode, H) :- !, show_extensions, chat(Mode, H).
 command('/tools', Mode, H) :- !, show_tools(Mode), chat(Mode, H).
-command('/readonly', _, H) :- !, show_tools(readonly), chat(readonly, H).
-command('/code', _, H) :- !, show_tools(code), chat(code, H).
+command('/readonly', _, H) :- !, set_steps(default), show_tools(readonly), chat(readonly, H).
+command('/code', _, H) :- !, set_steps(default), show_tools(code), chat(code, H).
 command('', Mode, H) :- !, chat(Mode, H).
 command(Line, Mode, Session) :- send_message(Line, Mode, Session).
 

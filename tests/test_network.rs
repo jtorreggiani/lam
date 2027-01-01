@@ -1224,3 +1224,94 @@ fn saved_sessions_restore_context_without_replaying_tools() {
     );
     assert!(!path.exists());
 }
+
+#[test]
+#[cfg(unix)]
+fn final_step_rejects_even_a_provider_that_ignores_the_budget() {
+    let d = tempfile::tempdir().unwrap();
+    let (count, output) = scripted_chat(
+        d.path(),
+        b"/agent build\n/steps 1\ninspect\n/usage\n/history\n/quit\n",
+        |n, req| {
+            if n == 1 {
+                assert!(req.contains(r#""name":"write""#));
+                return Some((200, tool_response(n, "tool_calls", "ls", "{}")));
+            }
+            assert_eq!(n, 2);
+            assert!(!req.contains(r#""tools":"#) && !req.contains("tool_choice"));
+            assert!(req.contains("Tool budget exhausted") && req.contains("call1"));
+            Some((
+                200,
+                tool_response(n, "tool_calls", "write", r#"{"path":"bad","content":"x"}"#),
+            ))
+        },
+    );
+    assert_eq!(count, 2);
+    assert!(
+        output.contains("Tool budget exhausted") && output.contains("1 tool attempts"),
+        "{output}"
+    );
+    assert!(output.contains("call1") && !output.contains("Apply this change"));
+    assert!(!d.path().join("bad").exists());
+}
+
+#[test]
+#[cfg(unix)]
+fn project_guidance_is_opt_in_and_readonly_child_has_private_history() {
+    let d = tempfile::tempdir().unwrap();
+    std::fs::write(d.path().join("AGENTS.md"), "project-sentinel").unwrap();
+    let (count, output) = scripted_chat(
+        d.path(),
+        b"before\n/instructions\nyes\nparent-sentinel\n/ask review inspect\n/history\n/instructions off\nafter\n/quit\n",
+        |n, req| {
+            assert_eq!(req.contains("project-sentinel"), n == 2, "{req}");
+            if n == 3 || n == 4 {
+                assert!(!req.contains("parent-sentinel") && !req.contains(r#""name":"write""#));
+                assert!(req.contains("Review for correctness"));
+                if n == 3 {
+                    return Some((200, tool_response(n, "tool_calls", "ls", "{}")));
+                }
+                assert!(req.contains("call3"));
+                return Some((200, answer("child-sentinel")));
+            }
+            assert!(!req.contains("child-sentinel") && !req.contains("call3"));
+            Some((200, answer("done")))
+        },
+    );
+    assert_eq!(count, 5, "{output}");
+    assert!(
+        output.contains("No tool receipts.") && output.contains("child-sentinel"),
+        "{output}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn budget_counts_batches_and_resets_on_profile_switch() {
+    let d = tempfile::tempdir().unwrap();
+    let (count, output) = scripted_chat(
+        d.path(),
+        b"/agent review\n/steps 2\n/steps 0\ninspect\n/usage\n/agent plan\n/quit\n",
+        |n, req| {
+            let reply = match n {
+                1 => r#"{"choices":[{"message":{"tool_calls":[{"id":"a","function":{"name":"ls","arguments":{}}},{"id":"b","function":{"name":"ls","arguments":{"limit":1}}}]}}]}"#.to_string(),
+                2 => {
+                    assert!(req.contains(r#""tools":"#) && req.contains(r#""tool_call_id":"b""#));
+                    tool_response(n, "tool_calls", "ls", "{}")
+                }
+                3 => {
+                    assert!(!req.contains(r#""tools":"#));
+                    answer("verified progress")
+                }
+                _ => panic!("unexpected continuation"),
+            };
+            Some((200, reply))
+        },
+    );
+    assert_eq!(count, 3, "{output}");
+    assert!(
+        output.contains("verified progress") && output.contains("3 tool attempts"),
+        "{output}"
+    );
+    assert!(output.contains("Agent plan, tool batches per turn: 15"));
+}

@@ -35,7 +35,7 @@ event_data(Input, Acc, Data) :-
 
 stream_events(Input, Thinking, State, Reply) :-
     event_data(Input, [], Data),
-    ( terminal_input_pending -> throw(stream_cancelled) ; true ),
+    check_interrupt,
     ( Data == '[DONE]' ->
         ( finish_stream(State, Reply) -> true ; throw(incomplete_stream) )
     ; ( json_decode(Data, json(Chunk)), stream_chunk(Chunk, Thinking, State, Next) ->

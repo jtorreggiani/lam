@@ -31,7 +31,8 @@ request_settings(Thinking, Stream, URL, Seconds, Headers, Extra) :-
 infer(System, Tools, Output, Pins, History, Response) :-
     chronological(History, [], Messages),
     join(Pins, Messages, Prompt),
-    post_chat([System|Prompt], [tools=Tools, tool_choice=auto], Output, Response).
+    ( Tools == [] -> Options = [] ; Options = [tools=Tools, tool_choice=auto] ),
+    post_chat([System|Prompt], Options, Output, Response).
 
 % Stamp each request, including retries and summaries. Never save the clock in history.
 timed_system(json([role=system, content=Base]), json([role=system, content=Text])) :-
@@ -39,10 +40,10 @@ timed_system(json([role=system, content=Base]), json([role=system, content=Text]
     format(atom(Text), '~a The current local date and time is ~a. Use this clock for relative dates and times.', [Base, Now]).
 
 post_chat([System|Rest], Options, output(Thinking, Stream, Tokens), Response) :-
-    timed_system(System, Current),
+    check_interrupt, timed_system(System, Current),
     active_model(Label, Model),
     request_settings(Thinking, Stream, URL, Seconds, Headers, Extra),
-    ( Options == [] -> true ; format('[waiting for ~a, ~ds timeout]~n', [Label, Seconds]), flush_output ),
+    ( Options == [] -> true ; progress('[waiting for ~a, ~ds timeout]~n', [Label, Seconds]) ),
     ( Stream == on -> Streaming = @(true) ; Streaming = @(false) ),
     join(Extra, Options, Fields),
     Body = json([model=Model, messages=[Current|Rest], temperature=0.2, max_tokens=Tokens,

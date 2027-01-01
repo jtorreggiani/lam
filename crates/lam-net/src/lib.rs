@@ -1,5 +1,6 @@
 //! Blocking network services for single-threaded language hosts.
 //! No VM or frontend dependencies. The handler runs on the caller's thread.
+mod interruptible;
 use http_body_util::{BodyExt, Full, Limited};
 use hyper::{
     body::{Bytes, Incoming},
@@ -8,6 +9,7 @@ use hyper::{
     Request, Response,
 };
 use hyper_util::rt::TokioIo;
+pub use interruptible::request_stream_interruptible;
 use std::{
     cell::RefCell,
     convert::Infallible,
@@ -73,7 +75,7 @@ pub fn request(
 }
 
 /// The owned reader keeps its connection and request deadline until dropped.
-pub struct ResponseBody(Box<ureq::BodyReader<'static>>);
+pub struct ResponseBody(Box<dyn io::Read + Send>);
 
 impl Reply<ResponseBody> {
     pub fn buffer(mut self) -> io::Result<Reply> {
@@ -105,6 +107,10 @@ pub fn request_stream(
     headers: &[(String, String)],
     timeout: Duration,
 ) -> io::Result<Reply<ResponseBody>> {
+    send(client(timeout)?, url, post, headers)
+}
+
+fn client(timeout: Duration) -> io::Result<ureq::Agent> {
     if std::time::Instant::now().checked_add(timeout).is_none() {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -119,6 +125,15 @@ pub fn request_stream(
         .proxy(None)
         .build()
         .into();
+    Ok(agent)
+}
+
+fn send(
+    agent: ureq::Agent,
+    url: &str,
+    post: Option<(&str, &[u8])>,
+    headers: &[(String, String)],
+) -> io::Result<Reply<ResponseBody>> {
     let mut req = ureq::http::Request::builder().uri(url);
     for (k, v) in headers {
         if [

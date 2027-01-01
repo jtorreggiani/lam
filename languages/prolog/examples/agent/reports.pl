@@ -36,17 +36,21 @@ report_action(inspected(Name, Path), Line) :- report_action(inspected(Name, Path
 report_action(inspected(Name, Path, _, _), Line) :- format(atom(Line), '~a ~a', [Name, Path]).
 report_action(moved(From, To), Line) :- format(atom(Line), 'Verified move: ~a -> ~a', [From, To]).
 report_action(saved(Path), Line) :- format(atom(Line), 'Saved ~a', [Path]).
+report_action(remembered(Id), Line) :- format(atom(Line), 'Stored memory [~d]', [Id]).
+report_action(forgotten(Id), Line) :- format(atom(Line), 'Deleted memory [~d]', [Id]).
+report_action(memory_updated(Id), Line) :- format(atom(Line), 'Updated memory [~d]', [Id]).
 report_action(shell_status(Status), Line) :- format(atom(Line), 'Bash exit status: ~w', [Status]).
 report_action(ran(Command, Status), Line) :-
     quoted(Command, Display), format(atom(Line), 'Bash exit status: ~w for ~a', [Status, Display]).
 report_action(declined, 'Action declined. Stopped this turn.').
 report_action(failed(Reason), Line) :- report_action(failed(_, Reason), Line).
 report_action(failed(_, Reason), Line) :- format(atom(Line), 'Tool failed. ~a', [Reason]).
-report_action(request_error(stream_cancelled), 'Stream cancelled. Discarded the unfinished response.') :- !.
+report_action(cancelled, 'Turn interrupted. Completed actions were kept.').
 report_action(request_error(incomplete_stream), 'Stream ended before completion. Discarded the unfinished response.') :- !.
 report_action(request_error(context_window_exceeded), 'The request and tool results could not fit in the model context. Try a smaller message or narrower read.') :- !.
 report_action(request_error(response_token_limit), 'Model reached the response limit. Completed changes are saved. No partial calls ran. Use /tokens to check the limit, then increase it with /tokens N or ask for smaller edits.') :- !.
 report_action(request_error(Reason), Line) :- active_model(Label, _), format(atom(Line), '~a request stopped. ~a', [Label, Reason]).
+report_action(budget, 'Tool budget exhausted. No further tools allowed this turn.').
 report_action(stalled, 'Stopped after three identical tool results.').
 report_action(invalid_batch, 'Malformed tool batch. No calls in this batch were executed.').
 report_action(invalid_response, 'Model returned neither a message nor a tool call.').

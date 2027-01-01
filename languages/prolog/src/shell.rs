@@ -20,7 +20,7 @@ use std::{
 
 const MAX_BYTES: usize = 50 * 1024;
 
-fn capture(command: &str, timeout: Duration) -> io::Result<(Term, String)> {
+fn capture(m: &Machine, command: &str, timeout: Duration) -> io::Result<(Term, String)> {
     let (mut reader, writer) = io::pipe()?;
     fcntl_setfl(&reader, OFlags::NONBLOCK)?;
     let mut bash = Command::new("/bin/bash");
@@ -28,6 +28,9 @@ fn capture(command: &str, timeout: Duration) -> io::Result<(Term, String)> {
         if name.as_encoded_bytes().starts_with(b"LAM_HTTP_") {
             bash.env_remove(name);
         }
+    }
+    if crate::streams::interrupted(m) {
+        return Err(io::Error::other("cancelled before execution"));
     }
     let mut child = bash
         .args(["--noprofile", "--norc", "-c", "--", command])
@@ -47,6 +50,9 @@ fn capture(command: &str, timeout: Duration) -> io::Result<(Term, String)> {
     // job. Drain buffered data after exit, subject to the same deadline.
     let result = (|| -> io::Result<Term> {
         loop {
+            if crate::streams::interrupted(m) {
+                return Ok(Term::str("cancelled"));
+            }
             if Instant::now() >= deadline {
                 return Ok(Term::str("timeout"));
             }
@@ -115,7 +121,7 @@ pub(crate) fn execute(m: &mut Machine, args: &[Term]) -> Result<(), MachineError
         Term::Const(n @ 1..=300) => *n as u64,
         v => return Err(domain_error("timeout_seconds", v)),
     };
-    let (status, output) = capture(command, Duration::from_secs(seconds)).map_err(|e| {
+    let (status, output) = capture(m, command, Duration::from_secs(seconds)).map_err(|e| {
         error(Term::compound(
             "shell_error",
             vec![Term::str(e.to_string())],

@@ -18,7 +18,9 @@ pub trait Surface {
     /// Sentence-initial form of a name ("The Moon", "Copper").
     fn subject_form(&self, lexicon: &Lexicon, constant: &str) -> String;
 
-    /// For a which-question: the sentence after the subject
-    /// (" orbits the Earth."), completed at runtime per solution.
-    fn which_suffix(&self, lexicon: &Lexicon, atom: &Atom) -> String;
+    /// Mid-sentence form of a name ("the Moon", "Copper").
+    fn object_form(&self, lexicon: &Lexicon, constant: &str) -> String;
+
+    /// Text before and after the answer variable in a complete sentence.
+    fn which_frame(&self, lexicon: &Lexicon, atom: &Atom) -> (String, String);
 }

@@ -1,0 +1,17 @@
+#!/bin/sh
+# Compare both loader paths with Lean without writing generated code to source.
+set -eu
+cd "$(dirname "$0")"
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+lamc=../../../../../target/debug/lamc
+cargo build -p lam --features agent --bin lamc
+lean --run Agent.lean > "$tmp/oracle"
+"$lamc" probe.pl --execute > "$tmp/source"
+diff -u "$tmp/oracle" "$tmp/source"
+printf ":- ensure_loaded('%s/probe.pl').\n?- probe,halt.\n" "$PWD" > "$tmp/check.pl"
+"$lamc" "$tmp/check.pl"
+"$lamc" "$tmp/check.lam" > "$tmp/output"
+# The serialized CLI prints the source path before query output.
+sed '1{/^Executing LAM program from file /d;}' "$tmp/output" > "$tmp/serialized"
+diff -u "$tmp/oracle" "$tmp/serialized"

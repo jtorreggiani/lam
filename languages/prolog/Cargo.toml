@@ -17,7 +17,7 @@ unicode-width = { version = "0.2", optional = true }
 json = ["dep:serde_json"]
 clock = ["dep:chrono"]
 network = ["json", "clock", "dep:lam-net", "search", "markdown", "readline"]
-readline = ["dep:rustyline", "dep:dialoguer"]
+readline = ["dep:rustyline", "dep:dialoguer", "rustyline/custom-bindings", "rustix/termios"]
 markdown = ["dep:pulldown-cmark", "dep:unicode-width", "rustix/termios"]
 search = ["dep:regex", "dep:globset", "dep:ignore"]
 shell = ["rustix/process"]

@@ -40,7 +40,8 @@ fn pln_file(source: &str) -> tempfile::NamedTempFile {
         .suffix(".pln")
         .tempfile()
         .expect("could not create temp file");
-    file.write_all(source.as_bytes()).expect("could not write temp file");
+    file.write_all(source.as_bytes())
+        .expect("could not write temp file");
     file
 }
 
@@ -207,4 +208,108 @@ What orbits the Earth?
         .assert()
         .success()
         .stdout("The Moon orbits the Earth.\nPhobos orbits the Earth.\n");
+}
+
+#[test]
+fn joined_rules_and_enumerations_survive_serialization() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("mentors.pln");
+    std::fs::write(
+        &source,
+        include_str!("../languages/prolang/examples/mentors.pln"),
+    )
+    .unwrap();
+    let answers = "Ada recommends Jo.
+Ada recommends the Intern.
+Ada recommends Jo.
+Ada is an advisor.
+I do not have that information.
+";
+    lamc()
+        .arg(&source)
+        .arg("--execute")
+        .assert()
+        .success()
+        .stdout(answers);
+    lamc().arg(&source).assert().success();
+    lamc()
+        .arg(source.with_extension("lam"))
+        .assert()
+        .success()
+        .stdout(predicate::str::contains(answers));
+}
+
+#[test]
+fn later_conditions_guard_new_variables_and_preserve_duplicate_proofs() {
+    let source = pln_file(
+        "A person is a kind of thing.
+A pilot is a kind of person.
+A person can know a person.
+A person can trust a person.
+Amy is a person.
+Ben is a person.
+Cal is a pilot.
+Amy knows Ben.
+Ben knows Amy.
+Ben knows Cal.
+Ben knows Cal.
+If Amy knows a person and the person knows a pilot, then Amy trusts the pilot.
+What does Amy trust?
+What does Cal trust?
+What is a person?",
+    );
+    lamc()
+        .arg(source.path())
+        .arg("--execute")
+        .assert()
+        .success()
+        .stdout(
+            "Amy trusts Cal.
+Amy trusts Cal.
+I do not have that information.
+Amy is a person.
+Ben is a person.
+Cal is a person.
+",
+        );
+}
+
+#[test]
+fn repeated_variable_requires_the_same_entity() {
+    let source = pln_file(
+        "A node is a kind of thing.
+A loop is a kind of node.
+A node can link a node.
+Alpha is a node.
+Beta is a node.
+Alpha links Beta.
+Beta links Beta.
+If a node called X links X, then X is a loop.
+What is a loop?",
+    );
+    lamc()
+        .arg(source.path())
+        .arg("--execute")
+        .assert()
+        .success()
+        .stdout("Beta is a loop.\n");
+}
+
+#[test]
+fn recursive_rules_use_fresh_variables_on_each_call() {
+    let source = pln_file(include_str!("../languages/prolang/examples/routes.pln"));
+    lamc()
+        .arg(source.path())
+        .arg("--execute")
+        .assert()
+        .success()
+        .stdout(
+            "North serves South.
+North serves East.
+North serves West.
+East serves West.
+North serves West.
+South serves West.
+",
+        );
 }
