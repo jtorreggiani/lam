@@ -313,3 +313,159 @@ South serves West.
 ",
         );
 }
+
+#[test]
+fn booking_reviewers_must_oversee_the_applicant_and_control_the_resource() {
+    let team = include_str!("../languages/prolang/examples/team.pln");
+    let answers = "Lin manages Kai.
+Lin oversees Kai.
+Maya oversees Kai.
+Maya controls the Lab.
+Sam controls the Lab.
+Maya reviews the Booking.
+";
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("team.pln");
+    std::fs::write(&source, team).unwrap();
+    lamc()
+        .arg(&source)
+        .arg("--execute")
+        .assert()
+        .success()
+        .stdout(answers);
+    lamc().arg(&source).assert().success();
+    lamc()
+        .arg(source.with_extension("lam"))
+        .assert()
+        .success()
+        .stdout(predicate::str::contains(answers));
+
+    let changed = pln_file(&team.replace("Sam controls the Lab.", "Lin controls the Lab."));
+    lamc()
+        .arg(changed.path())
+        .arg("--execute")
+        .assert()
+        .success()
+        .stdout(predicate::str::ends_with(
+            "Lin reviews the Booking.\nMaya reviews the Booking.\n",
+        ));
+}
+
+#[test]
+fn who_questions_preserve_the_name_who_in_statements() {
+    let source = pln_file(
+        "A person is a kind of thing.
+A person can manage a person.
+Who is a person.
+Lin is a person.
+Who manages Lin.
+Who does Who manage?
+Who is a person?",
+    );
+    lamc()
+        .arg(source.path())
+        .arg("--execute")
+        .assert()
+        .success()
+        .stdout("Who manages Lin.\nWho is a person.\nLin is a person.\n");
+}
+
+#[test]
+fn every_example_runs_directly_and_from_its_image() {
+    let examples =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("languages/prolang/examples");
+    let dir = tempfile::tempdir().unwrap();
+    let mut count = 0;
+    for entry in std::fs::read_dir(examples).unwrap() {
+        let entry = entry.unwrap();
+        if entry.path().extension().is_none_or(|ext| ext != "pln") {
+            continue;
+        }
+        count += 1;
+        let source = dir.path().join(entry.file_name());
+        std::fs::copy(entry.path(), &source).unwrap();
+        let run = lamc().arg(&source).arg("--execute").assert().success();
+        let output = std::str::from_utf8(&run.get_output().stdout).unwrap();
+        assert!(!output.is_empty(), "{source:?}");
+        if entry.file_name() == "budget.pln" {
+            assert_eq!(output, "500.0\n100.0\nYes.\nNo.\n6\n");
+        }
+        lamc().arg(&source).assert().success();
+        let image = lamc().arg(source.with_extension("lam")).assert().success();
+        let saved = std::str::from_utf8(&image.get_output().stdout).unwrap();
+        assert_eq!(saved.split_once('\n').unwrap().1, output, "{source:?}");
+    }
+    assert!(count > 0);
+}
+
+#[test]
+fn formulas_and_knowledge_questions_share_source_order() {
+    let file = pln_file(
+        "A person is a kind of thing.
+Lin is a person.
+Let a = 5.
+Let square(x) = x ^ 2.
+Let distance(a, b) = sqrt(square(a) + square(b)).
+What is distance(3, 4)?
+Is Lin a person?
+Is distance(3,4) = a?
+What is a person?
+What is a?
+What is -2^2 + 2^3^2?
+What is (10 - 2) * 3 // 5?
+What is -10 % 3?
+What is sin(pi/2) + log(e)?
+What is 2.5e-2 * 1e2?
+What is 2 ** -2?
+Is 9007199254740993 != 9007199254740992.0?
+Is 2 < 1?
+Is 1 >= 1?
+Is 1 > 2?
+What is -1152921504606846976?",
+    );
+    lamc().arg(file.path()).arg("--execute").assert().success().stdout(
+        "5.0\nYes. Lin is a person.\nYes.\nLin is a person.\n5\n508\n4\n2\n2.0\n2.5\n0.25\nYes.\nNo.\nYes.\nNo.\n-1152921504606846976\n"
+    );
+}
+
+#[test]
+fn invalid_formulas_fail_check_with_a_line_number() {
+    for (sentence, expected) in [
+        ("Let f(x,x) = x.", "duplicate parameter"),
+        ("Let f(x) = f(x).", "unknown formula"),
+        ("Let rate = 2.", "already defined"),
+        ("Let f(x) = y.", "unknown formula"),
+        ("What is rate(1)?", "expects 0"),
+        ("What is min(1)?", "expects 2"),
+        ("What is 1152921504606846976?", "out of range"),
+        ("What is 1e+?", "exponent"),
+        ("What is (2 + 3?", "expected ')'"),
+        ("Is 1 + 2?", "comparison operator"),
+    ] {
+        let file = pln_file(&format!("Let rate = 1.\n{sentence}"));
+        lamc()
+            .arg(file.path())
+            .arg("--check")
+            .assert()
+            .failure()
+            .stderr(predicate::str::contains("line 2").and(predicate::str::contains(expected)));
+    }
+}
+
+#[test]
+fn numeric_exceptions_abort_instead_of_answering_no() {
+    for (expr, error) in [
+        ("1 / 0", "zero_divisor"),
+        ("sqrt(-1)", "undefined"),
+        ("1152921504606846975 + 1", "int_overflow"),
+    ] {
+        let file = pln_file(&format!("Is {expr} = 0?"));
+        lamc()
+            .arg(file.path())
+            .arg("--execute")
+            .assert()
+            .failure()
+            .stdout("")
+            .stderr(predicate::str::contains(error));
+    }
+}

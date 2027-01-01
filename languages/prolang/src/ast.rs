@@ -14,6 +14,11 @@ pub struct Program {
 
 #[derive(Debug)]
 pub enum Item {
+    Formula {
+        name: String,
+        arity: usize,
+        value: Expr,
+    },
     Fact(Atom),
     Rule(Rule),
     Question(Question),
@@ -55,9 +60,26 @@ pub struct Rule {
 
 #[derive(Debug)]
 pub enum Question {
+    Calculate(Expr),
+    Compare {
+        left: Expr,
+        op: String,
+        right: Expr,
+    },
     /// Ground query: entailed => affirmation, else refusal.
     YesNo(Atom),
     /// Enumeration query with exactly one `Arg::Var(0)` in the atom;
     /// each solution verbalizes as a sentence, none => refusal.
     Which(Atom),
+}
+
+/// Formula parameters are positional. Calls target previously defined
+/// formulas, while operations use the machine's numeric vocabulary.
+#[derive(Debug)]
+pub enum Expr {
+    Integer(i64),
+    Float(lam_core::machine::numeric::Float),
+    Parameter(usize),
+    Operation(String, Vec<Expr>),
+    Call(String, Vec<Expr>),
 }

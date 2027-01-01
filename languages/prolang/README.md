@@ -4,26 +4,114 @@ Prolang is a controlled-English language for describing a domain, stating facts,
 and asking what follows from them. Run the examples from the repository root.
 
 ```sh
-cargo run -- languages/prolang/examples/solar.pln --execute
-cargo run -- languages/prolang/examples/mentors.pln --execute
+cargo run -- languages/prolang/examples/team.pln --execute
 ```
 
 Use `--check` to validate a program. Omit both flags to compile a standalone
-`.lam` file, then run it with `cargo run -- languages/prolang/examples/mentors.lam`.
+`.lam` file, then run it with `cargo run -- languages/prolang/examples/team.lam`.
+
+## Who reviews Kai's lab booking?
+
+In the [team example](examples/team.pln), a reviewer needs two qualifications.
+They must be above the applicant in the chain of command and control the
+requested resource.
+
+```text
+Maya (director, controls the lab)
+├── Lin (manager)
+│   └── Kai (applicant)
+└── Sam (manager, controls the lab)
+```
+
+| Question | Answer | Reason |
+| --- | --- | --- |
+| Who manages Kai? | Lin | Kai reports directly to Lin. |
+| Who oversees Kai? | Lin and Maya | Lin reports to Maya. |
+| Who controls the Lab? | Maya and Sam | Both are listed as resource owners. |
+| Who reviews the Booking? | Maya | Only Maya appears in both lists. |
+
+Try adding `Lin controls the Lab.` after the other resource facts. Run the
+program again and both Lin and Maya will appear as reviewers. The rule
+lists every eligible reviewer. It does not record anyone's approval.
+
+## Build a calculator
+
+The [budget calculator](examples/budget.pln) asks how long the team can
+book eight lab stations at 12.50 credits per station per hour.
+
+```text
+Let budget = 600.
+Let hourly_rate = 12.50.
+Let cost(hours, stations) = hourly_rate * hours * stations.
+Let remaining(hours, stations) = budget - cost(hours, stations).
+
+What is cost(5, 8)?
+What is remaining(5, 8)?
+Is cost(6, 8) <= budget?
+Is cost(7, 8) <= budget?
+What is floor(budget / cost(1, 8))?
+```
+
+Run it with `cargo run -- languages/prolang/examples/budget.pln --execute`.
+
+```text
+500.0
+100.0
+Yes.
+No.
+6
+```
+
+Five hours costs 500 credits and leaves 100. Six hours fits the budget
+exactly. Seven exceeds it. The last expression computes the maximum number
+of whole hours directly.
+
+Use `Let` for a constant or a formula with named inputs. Define each name
+once, before using it. Names start with a lowercase letter and can include
+digits and underscores. Parameters are local to the formula. A formula can
+call earlier formulas, as in the [geometry calculator](examples/geometry.pln).
+Formulas accept numeric values and return a single number. They are evaluated
+when called. Recursive formulas and solving equations for unknowns are
+outside this syntax.
+
+| Expression | Meaning |
+| --- | --- |
+| `What is 2 + 3 * 4?` | Multiplication precedes addition. Use parentheses to group operations. |
+| `What is -2 ^ 2?` | Powers bind before unary signs and associate to the right. The result is −4. |
+| `What is 2 ** -3?` | Floating-point power. Use `^` for exact nonnegative integer powers. |
+| `What is 7 / 2?` | Floating-point division gives 3.5. |
+| `What is 7 // 2?` | Integer division truncates toward zero. |
+| `What is 7 % 2?` | Integer modulo gives 1. The result takes the divisor's sign. |
+| `Is 3 * 4 = 12?` | Compare numbers with `=`, `!=`, `<`, `<=`, `>`, or `>=`. |
+
+Built-in constants are `pi` and `e`. Functions include `abs`, `sign`, `sqrt`,
+`min`, `max`, `exp`, `log` (natural logarithm), `sin`, `cos`, `tan`, `asin`,
+`acos`, `atan`, and `atan2`. Angles use radians. Use `float` to convert a number
+to floating point and `floor`, `ceiling`, `round`, or `truncate` on floats.
+
+Integers range from −2⁶⁰ to 2⁶⁰−1. Decimal and scientific literals such as
+`0.25` and `2.5e-1` use finite binary64 arithmetic, so rounding can affect
+equality. Use integer units for exact quantities. The parser limits the size
+of individual expressions to guard against excessive nesting.
+
+`--check` validates names, argument counts, syntax, and literal ranges.
+Division by zero, invalid function domains, and overflow stop execution.
+A false numeric comparison prints `No.` An unproved knowledge claim still
+prints `I do not have that information.`
 
 ## Describe a domain
 
 ```text
 A person is a kind of thing.
-An engineer is a kind of person.
-A person can mentor a person.
-A person can recommend a person.
+A person can manage a person.
+A person can oversee a person.
 
-Ada is a person.
-Lin is an engineer.
-Jo is a person.
-Ada mentors Lin.
-Lin mentors Jo.
+Maya is a person.
+Lin is a person.
+Kai is a person.
+
+Maya manages Lin.
+Lin manages Kai.
 ```
 
 Declare words before using them. Kinds form a tree rooted at `thing`. An
@@ -35,24 +123,28 @@ its infinitive plus `s`. Use `#` for comments through the end of a line.
 ## Join facts with rules
 
 ```text
-If a person called X mentors a person called Y
-and Y is an engineer
-and Y mentors a person called Z, then X recommends Z.
+If a person called Lead manages a person called Staff,
+then Lead oversees Staff.
 
-What does Ada recommend?
+If a person called Lead manages a person called Manager
+and Manager oversees a person called Staff,
+then Lead oversees Staff.
+
+Who oversees Kai?
 ```
 
-The answer is `Ada recommends Jo.` Both mentoring facts must involve the
-same middle person, and that person must be an engineer.
+The first rule gives `Lin oversees Kai.` The second rule combines
+`Maya manages Lin.` with that result to derive `Maya oversees Kai.`
+The same rule works for additional management levels.
 
-- Each `a person` introduces a fresh variable in a relation. Add `called X`
+- Each `a person` introduces a fresh variable in a relation. Add `called Lead`
   to refer to it again within the rule. Labels are capitalized, case-sensitive,
   and cannot shadow a declared name or article. Different variables may
   match the same entity.
 - Use `the person` when exactly one variable was introduced as a person.
-  Use a declared name such as `Ada` to match a specific individual.
+  Use a declared name such as `Maya` to match a specific individual.
 - Join conditions with `and`. Each condition can test a relation or kind
-  membership. A membership test such as `Y is an engineer` filters matches.
+  membership. A membership test such as `Lead is a director` filters matches.
   Relation signatures are checked against the original declared types.
 - The conclusion can assert one relation or kind membership. Every variable
   in it must already appear in a condition. Several rules can contribute
@@ -60,13 +152,15 @@ same middle person, and that person must be an engineer.
 
 ## Ask questions
 
+For people, you can use `Who` in place of `What`. Both use the same query logic.
+
 | Question | Result |
 | --- | --- |
-| `Does Ada mentor Lin?` | Check a relation |
+| `Does Maya manage Lin?` | Check a relation |
 | `Is Lin a person?` | Check membership, including inherited kinds |
-| `What mentors Lin?` | List subjects |
-| `What does Ada mentor?` | List objects |
-| `What is an engineer?` | List members, including derived memberships |
+| `Who manages Lin?` | List subjects |
+| `Who does Maya manage?` | List objects |
+| `What is a resource?` | List members, including derived memberships |
 
 Questions run in source order against the whole program. A yes/no question
 stops at the first proof. A listing prints one sentence per proof, so the

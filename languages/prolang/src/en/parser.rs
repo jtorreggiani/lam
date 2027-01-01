@@ -11,15 +11,21 @@
 //!   If a person called X knows a person called Y and Y likes X, then X trusts Y.
 //!   Does [the] <Name> <verbinf> [the] <Name>?
 //!   Is [the] <Name> a <kind>?
+//!   Who <verb3s> [the] <Name>?
 //!   What <verb3s> [the] <Name>?
 //!   What does [the] <Name> <verbinf>?
 //!   What is a <kind>?
+//!   Let cost(hours) = hours * 12.50.
+//!   What is cost(4)?
+//!   Is cost(4) <= 100?
 //!
 //! Sentences starting with `a`/`an` declare, `if` states a rule,
-//! `is`/`does`/`what` ask, and a name states a fact — except `is a`
+//! `is`/`does`/`what`/`who` ask, and a name states a fact — except `is a`
 //! after the name, which declares the name's kind. `#` starts a comment
 //! running to end of line. Every sentence is type-checked against the
 //! lexicon as it is parsed, so a program that parses is well-typed.
+
+mod math;
 
 use crate::ast::{Arg, Atom, Item, Pred, Program, Question, Rule};
 use crate::lexicon::Lexicon;
@@ -41,7 +47,7 @@ fn tokenize(source: &str) -> Result<Vec<Token>, String> {
             } else if c.is_ascii_alphabetic() || c == '_' {
                 let mut word = String::new();
                 while let Some(&c) = chars.peek() {
-                    if c.is_ascii_alphabetic() || c == '_' {
+                    if c.is_ascii_alphanumeric() || c == '_' {
                         word.push(c);
                         chars.next();
                     } else {
@@ -49,7 +55,44 @@ fn tokenize(source: &str) -> Result<Vec<Token>, String> {
                     }
                 }
                 tokens.push(Token { text: word, line });
-            } else if matches!(c, '.' | ':' | '?' | ',') {
+            } else if c.is_ascii_digit() {
+                let mut number = String::new();
+                while chars.peek().is_some_and(char::is_ascii_digit) {
+                    number.push(chars.next().unwrap());
+                }
+                // A period terminates a sentence unless followed by a digit.
+                if chars.peek() == Some(&'.')
+                    && chars.clone().nth(1).is_some_and(|c| c.is_ascii_digit())
+                {
+                    number.push(chars.next().unwrap());
+                    while chars.peek().is_some_and(char::is_ascii_digit) {
+                        number.push(chars.next().unwrap());
+                    }
+                }
+                if matches!(chars.peek(), Some('e' | 'E')) {
+                    number.push(chars.next().unwrap());
+                    if matches!(chars.peek(), Some('+' | '-')) {
+                        number.push(chars.next().unwrap());
+                    }
+                    if !chars.peek().is_some_and(char::is_ascii_digit) {
+                        return Err(format!("line {line}: missing exponent digits"));
+                    }
+                    while chars.peek().is_some_and(char::is_ascii_digit) {
+                        number.push(chars.next().unwrap());
+                    }
+                }
+                tokens.push(Token { text: number, line });
+            } else if "+-*/^%=!<>".contains(c) {
+                chars.next();
+                let mut text = c.to_string();
+                if matches!(
+                    (c, chars.peek()),
+                    ('/', Some('/')) | ('*', Some('*')) | ('<' | '>' | '!', Some('='))
+                ) {
+                    text.push(chars.next().unwrap());
+                }
+                tokens.push(Token { text, line });
+            } else if matches!(c, '.' | ':' | '?' | ',' | '(' | ')') {
                 chars.next();
                 tokens.push(Token {
                     text: c.to_string(),
@@ -69,6 +112,7 @@ pub fn parse(source: &str) -> Result<(Program, Lexicon), String> {
         pos: 0,
         lexicon: Lexicon::new(),
         program: Program::default(),
+        formulas: Default::default(),
     };
     parser.run()?;
     Ok((parser.program, parser.lexicon))
@@ -85,6 +129,7 @@ struct Parser {
     pos: usize,
     lexicon: Lexicon,
     program: Program,
+    formulas: std::collections::HashMap<String, usize>,
 }
 
 impl Parser {
@@ -93,12 +138,31 @@ impl Parser {
             let first = self.tokens[self.pos].text.to_lowercase();
             match first.as_str() {
                 "a" | "an" => self.parse_declaration()?,
+                "let"
+                    if self
+                        .tokens
+                        .get(self.pos + 2)
+                        .is_some_and(|t| matches!(t.text.as_str(), "=" | "(")) =>
+                {
+                    let formula = self.formula()?;
+                    self.expect(".")?;
+                    self.program.items.push(formula);
+                }
                 "if" => {
                     let item = self.parse_rule()?;
                     self.expect(".")?;
                     self.program.items.push(item);
                 }
-                "is" | "does" | "what" => {
+                // Older programs may declare a person named Who.
+                "who"
+                    if self.tokens[self.pos..]
+                        .iter()
+                        .find(|t| matches!(t.text.as_str(), "." | "?"))
+                        .is_some_and(|t| t.text == ".") =>
+                {
+                    self.parse_subject_sentence()?
+                }
+                "is" | "does" | "what" | "who" => {
                     let item = self.parse_question()?;
                     self.expect("?")?;
                     self.program.items.push(item);
@@ -280,7 +344,7 @@ impl Parser {
         let token = self.next("a sentence")?;
         if !token.chars().next().is_some_and(|c| c.is_ascii_uppercase()) {
             return Err(self.err_prev(&format!(
-                "a sentence starts with 'A', 'An', 'The', 'If', 'Is', 'Does', 'What' \
+                "a sentence starts with 'A', 'An', 'The', 'If', 'Is', 'Does', 'What', 'Who' \
                  or a capitalized name, got '{token}'"
             )));
         }
@@ -468,6 +532,9 @@ impl Parser {
                 &[],
             )?)))
         } else if self.eat_word("is") {
+            if self.starts_expression() {
+                return self.comparison();
+            }
             let subject = self.name_ref()?;
             self.expect_article()?;
             let kind = self.kind()?;
@@ -475,8 +542,18 @@ impl Parser {
                 pred: Pred::Kind(kind),
                 args: vec![Arg::Constant(subject)],
             })))
-        } else if self.eat_word("what") {
+        } else if self.eat_word("what") || self.eat_word("who") {
+            let what = self.tokens[self.pos - 1].text.eq_ignore_ascii_case("what");
             let atom = if self.eat_word("is") {
+                let membership = self.tokens.get(self.pos).is_some_and(|t| {
+                    t.text.eq_ignore_ascii_case("a") || t.text.eq_ignore_ascii_case("an")
+                }) && self
+                    .tokens
+                    .get(self.pos + 1)
+                    .is_some_and(|t| t.text.starts_with(|c: char| c.is_ascii_lowercase()));
+                if what && !membership {
+                    return Ok(Item::Question(Question::Calculate(self.expression(&[])?)));
+                }
                 self.expect_article()?;
                 Atom {
                     pred: Pred::Kind(self.kind()?),
@@ -509,7 +586,9 @@ impl Parser {
                 .tokens
                 .get(self.pos)
                 .map_or("end of input", |t| t.text.as_str());
-            Err(self.err_here(&format!("expected 'does', 'is' or 'what', got '{got}'")))
+            Err(self.err_here(&format!(
+                "expected 'does', 'is', 'what' or 'who', got '{got}'"
+            )))
         }
     }
 }

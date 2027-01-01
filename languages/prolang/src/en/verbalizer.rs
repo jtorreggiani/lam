@@ -48,6 +48,10 @@ impl Surface for English {
         }
     }
 
+    fn comparison_answer(&self, holds: bool) -> String {
+        if holds { "Yes." } else { "No." }.into()
+    }
+
     fn refusal(&self) -> String {
         "I do not have that information.".to_string()
     }

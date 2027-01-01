@@ -1,0 +1,16 @@
+# The team has 600 credits for lab bookings.
+Let budget = 600.
+Let hourly_rate = 12.50.
+Let cost(hours, stations) = hourly_rate * hours * stations.
+Let remaining(hours, stations) = budget - cost(hours, stations).
+
+# Eight stations for five hours.
+What is cost(5, 8)?
+What is remaining(5, 8)?
+
+# Can we extend the session to six hours? Seven?
+Is cost(6, 8) <= budget?
+Is cost(7, 8) <= budget?
+
+# Maximum whole hours for eight stations.
+What is floor(budget / cost(1, 8))?

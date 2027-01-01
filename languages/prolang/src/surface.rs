@@ -15,6 +15,9 @@ pub trait Surface {
     /// the claim nor its negation.
     fn refusal(&self) -> String;
 
+    /// Numeric comparisons have a definite truth value.
+    fn comparison_answer(&self, holds: bool) -> String;
+
     /// Sentence-initial form of a name ("The Moon", "Copper").
     fn subject_form(&self, lexicon: &Lexicon, constant: &str) -> String;
 

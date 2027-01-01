@@ -11,7 +11,7 @@
 //!   solution (which-questions), or the refusal; `main/0` runs them in
 //!   source order.
 
-use crate::ast::{Arg, Atom, Item, Pred, Program, Question};
+use crate::ast::{Arg, Atom, Expr, Item, Pred, Program, Question};
 use crate::lexicon::{Lexicon, ROOT_KIND};
 use crate::surface::Surface;
 use lam_prolog::ast::{Clause, Term};
@@ -35,6 +35,34 @@ fn atom_term(atom: &Atom) -> Term {
 
 fn write_text(text: String) -> Term {
     Term::Compound("write".to_string(), vec![Term::Atom(text)])
+}
+
+fn parameter(index: usize) -> Term {
+    Term::Var(format!("P{index}"))
+}
+
+// Evaluate arguments left-to-right. Each operation or formula call
+// produces one numeric result in a fresh clause-local variable.
+fn numeric_value(expr: &Expr, body: &mut Vec<Term>) -> Term {
+    match expr {
+        Expr::Integer(n) => Term::Number(*n),
+        Expr::Float(n) => Term::Float(*n),
+        Expr::Parameter(i) => parameter(*i),
+        Expr::Operation(name, operands) | Expr::Call(name, operands) => {
+            let mut args: Vec<_> = operands.iter().map(|e| numeric_value(e, body)).collect();
+            let result = Term::Var(format!("T{}", body.len()));
+            if matches!(expr, Expr::Call(..)) {
+                args.push(result.clone());
+                body.push(Term::Compound(format!("prolang_math_{name}"), args));
+            } else {
+                body.push(Term::Compound(
+                    "is".into(),
+                    vec![result.clone(), Term::Compound(name.clone(), args)],
+                ));
+            }
+            result
+        }
+    }
 }
 
 pub fn lower(program: &Program, lexicon: &Lexicon, surface: &dyn Surface) -> Vec<Clause> {
@@ -65,6 +93,17 @@ pub fn lower(program: &Program, lexicon: &Lexicon, surface: &dyn Surface) -> Vec
 
     for item in &program.items {
         match item {
+            Item::Formula { name, arity, value } => {
+                let mut args: Vec<_> = (0..*arity).map(parameter).collect();
+                let mut body = Vec::new();
+                args.push(numeric_value(value, &mut body));
+                let head = Term::Compound(format!("prolang_math_{name}"), args);
+                clauses.push(if body.is_empty() {
+                    Clause::Fact { head }
+                } else {
+                    Clause::Rule { head, body }
+                });
+            }
             Item::Fact(atom) => {
                 let Pred::Relation(verb) = &atom.pred else {
                     unreachable!("facts are relations");
@@ -121,6 +160,38 @@ pub fn lower(program: &Program, lexicon: &Lexicon, surface: &dyn Surface) -> Vec
                 let head = || Term::Atom(name.clone());
                 let refusal = vec![write_text(surface.refusal()), Term::Atom("nl".to_string())];
                 match question {
+                    Question::Calculate(expr) => {
+                        let mut body = Vec::new();
+                        let value = numeric_value(expr, &mut body);
+                        body.push(Term::Compound("write".into(), vec![value]));
+                        body.push(Term::Atom("nl".into()));
+                        clauses.push(Clause::Rule { head: head(), body });
+                    }
+                    Question::Compare { left, op, right } => {
+                        let mut body = Vec::new();
+                        let lhs = numeric_value(left, &mut body);
+                        let rhs = numeric_value(right, &mut body);
+                        let symbol = match op.as_str() {
+                            "<=" => "=<",
+                            "=" => "=:=",
+                            "!=" => "=\\=",
+                            other => other,
+                        };
+                        body.extend([
+                            Term::Compound(symbol.into(), vec![lhs, rhs]),
+                            Term::Atom("!".into()),
+                            write_text(surface.comparison_answer(true)),
+                            Term::Atom("nl".into()),
+                        ]);
+                        clauses.push(Clause::Rule { head: head(), body });
+                        clauses.push(Clause::Rule {
+                            head: head(),
+                            body: vec![
+                                write_text(surface.comparison_answer(false)),
+                                Term::Atom("nl".into()),
+                            ],
+                        });
+                    }
                     Question::YesNo(atom) => {
                         clauses.push(Clause::Rule {
                             head: head(),

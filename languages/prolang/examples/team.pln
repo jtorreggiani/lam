@@ -1,0 +1,50 @@
+# Kai wants to book the lab. Who should review the booking?
+A person is a kind of thing.
+A resource is a kind of thing.
+A request is a kind of thing.
+
+A person can manage a person.
+A person can oversee a person.
+A person can control a resource.
+A person can submit a request.
+A request can require a resource.
+A person can review a request.
+
+Maya is a person.
+Lin is a person.
+Kai is a person.
+Sam is a person.
+The Lab is a resource.
+The Booking is a request.
+
+# Maya leads two teams. Lin is Kai's direct manager.
+Maya manages Lin.
+Maya manages Sam.
+Lin manages Kai.
+
+# Both Maya and Sam control the lab.
+Maya controls the Lab.
+Sam controls the Lab.
+Kai submits the Booking.
+The Booking requires the Lab.
+
+# A manager oversees direct reports and everyone below them.
+If a person called Lead manages a person called Staff,
+then Lead oversees Staff.
+
+If a person called Lead manages a person called Manager
+and Manager oversees a person called Staff,
+then Lead oversees Staff.
+
+# A reviewer must be in the applicant's chain of command
+# and control the resource named in that specific request.
+If a person called Applicant submits a request
+and the request requires a resource
+and a person called Reviewer oversees Applicant
+and Reviewer controls the resource,
+then Reviewer reviews the request.
+
+Who manages Kai?
+Who oversees Kai?
+Who controls the Lab?
+Who reviews the Booking?

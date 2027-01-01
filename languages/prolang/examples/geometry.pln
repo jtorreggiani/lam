@@ -1,0 +1,10 @@
+# A right triangle, with both legs measured in metres.
+Let square(x) = x ^ 2.
+Let hypotenuse(a, b) = sqrt(square(a) + square(b)).
+Let area(a, b) = a * b / 2.
+Let perimeter(a, b) = a + b + hypotenuse(a, b).
+
+What is hypotenuse(3, 4)?
+What is area(3, 4)?
+What is perimeter(3, 4)?
+Is hypotenuse(5, 12) = 13?
