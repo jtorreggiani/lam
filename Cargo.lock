@@ -753,6 +753,7 @@ dependencies = [
  "mimalloc",
  "predicates",
  "quickcheck",
+ "serde_json",
  "tempfile",
 ]
 

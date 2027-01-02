@@ -1,0 +1,121 @@
+{
+  "$schema": "https://raw.githubusercontent.com/martinring/tmlanguage/master/tmlanguage.json",
+  "name": "Prolang",
+  "scopeName": "source.prolang",
+  "patterns": [
+    { "include": "#comment" },
+    { "include": "#formula-statement" },
+    { "include": "#quantified-statement" },
+    { "include": "#string" },
+    { "include": "#function-call" },
+    { "include": "#control-words" },
+    { "include": "#grammar-words" },
+    { "include": "#number" },
+    { "include": "#operator" },
+    { "include": "#entity" },
+    { "include": "#terminator" }
+  ],
+  "repository": {
+    "comment": {
+      "match": "#.*$",
+      "name": "comment.line.number-sign.prolang"
+    },
+    "formula-statement": {
+      "comment": "Let formulas. Bodies are pure arithmetic over lowercase parameters, so English grammar words are not highlighted here (a parameter may be literally named 'a').",
+      "begin": "(?i)\\b(let)\\b",
+      "beginCaptures": {
+        "1": { "name": "keyword.control.prolang" }
+      },
+      "end": "[.?]",
+      "endCaptures": {
+        "0": { "name": "punctuation.terminator.statement.prolang" }
+      },
+      "patterns": [
+        { "include": "#comment" },
+        { "include": "#string" },
+        { "include": "#function-call" },
+        { "include": "#number" },
+        { "include": "#operator" },
+        { "include": "#variable" }
+      ]
+    },
+    "quantified-statement": {
+      "comment": "Rules, queries with bindings, and relation definitions. Inside these statements capitalized tokens are logic variables, not declared entities. Statements span lines until their . or ? terminator.",
+      "begin": "(?i)\\b(if|find|define)\\b",
+      "beginCaptures": {
+        "1": { "name": "keyword.control.prolang" }
+      },
+      "end": "[.?]",
+      "endCaptures": {
+        "0": { "name": "punctuation.terminator.statement.prolang" }
+      },
+      "patterns": [
+        { "include": "#comment" },
+        { "include": "#string" },
+        { "include": "#function-call" },
+        { "include": "#the-entity" },
+        { "include": "#control-words" },
+        { "include": "#grammar-words" },
+        { "include": "#number" },
+        { "include": "#operator" },
+        { "include": "#variable" }
+      ]
+    },
+    "the-entity": {
+      "comment": "Inside a rule, 'the <Name>' references a declared entity, while a bare capitalized token is a logic variable.",
+      "match": "\\b((?i:the))\\s+([A-Z][A-Za-z0-9_]*)\\b",
+      "captures": {
+        "1": { "name": "keyword.other.prolang" },
+        "2": { "name": "entity.name.type.entity.prolang" }
+      }
+    },
+    "control-words": {
+      "comment": "Words that shape the statement: rule connectives and question openers.",
+      "match": "(?i)\\b(if|then|let|define|find|where|does|what|who)\\b",
+      "name": "keyword.control.prolang"
+    },
+    "grammar-words": {
+      "comment": "Controlled-English scaffolding; themes render these subdued so content words stand out.",
+      "match": "(?i)\\b(is|an|a|the|kind|of|can|has|type|as|and|called|compute|computed)\\b",
+      "name": "keyword.other.prolang"
+    },
+    "function-call": {
+      "comment": "Formal relation or formula invocation: a lowercase word followed by an argument list.",
+      "match": "\\b[a-z][a-z0-9_]*(?=\\s*\\()",
+      "name": "entity.name.function.prolang"
+    },
+    "entity": {
+      "comment": "Capitalized identifier outside a rule/query: a declared name.",
+      "match": "\\b[A-Z][A-Za-z0-9_]*\\b",
+      "name": "entity.name.type.entity.prolang"
+    },
+    "variable": {
+      "comment": "Capitalized identifier inside a rule, Find query or Define signature: a logic variable.",
+      "match": "\\b[A-Z][A-Za-z0-9_]*\\b",
+      "name": "variable.other.prolang"
+    },
+    "string": {
+      "begin": "\"",
+      "end": "\"",
+      "name": "string.quoted.double.prolang",
+      "patterns": [
+        {
+          "match": "\\\\[\"\\\\]",
+          "name": "constant.character.escape.prolang"
+        }
+      ]
+    },
+    "number": {
+      "match": "\\b\\d+(\\.\\d+)?([eE][+-]?\\d+)?",
+      "name": "constant.numeric.prolang"
+    },
+    "operator": {
+      "match": "<=|>=|!=|\\*\\*|//|[=<>+*/%^-]",
+      "name": "keyword.operator.prolang"
+    },
+    "terminator": {
+      "match": "[.?]",
+      "name": "punctuation.terminator.statement.prolang"
+    }
+  }
+}

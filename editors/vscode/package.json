@@ -1,0 +1,40 @@
+{
+  "name": "prolang",
+  "displayName": "Prolang",
+  "description": "Syntax highlighting for Prolang (.pln) controlled-English logic programs from the LAM project.",
+  "version": "0.1.0",
+  "publisher": "lam",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/jtorreggiani/lam"
+  },
+  "engines": {
+    "vscode": "^1.75.0"
+  },
+  "categories": [
+    "Programming Languages"
+  ],
+  "contributes": {
+    "languages": [
+      {
+        "id": "prolang",
+        "aliases": [
+          "Prolang",
+          "prolang"
+        ],
+        "extensions": [
+          ".pln"
+        ],
+        "configuration": "./language-configuration.json"
+      }
+    ],
+    "grammars": [
+      {
+        "language": "prolang",
+        "scopeName": "source.prolang",
+        "path": "./syntaxes/prolang.tmLanguage.json"
+      }
+    ]
+  }
+}

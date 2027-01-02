@@ -22,6 +22,10 @@ See the [language specification](SPECIFICATION.md) for the semantics and
 instructions for regenerating the grammar. The [Prolog comparison](PARITY.md)
 tracks supported operations and remaining gaps.
 
+A [VSCode extension](../../editors/vscode/README.md) provides syntax
+highlighting for `.pln` files; `tests/test_prolang_tm_grammar.rs` keeps its
+keyword lists in sync with the Pest grammar.
+
 ## Which assignments need a budget review?
 
 The [project example](examples/projects.pln) joins allocations, hourly rates,
