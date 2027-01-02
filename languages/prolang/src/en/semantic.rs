@@ -1,9 +1,10 @@
 //! Resolve the grammar's named nodes in source order. Only this pass knows
 //! about declarations, variable scope, relation signatures and formulas.
+mod goals;
 mod math;
 
 use super::parser::{Node, Rule as R};
-use crate::ast::{Arg, Atom, Item, Pred, Program, Question, Rule};
+use crate::ast::{Arg, Atom, Item, Pred, Program, Question, Type};
 use crate::lexicon::Lexicon;
 use std::collections::HashMap;
 
@@ -13,7 +14,8 @@ fn error(node: &Node, message: impl std::fmt::Display) -> String {
 
 #[derive(Default)]
 struct Scope {
-    kinds: Vec<String>,
+    types: Vec<Type>,
+    introduced: Vec<(String, usize)>,
     labels: HashMap<String, usize>,
 }
 
@@ -64,26 +66,25 @@ pub(super) fn analyze(root: Node) -> Result<(Program, Lexicon), String> {
                 continue;
             }
             R::formula => symbols.formula(node)?,
-            R::conditional => {
-                let mut scope = Scope::default();
-                let head = parts.next_back().unwrap();
-                let body = parts
-                    .map(|atom| symbols.atom(atom, &mut scope, true))
-                    .collect::<Result<_, _>>()?;
-                let head = symbols.atom(head, &mut scope, false)?;
-                Item::Rule(Rule {
-                    vars: scope.kinds,
-                    body,
-                    head,
-                })
+            R::definition | R::property_decl => {
+                symbols.signature(node)?;
+                continue;
             }
-            R::calculation => Item::Question(Question::Calculate(
-                symbols.expression(parts.next().unwrap(), &[])?,
-            )),
+            R::yes_call
+            | R::conditional
+            | R::find
+            | R::property_question
+            | R::call_fact
+            | R::property_fact => symbols.statement(node)?,
+            R::calculation => Item::Question(Question::Calculate(symbols.expression(
+                parts.next().unwrap(),
+                &[],
+                &Scope::default(),
+            )?)),
             R::comparison => Item::Question(Question::Compare {
-                left: symbols.expression(parts.next().unwrap(), &[])?,
+                left: symbols.expression(parts.next().unwrap(), &[], &Scope::default())?,
                 op: parts.next().unwrap().as_str().into(),
-                right: symbols.expression(parts.next().unwrap(), &[])?,
+                right: symbols.expression(parts.next().unwrap(), &[], &Scope::default())?,
             }),
             R::yes_kind | R::list_kind => {
                 let pred = Pred::Kind(symbols.kind(&parts.next_back().unwrap())?);
@@ -149,7 +150,7 @@ impl Symbols {
         infinitive: bool,
         subject: Arg,
         object: Arg,
-        vars: &[String],
+        vars: &[Type],
     ) -> Result<Atom, String> {
         let word = node.as_str();
         let verb = if infinitive {
@@ -174,7 +175,16 @@ impl Symbols {
                 Arg::Constant(c) => &self.lexicon.name(c).unwrap().kind,
                 // A query's open position ranges over its signature.
                 Arg::Var(_) if vars.is_empty() => continue,
-                Arg::Var(i) => &vars[*i],
+                Arg::Var(i) => match &vars[*i] {
+                    Type::Entity(kind) => kind,
+                    _ => {
+                        return Err(error(
+                            &node,
+                            format!("type error: the {position} must be a {expected}"),
+                        ))
+                    }
+                },
+                _ => return Err(error(&node, "type error: expected an entity")),
             };
             if !self.lexicon.is_subkind(kind, expected) {
                 return Err(error(
@@ -191,23 +201,6 @@ impl Symbols {
         })
     }
 
-    fn atom(&self, node: Node, scope: &mut Scope, introduce: bool) -> Result<Atom, String> {
-        let mut parts = node.into_inner();
-        let subject = self.argument(parts.next().unwrap(), scope, introduce)?;
-        let predicate = parts.next().unwrap();
-        let membership = predicate.as_rule() == R::membership;
-        let mut args = predicate.into_inner();
-        let word = args.next().unwrap();
-        if membership {
-            return Ok(Atom {
-                pred: Pred::Kind(self.kind(&word)?),
-                args: vec![subject],
-            });
-        }
-        let object = self.argument(args.next().unwrap(), scope, introduce)?;
-        self.relation(word, false, subject, object, &scope.kinds)
-    }
-
     fn argument(&self, node: Node, scope: &mut Scope, introduce: bool) -> Result<Arg, String> {
         let mut parts = node.clone().into_inner();
         match node.as_rule() {
@@ -216,7 +209,7 @@ impl Symbols {
                     return Err(error(&node, "cannot introduce a variable in the then-part"));
                 }
                 let kind = self.kind(&parts.next().unwrap())?;
-                let index = scope.kinds.len();
+                let index = scope.types.len();
                 if let Some(label) = parts.next() {
                     let text = label.as_str();
                     let key = text.to_ascii_lowercase();
@@ -232,13 +225,14 @@ impl Symbols {
                         return Err(error(&label, format!("duplicate variable label '{text}'")));
                     }
                 }
-                scope.kinds.push(kind);
+                scope.introduced.push((kind.clone(), index));
+                scope.types.push(Type::Entity(kind));
                 Ok(Arg::Var(index))
             }
             R::reference => {
                 let kind = self.kind(&parts.next().unwrap())?;
-                let mut matches = scope.kinds.iter().enumerate().filter(|(_, k)| **k == kind);
-                let Some((index, _)) = matches.next() else {
+                let mut matches = scope.introduced.iter().filter(|(k, _)| *k == kind);
+                let Some((_, index)) = matches.next() else {
                     return Err(error(
                         &node,
                         format!("'the {kind}' does not refer to anything in the if-part"),
@@ -250,7 +244,7 @@ impl Symbols {
                         format!("ambiguous reference 'the {kind}', use a variable label"),
                     ));
                 }
-                Ok(Arg::Var(index))
+                Ok(Arg::Var(*index))
             }
             R::entity => match scope.labels.get(node.as_str()) {
                 Some(i) => Ok(Arg::Var(*i)),

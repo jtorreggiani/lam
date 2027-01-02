@@ -1,7 +1,7 @@
 //! Bind parameters and validate numeric operations in the grammar's
 //! precedence tree. Definitions become visible only after their body.
-use super::{error, Node, Symbols, R};
-use crate::ast::{Expr, Item};
+use super::{error, Node, Scope, Symbols, R};
+use crate::ast::{Expr, Item, Type};
 use lam_core::machine::{
     arithmetic::{MAX_INTEGER, MIN_INTEGER},
     numeric::Float,
@@ -43,19 +43,24 @@ impl Symbols {
                 params.push(param);
             }
         }
-        let value = self.expression(body, &params)?;
+        let value = self.expression(body, &params, &Scope::default())?;
         let arity = params.len();
         self.formulas.insert(name.clone(), arity);
         Ok(Item::Formula { name, arity, value })
     }
 
-    pub(super) fn expression(&self, node: Node, params: &[String]) -> Result<Expr, String> {
+    pub(super) fn expression(
+        &self,
+        node: Node,
+        params: &[String],
+        scope: &Scope,
+    ) -> Result<Expr, String> {
         let mut parts = node.clone().into_inner();
         match node.as_rule() {
             R::sum | R::product | R::power => {
-                let mut value = self.expression(parts.next().unwrap(), params)?;
+                let mut value = self.expression(parts.next().unwrap(), params, scope)?;
                 while let Some(op) = parts.next() {
-                    let rhs = self.expression(parts.next().unwrap(), params)?;
+                    let rhs = self.expression(parts.next().unwrap(), params, scope)?;
                     let op = if op.as_str() == "%" {
                         "mod"
                     } else {
@@ -76,14 +81,14 @@ impl Symbols {
                     signs.next();
                     Expr::Integer(MIN_INTEGER)
                 } else {
-                    self.expression(power, params)?
+                    self.expression(power, params, scope)?
                 };
                 for sign in signs {
                     value = Expr::Operation(sign.as_str().into(), vec![value]);
                 }
                 Ok(value)
             }
-            R::group => self.expression(parts.next().unwrap(), params),
+            R::group => self.expression(parts.next().unwrap(), params, scope),
             R::number => {
                 let text = node.as_str();
                 if text.contains(['.', 'e', 'E']) {
@@ -97,6 +102,20 @@ impl Symbols {
                         .map(Expr::Integer)
                         .ok_or_else(|| error(&node, "integer literal out of range"))
                 }
+            }
+            R::name => {
+                let name = node.as_str();
+                let index = *scope
+                    .labels
+                    .get(name)
+                    .ok_or_else(|| error(&node, format!("unbound numeric variable '{name}'")))?;
+                if !matches!(scope.types[index], Type::Number) {
+                    return Err(error(
+                        &node,
+                        format!("type error: '{name}' must be numeric"),
+                    ));
+                }
+                Ok(Expr::Variable(index))
             }
             R::symbol => {
                 let id = parts.next().unwrap();
@@ -119,7 +138,7 @@ impl Symbols {
                 let mut args = Vec::new();
                 if let Some(list) = arguments {
                     for arg in list.into_inner().filter(|arg| arg.as_rule() == R::sum) {
-                        args.push(self.expression(arg, params)?);
+                        args.push(self.expression(arg, params, scope)?);
                     }
                 }
                 if args.len() != arity {

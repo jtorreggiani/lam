@@ -1,9 +1,6 @@
-//! Prolang: a controlled-English knowledge programming language on the
-//! LAM. Programs are English sentences — declarations build a typed
-//! lexicon, facts and rules build a knowledge base, questions compile to
-//! queries — and answers come back as English sentences. A question the
-//! knowledge base cannot entail is answered "I do not have that
-//! information." rather than "No": non-entailment is not falsity.
+//! Prolang compiles controlled English and formal relations to LAM.
+//! Answers can be sentences, scalar values, or projected rows. An
+//! unproved knowledge claim yields "I do not have that information."
 //!
 //! The crate is split along the multilingual seam: `ast` and `lexicon`
 //! are language-neutral, `surface::Surface` is the verbalization
@@ -25,18 +22,17 @@ use std::path::Path;
 
 pub type Program = lam_core::machine::Program<lam_prolog::Prolog>;
 
+/// Serialized instructions and their predicate entry points.
+pub type CompiledProgram = (Vec<Instruction>, HashMap<String, Vec<usize>>);
+
 /// Compiles prolang source into LAM instructions plus the predicate
 /// table, mirroring `compile_prolog`.
-pub fn compile_prolang(
-    source: &str,
-) -> Result<(Vec<Instruction>, HashMap<String, Vec<usize>>), Box<dyn Error>> {
+pub fn compile_prolang(source: &str) -> Result<CompiledProgram, Box<dyn Error>> {
     let (program, lexicon) = en::parse(source)?;
     lam_prolog::compiler::compile_ast(compiler::lower(&program, &lexicon, &en::English))
 }
 
-pub fn compile_prolang_file(
-    path: &Path,
-) -> Result<(Vec<Instruction>, HashMap<String, Vec<usize>>), Box<dyn Error>> {
+pub fn compile_prolang_file(path: &Path) -> Result<CompiledProgram, Box<dyn Error>> {
     compile_prolang(&std::fs::read_to_string(path)?)
 }
 

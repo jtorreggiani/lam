@@ -3,7 +3,8 @@
 //! a tree rooted at `thing`, and relations carry a typed signature that
 //! the resolver checks for facts, rules, and questions.
 
-use std::collections::HashMap;
+use crate::ast::Type;
+use std::collections::{BTreeMap, HashMap};
 
 pub const ROOT_KIND: &str = "thing";
 
@@ -38,6 +39,7 @@ pub struct NameEntry {
 /// code and answers are deterministic.
 #[derive(Debug)]
 pub struct Lexicon {
+    pub(crate) signatures: BTreeMap<String, Vec<Type>>,
     kinds: HashMap<String, String>, // kind -> parent kind
     kind_order: Vec<String>,
     relations: HashMap<String, Relation>, // key: third-person singular
@@ -56,6 +58,7 @@ impl Default for Lexicon {
 impl Lexicon {
     pub fn new() -> Self {
         Lexicon {
+            signatures: BTreeMap::new(),
             kinds: HashMap::new(),
             kind_order: Vec::new(),
             relations: HashMap::new(),

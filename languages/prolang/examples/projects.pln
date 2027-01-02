@@ -1,0 +1,43 @@
+# A manager checks the estimated cost of each assignment.
+A person is a kind of thing.
+An employee is a kind of person.
+A project is a kind of thing.
+A person can manage an employee.
+An employee has an hourly rate of type number.
+An employee has a title of type text.
+A project has a budget of type number.
+
+Define allocation(Employee as employee, Project as project, Hours as number).
+Define estimate(Employee as employee, Project as project, Cost as number).
+
+Maya is a person.
+Lin is an employee.
+Kai is an employee.
+Apollo is a project.
+Maya manages Lin.
+Maya manages Kai.
+Lin has an hourly rate of 125.
+Kai has an hourly rate of 100.
+Lin has a title of "Team Lead".
+Apollo has a budget of 10000.
+
+allocation(Lin, Apollo, 40).
+allocation(Kai, Apollo, 30).
+
+Let labor_cost(hours, rate) = hours * rate.
+
+If allocation(Employee, Project, Hours)
+and Employee has an hourly rate of Rate
+and compute Cost as labor_cost(Hours, Rate),
+then estimate(Employee, Project, Cost).
+
+What is the title of Lin?
+What is the budget of Apollo?
+Find Employee and Cost where estimate(Employee, Apollo, Cost)?
+
+# Which assignments consume more than 40 percent of a project's budget?
+Find Manager, Employee, Project and Cost where
+    estimate(Employee, Project, Cost)
+    and Manager manages Employee
+    and Project has a budget of Budget
+    and Cost > Budget * 0.4?

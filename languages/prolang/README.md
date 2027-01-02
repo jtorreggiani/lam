@@ -19,7 +19,102 @@ program. Run `cargo run -- path/to/program.pln --check` to catch undeclared
 words, ambiguous variables, and invalid formula calls before execution.
 
 See the [language specification](SPECIFICATION.md) for the semantics and
-instructions for regenerating the grammar.
+instructions for regenerating the grammar. The [Prolog comparison](PARITY.md)
+tracks supported operations and remaining gaps.
+
+## Which assignments need a budget review?
+
+The [project example](examples/projects.pln) joins allocations, hourly rates,
+budgets, and reporting lines. Run it from the repository root.
+
+```sh
+cargo run -- languages/prolang/examples/projects.pln --execute
+```
+
+Use a property for a value associated with an entity. Use a named relation
+when several values belong to the same fact.
+
+```text
+An employee is a kind of thing.
+A project is a kind of thing.
+An employee has an hourly rate of type number.
+An employee has a title of type text.
+Define allocation(Employee as employee, Project as project, Hours as number).
+
+Lin is an employee.
+Apollo is a project.
+Lin has an hourly rate of 125.
+Lin has a title of "Team Lead".
+allocation(Lin, Apollo, 40).
+
+What is the title of Lin?
+Find Employee and Cost where
+    allocation(Employee, Apollo, Hours)
+    and Employee has an hourly rate of Rate
+    and compute Cost as Hours * Rate?
+```
+
+The first question prints `"Team Lead"`. The second prints
+`Employee = Lin, Cost = 5000.` The repeated `Employee` matches the same
+individual in both conditions. The result includes just the requested fields.
+
+The full program gives the calculation a name so other queries can reuse it.
+
+```text
+Define estimate(Employee as employee, Project as project, Cost as number).
+Let labor_cost(hours, rate) = hours * rate.
+
+If allocation(Employee, Project, Hours)
+and Employee has an hourly rate of Rate
+and compute Cost as labor_cost(Hours, Rate),
+then estimate(Employee, Project, Cost).
+```
+
+The final query selects assignments that individually consume more than 40%
+of their project's budget. It returns the responsible manager as well.
+
+```text
+Find Manager, Employee, Project and Cost where
+    estimate(Employee, Project, Cost)
+    and Manager manages Employee
+    and Project has a budget of Budget
+    and Cost > Budget * 0.4?
+```
+
+```text
+Manager = Maya, Employee = Lin, Project = Apollo, Cost = 5000.
+```
+
+For another use of the same data model, the [payroll example](examples/payroll.pln)
+derives a weekly pay property from hours and an overtime formula. It then
+finds each manager whose report earned more than 1,200 that week.
+
+### Choosing a query
+
+| Question | Result |
+| --- | --- |
+| `Does allocation(Lin, Apollo, 40)?` | Check a specific assignment |
+| `What is the hourly rate of Lin?` | List the matching property values |
+| `Find Worker where allocation(Worker, Apollo, Hours)?` | One row per matching assignment |
+| `Find Worker and Hours where allocation(Worker, Apollo, Hours) and Hours > 35?` | Filter and project two columns |
+
+Declared names such as `Lin` are constants. Other capitalized arguments in
+a `Find` query bind variables. Use a different variable label if the spelling
+is already a name. Every projected variable must be bound by the conditions.
+Use `compute Total as ...` to bind a fresh number and `=` to compare two
+known numbers. Conditions run from left to right.
+
+### Structured values
+
+```text
+Define reading(Device as symbol, Location as compound, Value as number).
+reading(sensor1, point(2, 3), 18.5).
+Find Device and Y where reading(Device, point(2, Y), Value) and Value > 18?
+```
+
+This prints `Device = sensor1, Y = 3.` The pattern fixes the first coordinate
+and binds the second. A compound in a relation is data, even when its name
+also identifies a mathematical function.
 
 ## Who reviews Kai's lab booking?
 
@@ -156,7 +251,7 @@ The same rule works for additional management levels.
   Use a declared name such as `Maya` to match a specific individual.
 - Join conditions with `and`. Each condition can test a relation or kind
   membership. A membership test such as `Lead is a director` filters matches.
-  Relation signatures are checked against the original declared types.
+  Successful membership tests can narrow a variable’s kind for later conditions.
 - The conclusion can assert one relation or kind membership. Every variable
   in it must already appear in a condition. Several rules can contribute
   answers to the same question.

@@ -11,7 +11,7 @@ use pest::{
 // generated language. The flat scan reuses the grammar's lexical rules.
 #[grammar_inline = r#"
 file = { SOI ~ root ~ EOI }
-scan = _{ SOI ~ (comment | number | comparator | boundary | add_op | pow_op | mul_op | opening | ANY)* ~ EOI }
+scan = _{ SOI ~ (text | comment | number | comparator | boundary | add_op | pow_op | mul_op | opening | ANY)* ~ EOI }
 boundary = { "." | "?" }
 opening = { "(" }
 "#]

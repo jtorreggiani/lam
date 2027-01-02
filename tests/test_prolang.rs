@@ -387,6 +387,12 @@ fn every_example_runs_directly_and_from_its_image() {
         let run = lamc().arg(&source).arg("--execute").assert().success();
         let output = std::str::from_utf8(&run.get_output().stdout).unwrap();
         assert!(!output.is_empty(), "{source:?}");
+        if entry.file_name() == "payroll.pln" {
+            assert_eq!(
+                output,
+                "Maya\n1000.0\nManager = Maya, Worker = Kai, Pay = 1425.0.\n"
+            );
+        }
         if entry.file_name() == "budget.pln" {
             assert_eq!(output, "500.0\n100.0\nYes.\nNo.\n6\n");
         }
@@ -500,4 +506,186 @@ Is Hydrogen a thing?",
         .assert()
         .success()
         .stdout(predicate::str::ends_with(answers));
+}
+
+fn check_both_paths(program: &str, expected: &str) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("query.pln");
+    std::fs::write(&path, program).unwrap();
+    lamc()
+        .arg(&path)
+        .arg("--execute")
+        .assert()
+        .success()
+        .stdout(expected.to_string());
+    lamc().arg(&path).assert().success();
+    let image = lamc().arg(path.with_extension("lam")).assert().success();
+    let text = std::str::from_utf8(&image.get_output().stdout).unwrap();
+    assert_eq!(text.split_once('\n').unwrap().1, expected);
+}
+
+#[test]
+fn project_costs_join_properties_formulas_and_reporting_lines() {
+    check_both_paths(include_str!("../languages/prolang/examples/projects.pln"),
+        "\"Team Lead\"\n10000\nEmployee = Lin, Cost = 5000.\nEmployee = Kai, Cost = 3000.\nManager = Maya, Employee = Lin, Project = Apollo, Cost = 5000.\n");
+}
+
+#[test]
+fn nested_data_preserves_sharing_and_distinguishes_symbols_text_and_entities() {
+    check_both_paths(
+        r#"
+A person is a kind of thing.
+Lin is a person.
+Define sample(Owner as person, Title as text, Status as symbol, Position as compound, Reading as number).
+sample(Lin, "Lin #3, \"hi\".", lin, point(-2, 4.5), -4).
+Find X, T, S, P and Q where sample(X,T,S,P,Q)?
+Find Y where sample(Lin, T, lin, point(-2,Y), Q)?
+Define pair(Left, Right).
+pair(lin, Lin).
+pair("Lin", Lin).
+pair(Lin, Lin).
+pair(mark(1), mark(1)).
+Find Same where pair(Same, Same)?
+"#,
+        r#"X = Lin, T = "Lin #3, \"hi\".", S = lin, P = point(-2, 4.5), Q = -4.
+Y = 4.5.
+Same = Lin.
+Same = mark(1).
+"#,
+    );
+}
+
+#[test]
+fn ordered_goals_allow_refinement_and_derived_properties() {
+    check_both_paths(
+        "A person is a kind of thing.
+A manager is a kind of person.
+A person can manage a person.
+A manager has a salary of type number.
+A person has a supervisor of type person.
+A person has a monthly salary of type number.
+Lin is a manager.
+Jo is a person.
+Lin manages Jo.
+Lin has a salary of 120000.
+If a person called Lead manages a person called Staff
+and Lead is a manager and Lead has a salary of Salary
+and Monthly is computed as Salary / 12,
+then Lead has a monthly salary of Monthly.
+If a person called Lead manages a person called Staff,
+then Staff has a supervisor of Lead.
+What is the monthly salary of Lin?
+Who is the supervisor of Jo?
+Find Employee and Salary where Employee has a monthly salary of Salary and Salary >= 10000?
+Find Employee where Employee has a monthly salary of Salary and Salary > 10000?",
+        "10000.0\nLin\nEmployee = Lin, Salary = 10000.0.\nI do not have that information.\n",
+    );
+}
+
+#[test]
+fn nullary_and_untyped_calls_preserve_order_and_proof_count() {
+    check_both_paths("Define confirmed().
+Define pending().
+confirmed().
+Does confirmed()?
+Does pending()?
+Define entry(Key, Value).
+entry(one, 7).
+entry(two, 2).
+entry(three, sqrt(100)).
+entry(four, pending).
+entry(one, 7).
+Does entry(two, 2)?
+Find Double and K where entry(K,V) and V > 3 and compute Double as V * 2?",
+        "Yes.\nI do not have that information.\nYes.\nDouble = 14, K = one.\nDouble = 14, K = one.\n");
+}
+
+#[test]
+fn semantic_errors_in_relations_and_projections_are_reported_before_execution() {
+    for (sentence, reason) in [
+        ("Lin has a salary of \"large\".", "type error"),
+        ("Lin has a title of 123.", "type error"),
+        ("Lin has an age of 27.", "unknown relation or property"),
+        ("payment(Lin).", "expects 2 arguments"),
+        ("payment(Unknown, 20).", "unknown name"),
+        ("payment(Lin, pending).", "type error"),
+        ("Define payment(X).", "already defined"),
+        ("Define invoice(X, X).", "duplicate field"),
+        ("Define invoice(X as missing).", "unknown kind"),
+        ("Find X where payment(Lin, Y)?", "unbound projection"),
+        (
+            "Find X and X where payment(Lin, X)?",
+            "duplicate projection",
+        ),
+        (
+            "Find X where Y > 0 and payment(Y, X)?",
+            "unbound numeric variable",
+        ),
+        (
+            "Find T where Lin has a title of T and T > 0?",
+            "must be numeric",
+        ),
+        (
+            "Find X where payment(Lin, X) and compute X as 5?",
+            "already bound",
+        ),
+        ("If payment(X, Y), then payment(X, Z).", "unknown name"),
+        ("If payment(X, Y), then payment(Y, X).", "type error"),
+    ] {
+        let program = format!(
+            "A person is a kind of thing.
+Lin is a person.
+A person has a salary of type number.
+A person has a title of type text.
+Define payment(Employee as person, Amount as number).
+{sentence}"
+        );
+        let file = pln_file(&program);
+        lamc()
+            .arg(file.path())
+            .arg("--check")
+            .assert()
+            .failure()
+            .stderr(predicate::str::contains("line 6").and(predicate::str::contains(reason)));
+    }
+}
+
+#[test]
+fn projected_costs_match_the_equivalent_prolog_query() {
+    let source = "An employee is a kind of thing.
+A project is a kind of thing.
+An employee has a rate of type number.
+Define allocation(Worker as employee, Project as project, Hours as number).
+Define estimate(Worker as employee, Project as project, Cost as number).
+Lin is an employee.
+Kai is an employee.
+Apollo is a project.
+allocation(Lin, Apollo, 40).
+allocation(Kai, Apollo, 30).
+allocation(Kai, Apollo, 10).
+allocation(Lin, Apollo, 40).
+Lin has a rate of 125.
+Kai has a rate of 100.
+If allocation(E,P,H) and E has a rate of R and compute C as H * R, then estimate(E,P,C).
+Find Employee and Cost where estimate(Employee, Apollo, Cost) and Cost > 2500?";
+    let dir = tempfile::tempdir().unwrap();
+    let reference = dir.path().join("costs.pl");
+    std::fs::write(
+        &reference,
+        "allocation('Lin','Apollo',40).
+allocation('Kai','Apollo',30).
+allocation('Kai','Apollo',10).
+allocation('Lin','Apollo',40).
+rate('Lin',125).
+rate('Kai',100).
+estimate(E,P,C) :- allocation(E,P,H), rate(E,R), C is H * R.
+main :- estimate(E,'Apollo',C), C > 2500, write('Employee = '), write(E),
+        write(', Cost = '), write(C), write('.'), nl, fail.
+main.",
+    )
+    .unwrap();
+    let run = lamc().arg(reference).arg("--execute").assert().success();
+    let expected = std::str::from_utf8(&run.get_output().stdout).unwrap();
+    assert_eq!(expected, "Employee = Lin, Cost = 5000.\nEmployee = Kai, Cost = 3000.\nEmployee = Lin, Cost = 5000.\n");
+    check_both_paths(source, expected);
 }

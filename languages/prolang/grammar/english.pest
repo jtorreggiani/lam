@@ -1,7 +1,8 @@
 // Explicit spacing makes word boundaries and comment handling portable to GBNF.
 // Each alternative includes its terminator. "Who" can also be a declared name.
 root = { ws ~ (statement ~ ws)* ~ comment? }
-statement = _{ kind_decl | relation_decl | formula | conditional | name_decl | fact
+statement = _{ definition | property_decl | property_fact | call_fact | find | property_question | yes_call
+             | kind_decl | relation_decl | formula | conditional | name_decl | fact
              | yes_relation | yes_kind | list_kind | list_objects | list_subjects
              | calculation | comparison }
 
@@ -10,8 +11,32 @@ relation_decl = { article ~ word ~ gap ~ ^"can" ~ gap ~ word ~ gap ~ article ~ w
 name_decl = { entity ~ gap ~ ^"is" ~ gap ~ article ~ word ~ period }
 fact = { entity ~ gap ~ word ~ gap ~ entity ~ period }
 
-conditional = { ^"if" ~ gap ~ atom ~ (gap ~ ^"and" ~ gap ~ atom)* ~ ws ~ "," ~ ws ~ ^"then" ~ gap ~ atom ~ period }
-atom = { argument ~ gap ~ (membership | relation) }
+// Formal relations and English properties both have typed arguments.
+definition = { ^"define" ~ gap ~ word ~ ws ~ "(" ~ ws ~ (field ~ (ws ~ "," ~ ws ~ field)*)? ~ ws ~ close ~ period }
+field = { name ~ (gap ~ ^"as" ~ gap ~ word)? }
+call_fact = { invocation ~ period }
+yes_call = { ^"does" ~ gap ~ invocation ~ question }
+invocation = { word ~ ws ~ "(" ~ ws ~ (value ~ (ws ~ "," ~ ws ~ value)*)? ~ ws ~ close }
+value = _{ text | signed_number | invocation | entity | word }
+signed_number = @{ ("+" | "-")? ~ number }
+text = @{ "\"" ~ (("\\" ~ ("\"" | "\\")) | (!("\"" | "\\" | "\r" | "\n") ~ ANY))* ~ "\"" }
+
+property_decl = { article ~ word ~ gap ~ ^"has" ~ gap ~ article ~ property ~ ^"type" ~ gap ~ word ~ period }
+property = { property_word ~ (gap ~ property_word)* ~ gap ~ ^"of" ~ gap }
+property_word = { !(^"of" ~ gap) ~ word }
+property_fact = { entity ~ gap ~ attribute ~ period }
+attribute = { ^"has" ~ gap ~ article ~ property ~ value }
+property_question = { ask ~ ^"is" ~ gap ~ ^"the" ~ gap ~ property ~ entity ~ question }
+
+find = { ^"find" ~ gap ~ columns ~ gap ~ ^"where" ~ gap ~ conditions ~ question }
+columns = { name ~ (ws ~ "," ~ ws ~ name)* ~ (gap ~ ^"and" ~ gap ~ name)? }
+conditional = { ^"if" ~ gap ~ conditions ~ ws ~ "," ~ ws ~ ^"then" ~ gap ~ conclusion ~ period }
+conditions = { goal ~ (gap ~ ^"and" ~ gap ~ goal)* }
+goal = _{ binding | test | invocation | atom }
+binding = { (^"compute" ~ gap ~ name ~ gap ~ ^"as" ~ gap | name ~ gap ~ ^"is" ~ gap ~ ^"computed" ~ gap ~ ^"as" ~ gap) ~ sum }
+test = { sum ~ ws ~ comparator ~ ws ~ sum }
+conclusion = _{ invocation | atom }
+atom = { argument ~ gap ~ (membership | attribute | relation) }
 membership = { ^"is" ~ gap ~ article ~ word }
 relation = { word ~ gap ~ argument }
 argument = _{ introduction | reference | entity }
@@ -39,7 +64,7 @@ sum = { product ~ (ws ~ add_op ~ ws ~ product)* }
 product = { unary ~ (ws ~ mul_op ~ ws ~ unary)* }
 unary = { (add_op ~ ws)* ~ power }
 power = { primary ~ (ws ~ pow_op ~ ws ~ unary)? }
-primary = _{ number | symbol | group }
+primary = _{ number | symbol | group | name }
 group = { "(" ~ ws ~ sum ~ ws ~ close }
 symbol = { word ~ (ws ~ arguments)? }
 arguments = { "(" ~ ws ~ (sum ~ (ws ~ "," ~ ws ~ sum)*)? ~ ws ~ close }

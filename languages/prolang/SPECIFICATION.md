@@ -9,7 +9,7 @@ meaning of the grammar's productions. See the [guide](README.md) for examples.
 
 A file contains zero or more statements. A period ends a declaration, fact,
 formula, or rule. A question mark ends a query. Statements can span lines.
-A hash begins a comment through the next line feed or end of input.
+Outside quoted text a hash begins a comment through the next line feed or end of input.
 `gap` requires separation between words. `ws` permits zero or more spaces,
 line breaks, other Unicode whitespace characters, or comments.
 
@@ -40,8 +40,65 @@ such as `Who` from a question.
   Variables may unify with the same individual. The conclusion can reuse
   variables and constants and cannot introduce a new variable.
 - A membership condition filters proofs. Static relation checks use the
-  declared kinds. Narrow variable kinds may require a membership check at
+  declared kinds and earlier membership conditions. Narrow variable kinds may require a membership check at
   runtime. A conclusion can derive a relation or an additional membership.
+
+## Formal relations and properties
+
+`Define allocation(Worker as employee, Hours as number).` declares a relation
+with positional fields. Field names must be unique within the declaration.
+A name has one signature, which can have zero fields. Each call must match
+its arity. `Does allocation(Lin, 40)?` tests a ground call. Formal relations,
+English verbs, properties, and mathematical functions have separate names
+internally. A formal call always targets a declared Prolang relation.
+
+| Field type | Accepted values |
+| --- | --- |
+| A declared kind | Named entities of that kind and its descendants |
+| `number` | Signed integers and finite floats |
+| `text` | Double-quoted, single-line text with `\\` and `\"` escapes |
+| `symbol` | A lowercase-starting word such as `pending` |
+| `compound` | A lowercase functor and one or more fields, such as `point(2, 3)` |
+| `any` or omitted type | Any of the above |
+
+`Lin`, `lin`, and `"Lin"` denote three different values. Compound arguments
+can nest. Calls unify arguments structurally, including repeated variables.
+Numeric unification distinguishes integer and float types. Numeric comparison
+allows mixed types.
+
+`An employee has an hourly rate of type number.` declares a property with
+one owner kind and one value type. The name can contain several words,
+with `of` reserved as the separator. Properties are binary relations. Each
+asserted or derived value supplies a proof. There is no implicit replacement
+or uniqueness constraint. `What is the hourly rate of Lin?` prints one value
+per proof. Entity-valued properties also support `Who is the manager of Lin?`.
+
+## Binding and projection
+
+`Find X, Y and Z where ...?` projects distinct variable labels in written
+order. Each successful proof emits one row, including repeated rows. A
+query with no proof uses the unknown-information response. Only projected
+variables appear in the output.
+
+- Arguments of formal facts and ground questions must be constants. In
+  conditions, a bare capitalized argument of a formal call or property
+  resolves to a bound variable or declared name first. Otherwise it introduces
+  a variable with the field's type. An explicit article on a name requires
+  an existing entity. In a `Find` query, ordinary English relations can also
+  introduce bare variables. In English rule conditions use `a person called X`
+  to introduce a variable for an ordinary verb.
+- Each rule and query has a fresh scope. Membership checks refine variable
+  kinds for subsequent goals. A typed call can establish the type of an
+  untyped argument. A conclusion may construct compound values from bound
+  variables. It cannot introduce a variable or assume an unproved type.
+- `compute Cost as Hours * Rate` and `Cost is computed as Hours * Rate`
+  bind a fresh numeric variable. Formula calls and comparisons can use
+  earlier numeric bindings. A known nonnumeric input is a static error.
+  An untyped field used as a number first undergoes a runtime number test.
+  Nonnumeric rows fail that test without interpreting data as code.
+- A comparison filters proofs. Its operands must already have values.
+  Use `compute` for calculation. A named relation in a term position
+  denotes a data constructor, not a subquery.
 
 ## Numeric expressions
 
@@ -60,7 +117,7 @@ by digits. Scientific notation requires exponent digits. Arithmetic follows
 
 The compiler bounds recursive parsing and expression construction. It allows
 up to 256 arithmetic operators and opening parentheses combined between
-statement or comparison boundaries. Comments and exponent signs do not count.
+statement or comparison boundaries. Comments, quoted text and exponent signs do not count.
 
 ## Questions and execution
 
@@ -88,8 +145,8 @@ cargo test --test test_prolang
 
 The [exporter](examples/export_gbnf.rs) reads the Pest grammar AST before
 optimization. It translates explicit sequences, choices, repetition,
-optional groups, literals, and the character classes used here. The comment
-production uses a specific negated-newline pattern. Unsupported predicates
+optional groups, literals, and the character classes used here. The exporter also handles negated character sets in comments and text,
+and the exclusion of the property separator. Unsupported predicates
 and implicit spacing fail export. The compiler adds whole-file anchors and
 a flat resource check outside the exported grammar.
 

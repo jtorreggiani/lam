@@ -30,20 +30,19 @@ fn mid_form(lexicon: &Lexicon, constant: &str) -> String {
 fn constant(arg: &Arg) -> &str {
     match arg {
         Arg::Constant(c) => c,
-        Arg::Var(_) => panic!("verbalized atom argument must be ground"),
+        _ => panic!("verbalized atom argument must be ground"),
     }
 }
 
 impl Surface for English {
     fn affirmation(&self, lexicon: &Lexicon, atom: &Atom) -> String {
-        let subject = self.subject_form(lexicon, constant(&atom.args[0]));
+        let subject = || self.subject_form(lexicon, constant(&atom.args[0]));
         match &atom.pred {
-            Pred::Kind(kind) => {
-                format!("Yes. {subject} is {} {kind}.", article_for(kind))
-            }
+            Pred::Named(_) => "Yes.".into(),
+            Pred::Kind(kind) => format!("Yes. {} is {} {kind}.", subject(), article_for(kind)),
             Pred::Relation(verb) => {
                 let object = mid_form(lexicon, constant(&atom.args[1]));
-                format!("Yes. {subject} {verb} {object}.")
+                format!("Yes. {} {verb} {object}.", subject())
             }
         }
     }
@@ -73,6 +72,7 @@ impl Surface for English {
 
     fn which_frame(&self, lexicon: &Lexicon, atom: &Atom) -> (String, String) {
         match &atom.pred {
+            Pred::Named(_) => unreachable!("formal queries project variables"),
             Pred::Kind(kind) => (String::new(), format!(" is {} {kind}.", article_for(kind))),
             Pred::Relation(verb) if matches!(atom.args[0], Arg::Var(_)) => {
                 let object = mid_form(lexicon, constant(&atom.args[1]));

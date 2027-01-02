@@ -1,0 +1,31 @@
+# Compute each employee's pay for one week. Hours beyond 40 pay time and a half.
+An employee is a kind of thing.
+An employee has an hourly rate of type number.
+An employee has a weekly pay of type number.
+An employee has a manager of type employee.
+Define timesheet(Worker as employee, Hours as number).
+
+Maya is an employee.
+Lin is an employee.
+Kai is an employee.
+Lin has a manager of Maya.
+Kai has a manager of Maya.
+Lin has an hourly rate of 25.
+Kai has an hourly rate of 30.
+timesheet(Lin, 40).
+timesheet(Kai, 45).
+
+Let pay(hours, rate) =
+    min(hours, 40) * rate + max(0, hours - 40) * rate * 1.5.
+
+If timesheet(Worker, Hours)
+and Worker has an hourly rate of Rate
+and compute Amount as pay(Hours, Rate),
+then Worker has a weekly pay of Amount.
+
+Who is the manager of Kai?
+What is the weekly pay of Lin?
+Find Manager, Worker and Pay where
+    Worker has a weekly pay of Pay
+    and Worker has a manager of Manager
+    and Pay > 1200?

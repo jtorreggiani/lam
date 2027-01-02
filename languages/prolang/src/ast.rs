@@ -2,8 +2,7 @@
 //! (`en`, later `es`, ...) parse into these forms and verbalize answers
 //! out of them; nothing here contains surface text beyond lexicon keys.
 //!
-//! Rules join unary kind memberships and binary relations.
-//! Variables are rule-scoped indices typed by kind.
+//! Variables are indexed within each clause or query.
 
 /// A parsed program: runtime items only. Declaration sentences are
 /// consumed into the [`crate::lexicon::Lexicon`] during parsing.
@@ -24,9 +23,7 @@ pub enum Item {
     Question(Question),
 }
 
-/// One logical atom. `Kind` predicates are unary (membership), and
-/// `Relation` predicates are binary; argument counts are enforced by
-/// construction in the parsers.
+/// A call validated against its declared signature.
 #[derive(Debug, Clone)]
 pub struct Atom {
     pub pred: Pred,
@@ -39,27 +36,55 @@ pub enum Pred {
     Kind(String),
     /// Binary relation, keyed by its third-person-singular lexicon key.
     Relation(String),
+    /// A declared n-ary predicate or property.
+    Named(String),
 }
 
 #[derive(Debug, Clone)]
-pub enum Arg {
+pub enum Term {
     /// A declared name's constant (lowercased surface form).
     Constant(String),
-    /// Rule- or question-scoped variable index into `Rule::vars`.
+    Integer(i64),
+    Float(lam_core::machine::numeric::Float),
+    Text(String),
+    Symbol(String),
+    Compound(String, Vec<Term>),
+    /// Rule- or question-scoped variable.
     Var(usize),
 }
 
-/// A conditional rule: `if <body>, then <head>`. `vars[i]` is the kind
-/// of variable `i`; body conditions run in source order.
+pub type Arg = Term;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Type {
+    Entity(String),
+    Number,
+    Text,
+    Symbol,
+    Compound,
+    Any,
+}
+
+#[derive(Debug)]
+pub enum Goal {
+    Call(Atom),
+    RequireNumber(usize),
+    Compute(usize, Expr),
+    Compare(Expr, String, Expr),
+}
+
 #[derive(Debug)]
 pub struct Rule {
-    pub vars: Vec<String>,
-    pub body: Vec<Atom>,
+    pub body: Vec<Goal>,
     pub head: Atom,
 }
 
 #[derive(Debug)]
 pub enum Question {
+    Find {
+        goals: Vec<Goal>,
+        columns: Vec<(String, usize)>,
+    },
     Calculate(Expr),
     Compare {
         left: Expr,
@@ -80,6 +105,7 @@ pub enum Expr {
     Integer(i64),
     Float(lam_core::machine::numeric::Float),
     Parameter(usize),
+    Variable(usize),
     Operation(String, Vec<Expr>),
     Call(String, Vec<Expr>),
 }

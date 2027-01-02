@@ -26,12 +26,26 @@ fn expression(expr: &Expr) -> String {
             _ if id.starts_with(|c: char| c.is_ascii_lowercase()) => id.replace('_', "-"),
             _ => panic!("unsupported built-in {id}"),
         },
-        Seq(a, b)
-            if matches!(&**a, NegPred(x) if matches!(&**x, Str(s) if s == "\n"))
-                && matches!(&**b, Ident(s) if s == "ANY") =>
-        {
-            r"[^\n]".into()
+        // Pest spells a negated character class as !("a" | "b") ~ ANY.
+        Seq(a, b) if matches!(&**b, Ident(s) if s == "ANY") => {
+            let NegPred(chars) = &**a else { panic!("unsupported Pest expression {expr:?}") };
+            let mut class = String::from("[^");
+            for part in chars.iter_top_down() {
+                match part {
+                    Choice(_, _) => (),
+                    Str(s) if s.len() == 1 => class.push_str(&s.escape_default().to_string()),
+                    _ => panic!("unsupported character exclusion {part:?}"),
+                }
+            }
+            class.push(']');
+            class
         }
+        // A property component is a lowercase-starting word except for
+        // the separator "of". Encode that exact lexical exclusion in GBNF.
+        Seq(a, b) if matches!(&**b, Ident(s) if s == "word")
+            && matches!(&**a, NegPred(x) if matches!(&**x, Seq(prefix, gap)
+                if matches!(&**prefix, Insens(s) if s == "of") && matches!(&**gap, Ident(s) if s == "gap"))) =>
+            r#"([a-np-z] [a-zA-Z0-9_]* | "o" ([fF] [a-zA-Z0-9_]+ | [a-eg-zA-EG-Z0-9_] [a-zA-Z0-9_]*)?)"#.into(),
         Seq(a, b) => format!("{} {}", expression(a), expression(b)),
         Choice(_, _) => {
             fn alternatives(expr: &Expr, out: &mut Vec<String>) {
