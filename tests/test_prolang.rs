@@ -469,3 +469,35 @@ fn numeric_exceptions_abort_instead_of_answering_no() {
             .stderr(predicate::str::contains(error));
     }
 }
+
+#[test]
+fn domain_words_do_not_call_prolog_builtins() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("vocabulary.pln");
+    std::fs::write(
+        &source,
+        "An atom is a kind of thing.
+A write is a kind of thing.
+A planet is a kind of thing.
+Earth is a planet.
+Hydrogen is an atom.
+Is Earth an atom?
+Is Earth a write?
+What is an atom?
+Is Hydrogen a thing?",
+    )
+    .unwrap();
+    let answers = "I do not have that information.\nI do not have that information.\nHydrogen is an atom.\nYes. Hydrogen is a thing.\n";
+    lamc()
+        .arg(&source)
+        .arg("--execute")
+        .assert()
+        .success()
+        .stdout(answers);
+    lamc().arg(&source).assert().success();
+    lamc()
+        .arg(source.with_extension("lam"))
+        .assert()
+        .success()
+        .stdout(predicate::str::ends_with(answers));
+}

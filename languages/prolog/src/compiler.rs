@@ -124,6 +124,18 @@ pub(crate) fn call_target(name: &str, arity: usize) -> String {
     }
 }
 
+/// Whether a compound goal has special meaning when lowering Prolog AST.
+/// Other frontends can escape conflicting names before submitting clauses.
+pub fn is_reserved_compound(name: &str, arity: usize) -> bool {
+    crate::library::supported(name, arity)
+        || (name == "call" && (1..=8).contains(&arity))
+        || (name == "catch" && arity == 3)
+        || (name == "throw" && arity == 1)
+        || is_builtin(name, arity)
+        || CmpOp::from_symbol(name).is_some()
+        || matches!(name, "is" | "," | ";" | "->" | "\\+")
+}
+
 /// Returns the mangled target of a goal if it is a plain user-predicate
 /// call (not a builtin, not a control construct, not arithmetic).
 fn user_call_target(goal: &Term) -> Option<String> {
@@ -132,7 +144,7 @@ fn user_call_target(goal: &Term) -> Option<String> {
         Term::Atom(s) if is_builtin(s, 0) || crate::library::supported(s, 0) => None,
         Term::Atom(s) => Some(mangle(s, 0)),
         Term::Compound(f, args) => {
-            if crate::library::supported(f,args.len()) || ((f == "call" && (1..=8).contains(&args.len())) || (f == "catch" && args.len() == 3) || (f == "throw" && args.len() == 1)) || is_builtin(f, args.len()) || CmpOp::from_symbol(f).is_some() || matches!(f.as_str(), "is" | "," | ";" | "->" | "\\+") {
+            if is_reserved_compound(f, args.len()) {
                 None
             } else {
                 Some(mangle(f, args.len()))

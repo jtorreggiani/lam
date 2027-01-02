@@ -10,6 +10,17 @@ cargo run -- languages/prolang/examples/team.pln --execute
 Use `--check` to validate a program. Omit both flags to compile a standalone
 `.lam` file, then run it with `cargo run -- languages/prolang/examples/team.lam`.
 
+## Grammar and generated programs
+
+The [English grammar](grammar/english.pest) generates the Rust parser at
+build time. The same productions supply a [GBNF grammar](generated/english.gbnf)
+for constrained generation in llama.cpp. Use its `root` rule for a complete
+program. Run `cargo run -- path/to/program.pln --check` to catch undeclared
+words, ambiguous variables, and invalid formula calls before execution.
+
+See the [language specification](SPECIFICATION.md) for the semantics and
+instructions for regenerating the grammar.
+
 ## Who reviews Kai's lab booking?
 
 In the [team example](examples/team.pln), a reviewer needs two qualifications.

@@ -1,10 +1,11 @@
 //! The English surface of prolang. `parse` turns controlled-English
-//! source into the language-neutral core AST plus the lexicon its
-//! declarations build; `Verbalizer` renders answers back into English.
+//! source into a Pest tree. Semantic analysis resolves the tree into a
+//! language-neutral AST and lexicon. `English` renders the answers.
 //! A future `prolang-es` is a sibling module implementing the same two
 //! seams against the unchanged core.
 
 mod parser;
+mod semantic;
 mod verbalizer;
 
 pub use parser::parse;

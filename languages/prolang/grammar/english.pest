@@ -1,0 +1,60 @@
+// Explicit spacing makes word boundaries and comment handling portable to GBNF.
+// Each alternative includes its terminator. "Who" can also be a declared name.
+root = { ws ~ (statement ~ ws)* ~ comment? }
+statement = _{ kind_decl | relation_decl | formula | conditional | name_decl | fact
+             | yes_relation | yes_kind | list_kind | list_objects | list_subjects
+             | calculation | comparison }
+
+kind_decl = { article ~ word ~ gap ~ ^"is" ~ gap ~ article ~ ^"kind" ~ gap ~ ^"of" ~ gap ~ word ~ period }
+relation_decl = { article ~ word ~ gap ~ ^"can" ~ gap ~ word ~ gap ~ article ~ word ~ period }
+name_decl = { entity ~ gap ~ ^"is" ~ gap ~ article ~ word ~ period }
+fact = { entity ~ gap ~ word ~ gap ~ entity ~ period }
+
+conditional = { ^"if" ~ gap ~ atom ~ (gap ~ ^"and" ~ gap ~ atom)* ~ ws ~ "," ~ ws ~ ^"then" ~ gap ~ atom ~ period }
+atom = { argument ~ gap ~ (membership | relation) }
+membership = { ^"is" ~ gap ~ article ~ word }
+relation = { word ~ gap ~ argument }
+argument = _{ introduction | reference | entity }
+introduction = { article ~ word ~ (gap ~ ^"called" ~ gap ~ name)? }
+reference = { ^"the" ~ gap ~ word }
+entity = { (^"the" ~ gap)? ~ name }
+
+yes_relation = { ^"does" ~ gap ~ entity ~ gap ~ word ~ gap ~ entity ~ question }
+yes_kind = { ^"is" ~ gap ~ entity ~ gap ~ article ~ word ~ question }
+list_kind = { ask ~ ^"is" ~ gap ~ article ~ word ~ question }
+list_objects = { ask ~ ^"does" ~ gap ~ entity ~ gap ~ word ~ question }
+list_subjects = { ask ~ word ~ gap ~ entity ~ question }
+ask = _{ (^"what" | ^"who") ~ gap }
+article = _{ (^"an" | ^"a") ~ gap }
+period = _{ ws ~ "." }
+question = _{ ws ~ "?" }
+
+// Left folds for sums/products. Powers associate right and bind before signs.
+formula = { ^"let" ~ gap ~ word ~ (ws ~ parameters)? ~ ws ~ "=" ~ ws ~ sum ~ period }
+parameters = { "(" ~ ws ~ word ~ (ws ~ "," ~ ws ~ word)* ~ ws ~ close }
+calculation = { ^"what" ~ gap ~ ^"is" ~ gap ~ sum ~ question }
+comparison = { ^"is" ~ gap ~ sum ~ ws ~ comparator ~ ws ~ sum ~ question }
+comparator = { "<=" | ">=" | "!=" | "=" | "<" | ">" }
+sum = { product ~ (ws ~ add_op ~ ws ~ product)* }
+product = { unary ~ (ws ~ mul_op ~ ws ~ unary)* }
+unary = { (add_op ~ ws)* ~ power }
+power = { primary ~ (ws ~ pow_op ~ ws ~ unary)? }
+primary = _{ number | symbol | group }
+group = { "(" ~ ws ~ sum ~ ws ~ close }
+symbol = { word ~ (ws ~ arguments)? }
+arguments = { "(" ~ ws ~ (sum ~ (ws ~ "," ~ ws ~ sum)*)? ~ ws ~ close }
+close = { ")" }
+add_op = { "+" | "-" }
+mul_op = { "//" | "/" | "*" | "%" }
+pow_op = { "**" | "^" }
+number = { ASCII_DIGIT+ ~ ("." ~ ASCII_DIGIT+)? ~ exponent? }
+exponent = { ("e" | "E") ~ ("+" | "-")? ~ exponent_digits }
+
+exponent_digits = { ASCII_DIGIT+ }
+
+word = @{ ASCII_ALPHA_LOWER ~ (ASCII_ALPHANUMERIC | "_")* }
+name = @{ ASCII_ALPHA_UPPER ~ (ASCII_ALPHANUMERIC | "_")* }
+gap = _{ trivia+ }
+ws = _{ trivia* }
+trivia = _{ WHITE_SPACE | (comment ~ "\n") }
+comment = _{ "#" ~ (!"\n" ~ ANY)* }

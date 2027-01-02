@@ -1,7 +1,7 @@
-//! The typed lexicon built from `Define` declarations. One spelling
+//! The typed lexicon built during semantic analysis. One spelling
 //! belongs to exactly one word class (the no-homograph rule), kinds form
 //! a tree rooted at `thing`, and relations carry a typed signature that
-//! the parsers check every fact, rule, and question against.
+//! the resolver checks for facts, rules, and questions.
 
 use std::collections::HashMap;
 
@@ -13,8 +13,9 @@ const RESERVED_PREFIX: &str = "prolang_";
 /// Function words of the surface grammar. No declared word may collide
 /// with one (compared lowercased, since the parser matches function
 /// words case-insensitively).
-const RESERVED_WORDS: &[&str] =
-    &["a", "an", "the", "is", "can", "kind", "of", "if", "then", "does", "what"];
+const RESERVED_WORDS: &[&str] = &[
+    "a", "an", "the", "is", "can", "kind", "of", "if", "then", "does", "what",
+];
 
 #[derive(Debug)]
 pub struct Relation {
@@ -72,7 +73,9 @@ impl Lexicon {
             return Err(format!("'{word}' is the built-in root kind"));
         }
         if word.starts_with(RESERVED_PREFIX) {
-            return Err(format!("words starting with '{RESERVED_PREFIX}' are reserved"));
+            return Err(format!(
+                "words starting with '{RESERVED_PREFIX}' are reserved"
+            ));
         }
         if RESERVED_WORDS.contains(&word.to_lowercase().as_str()) {
             return Err(format!("'{word}' is a reserved word of the language"));
@@ -118,10 +121,15 @@ impl Lexicon {
                 return Err(format!("unknown kind '{kind}'"));
             }
         }
-        self.infinitives.insert(infinitive.clone(), verb.to_string());
+        self.infinitives
+            .insert(infinitive.clone(), verb.to_string());
         self.relations.insert(
             verb.to_string(),
-            Relation { from: from.to_string(), to: to.to_string(), infinitive },
+            Relation {
+                from: from.to_string(),
+                to: to.to_string(),
+                infinitive,
+            },
         );
         self.relation_order.push(verb.to_string());
         Ok(())
@@ -135,7 +143,11 @@ impl Lexicon {
         }
         self.names.insert(
             constant.clone(),
-            NameEntry { surface: surface.to_string(), kind: kind.to_string(), article },
+            NameEntry {
+                surface: surface.to_string(),
+                kind: kind.to_string(),
+                article,
+            },
         );
         self.name_order.push(constant);
         Ok(())
@@ -183,11 +195,15 @@ impl Lexicon {
 
     /// Declared kinds in declaration order, as (kind, parent).
     pub fn kinds_in_order(&self) -> impl Iterator<Item = (&str, &str)> {
-        self.kind_order.iter().map(|k| (k.as_str(), self.kinds[k].as_str()))
+        self.kind_order
+            .iter()
+            .map(|k| (k.as_str(), self.kinds[k].as_str()))
     }
 
     /// Declared relations in declaration order, as (verb3s, relation).
     pub fn relations_in_order(&self) -> impl Iterator<Item = (&str, &Relation)> {
-        self.relation_order.iter().map(|v| (v.as_str(), &self.relations[v]))
+        self.relation_order
+            .iter()
+            .map(|v| (v.as_str(), &self.relations[v]))
     }
 }

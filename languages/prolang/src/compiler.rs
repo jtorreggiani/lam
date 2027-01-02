@@ -17,6 +17,17 @@ use crate::surface::Surface;
 use lam_prolog::ast::{Clause, Term};
 use std::collections::HashSet;
 
+// Preserve existing predicate keys unless the host would dispatch a
+// built-in. The lexicon reserves prolang_ for generated symbols.
+fn predicate(name: &str, args: Vec<Term>) -> Term {
+    let key = if lam_prolog::compiler::is_reserved_compound(name, args.len()) {
+        format!("prolang_user_{name}")
+    } else {
+        name.to_string()
+    };
+    Term::Compound(key, args)
+}
+
 fn atom_term(atom: &Atom) -> Term {
     let name = match &atom.pred {
         Pred::Kind(kind) => kind,
@@ -30,7 +41,7 @@ fn atom_term(atom: &Atom) -> Term {
             Arg::Var(i) => Term::Var(format!("V{i}")),
         })
         .collect();
-    Term::Compound(name.clone(), args)
+    predicate(name, args)
 }
 
 fn write_text(text: String) -> Term {
@@ -72,18 +83,15 @@ pub fn lower(program: &Program, lexicon: &Lexicon, surface: &dyn Surface) -> Vec
     for (constant, entry) in lexicon.names_in_order() {
         defined.insert((entry.kind.clone(), 1));
         clauses.push(Clause::Fact {
-            head: Term::Compound(entry.kind.clone(), vec![Term::Atom(constant.to_string())]),
+            head: predicate(&entry.kind, vec![Term::Atom(constant.to_string())]),
         });
     }
 
     for (kind, parent) in lexicon.kinds_in_order() {
         defined.insert((parent.to_string(), 1));
         clauses.push(Clause::Rule {
-            head: Term::Compound(parent.to_string(), vec![Term::Var("X".to_string())]),
-            body: vec![Term::Compound(
-                kind.to_string(),
-                vec![Term::Var("X".to_string())],
-            )],
+            head: predicate(parent, vec![Term::Var("X".to_string())]),
+            body: vec![predicate(kind, vec![Term::Var("X".to_string())])],
         });
     }
 
@@ -143,10 +151,7 @@ pub fn lower(program: &Program, lexicon: &Lexicon, surface: &dyn Surface) -> Vec
                             }
                         };
                         if !lexicon.is_subkind(guaranteed, &rule.vars[*i]) {
-                            body.push(Term::Compound(
-                                rule.vars[*i].clone(),
-                                vec![Term::Var(format!("V{i}"))],
-                            ));
+                            body.push(predicate(&rule.vars[*i], vec![Term::Var(format!("V{i}"))]));
                         }
                     }
                 }
@@ -275,7 +280,7 @@ pub fn lower(program: &Program, lexicon: &Lexicon, surface: &dyn Surface) -> Vec
     for (name, arity) in empties {
         let args = (0..arity).map(|i| Term::Var(format!("V{i}"))).collect();
         clauses.push(Clause::Rule {
-            head: Term::Compound(name, args),
+            head: predicate(&name, args),
             body: vec![Term::Atom("fail".to_string())],
         });
     }
